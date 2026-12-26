@@ -201,6 +201,7 @@ impl Engine {
             }
         }
 
+        self.drop_rewound_answer_files(&thread.id, ordinal)?;
         let now = now_ms();
         let mut runs_removed = 0;
         for run in store.list_runs(&thread.id)? {

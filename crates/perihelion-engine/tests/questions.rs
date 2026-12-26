@@ -186,3 +186,47 @@ fn a_dismissed_question_says_so_and_one_taken_back_ends() {
     let record = QuestionRecord::of(&asked.question_item()).unwrap();
     assert_eq!(record.state, QuestionState::Withdrawn);
 }
+
+#[test]
+fn files_of_an_answer_go_with_the_messages_and_the_chat() {
+    let mut asked = ask("askone");
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("notes.txt");
+    std::fs::write(&file, "limits").unwrap();
+    let files: AnswerFiles = [("question_0".to_owned(), vec![file.clone()])].into();
+    let engine = asked.fx.engine.clone();
+    let kept = engine.keep_answer_files(&asked.thread.id, &files).unwrap();
+    let copy = kept["question_0"][0].clone();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "limits");
+
+    let answers: Answers = [typed("question_0", "see the notes")].into_iter().collect();
+    asked
+        .connection
+        .respond_question(&asked.request, Some(&answers))
+        .unwrap();
+    let outcome = QuestionOutcome::Answered {
+        answers: &answers,
+        files: &kept,
+    };
+    asked.recorder.close_question(&asked.request, outcome);
+    let record = QuestionRecord::of(&asked.question_item()).unwrap();
+    assert_eq!(record.entries[0].files, [copy.clone()]);
+    asked.finish();
+
+    // Rewinding past the message takes them; the user's own file stays.
+    let prompt = engine
+        .store()
+        .list_items(&asked.thread.id)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == ItemKind::UserMessage)
+        .unwrap();
+    engine
+        .rewind_thread(&asked.thread.id, &prompt.id, false)
+        .unwrap();
+    assert!(!copy.exists() && file.exists());
+
+    let again = engine.keep_answer_files(&asked.thread.id, &files).unwrap();
+    engine.delete_thread(&asked.thread.id, false).unwrap();
+    assert!(!again["question_0"][0].exists() && file.exists());
+}

@@ -3,12 +3,14 @@
 //! the item's text; the transcript reads the record in its detail.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use perihelion_acp::{Answers, Elicitation, Question, QuestionKind};
-use perihelion_core::Item;
+use perihelion_core::{Item, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::{Engine, Error, Result, kept_files};
 
 const DETAIL_KEY: &str = "question";
 
@@ -152,6 +154,119 @@ fn answer_text(question: &Question, chosen: &[String], text: Option<&str>) -> Op
         return none_selected.then(|| "None selected".to_owned());
     }
     Some(parts.join(", "))
+}
+
+/// What goes to the agent when files were attached: each answer with a line
+/// for each file, as T3 Code writes them. A picked option is named before the
+/// lines, so that typed words standing for the choice do not drop it.
+pub fn answers_with_files(
+    elicitation: &Elicitation,
+    answers: &Answers,
+    files: &AnswerFiles,
+) -> Answers {
+    let mut out = answers.clone();
+    let Elicitation::Form(form) = elicitation else {
+        return out;
+    };
+    let quoted = |text: &str| Value::from(text).to_string();
+    for question in &form.questions {
+        let Some(paths) = files.get(&question.id).filter(|paths| !paths.is_empty()) else {
+            continue;
+        };
+        let lines: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let picture = path.extension().is_some_and(|ext| {
+                    ["png", "jpg", "jpeg", "gif", "webp"]
+                        .iter()
+                        .any(|known| ext.eq_ignore_ascii_case(known))
+                });
+                let kind = if picture { "image" } else { "file" };
+                format!(
+                    "Attached {kind} {}: {}",
+                    quoted(&name),
+                    quoted(&path.to_string_lossy())
+                )
+            })
+            .collect();
+        let answer = out.entry(question.id.clone()).or_default();
+        let said = match answer.text.take().filter(|text| !text.trim().is_empty()) {
+            Some(typed) => Some(typed),
+            None if answer.chosen.is_empty() => None,
+            None => answer_text(question, &answer.chosen, None),
+        };
+        let lines = lines.join("\n");
+        answer.text = Some(match said {
+            Some(said) => format!("{said}\n\n{lines}"),
+            None => lines,
+        });
+    }
+    out
+}
+
+/// Where the files of answers are kept: a folder for each chat, and in it one
+/// for each file.
+const FILES: &str = "question-files";
+
+impl Engine {
+    fn answer_files_dir(&self, thread: &ThreadId) -> PathBuf {
+        self.inner.data_dir.join(FILES).join(thread.to_string())
+    }
+
+    /// Copies the files of an answer into the chat's own folder, so they last
+    /// as long as the history that names them.
+    pub fn keep_answer_files(&self, thread: &ThreadId, files: &AnswerFiles) -> Result<AnswerFiles> {
+        let root = self.answer_files_dir(thread);
+        let mut kept = AnswerFiles::new();
+        for (question, paths) in files {
+            for path in paths {
+                let name = path.file_name().unwrap_or_default();
+                let to = root.join(uuid::Uuid::now_v7().to_string()).join(name);
+                if let Err(error) = kept_files::keep(path, &to) {
+                    self.drop_answer_files(&kept);
+                    return Err(Error::io(format!("copying {}", path.display()), error));
+                }
+                kept.entry(question.clone()).or_default().push(to);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Removes copies made for an answer that did not go out.
+    pub fn drop_answer_files(&self, files: &AnswerFiles) {
+        for path in files.values().flatten() {
+            self.drop_answer_file(path);
+        }
+    }
+
+    /// Removes a copy this made; any other path stays.
+    fn drop_answer_file(&self, path: &Path) {
+        let root = self.inner.data_dir.join(FILES);
+        if let Some(folder) = path.parent()
+            && folder.parent().and_then(Path::parent) == Some(root.as_path())
+        {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    pub(crate) fn forget_answer_files(&self, thread: &ThreadId) {
+        let _ = std::fs::remove_dir_all(self.answer_files_dir(thread));
+    }
+
+    /// The files of answers from run `ordinal` on go with those messages.
+    pub(crate) fn drop_rewound_answer_files(&self, thread: &ThreadId, ordinal: u32) -> Result<()> {
+        for item in self.inner.store.list_items(thread)? {
+            if item.run_ordinal >= ordinal
+                && let Some(record) = QuestionRecord::of(&item)
+            {
+                for path in record.entries.iter().flat_map(|entry| &entry.files) {
+                    self.drop_answer_file(path);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ fn drafts_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// Links or copies `source` to `to`, which appears whole or not at all.
-fn keep(source: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn keep(source: &Path, to: &Path) -> std::io::Result<()> {
     let written = source.metadata()?;
     if let Ok(kept) = to.metadata()
         && kept.len() == written.len()

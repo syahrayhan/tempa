@@ -3,6 +3,7 @@
 //! the composer's own, and hands the answers to its owner once.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -15,13 +16,17 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowId, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardEntry, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, WindowId, div, img, prelude::FluentBuilder as _, px,
 };
 use perihelion_acp::{Answer, Answers, Elicitation, Question, QuestionKind};
+use perihelion_engine::AnswerFiles;
 
+use super::composer_limits::{MAX_FILES, TOO_MANY, fitted, over_limit};
+use super::mentions::pasted_image_path;
+use crate::attachment_preview::{image_format, pasted_root};
 use crate::motion::Button;
 use crate::theme;
 
@@ -30,8 +35,8 @@ const ADVANCE_AFTER: Duration = Duration::from_millis(200);
 
 /// What the user did with the card.
 pub(super) enum CardEvent {
-    /// Every question is answered.
-    Send(Answers),
+    /// Every question is answered, with the files to go with the answers.
+    Send(Answers, AnswerFiles),
     /// The user turns the question down.
     Dismiss,
 }
@@ -80,6 +85,14 @@ pub(super) struct QuestionCard {
     chosen: Vec<Vec<String>>,
     /// The words typed, by question.
     typed: Vec<String>,
+    /// The files attached, by question.
+    files: Vec<Vec<PathBuf>>,
+    /// Picked or pasted files still being made ready.
+    adding: usize,
+    /// Why a file was not taken.
+    note: Option<&'static str>,
+    /// The setting that makes large pictures smaller.
+    resize: bool,
     /// A field belongs to the window it was made in.
     fields: HashMap<(WindowId, usize), Drawn>,
     /// The question each window last drew, to move the focus along.
@@ -101,6 +114,7 @@ impl QuestionCard {
         message: String,
         elicitation: Elicitation,
         composer: Option<FocusHandle>,
+        resize: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let count = match &elicitation {
@@ -114,6 +128,10 @@ impl QuestionCard {
             collapsed: false,
             chosen: vec![Vec::new(); count],
             typed: vec![String::new(); count],
+            files: vec![Vec::new(); count],
+            adding: 0,
+            note: None,
+            resize,
             fields: HashMap::new(),
             shown: HashMap::new(),
             focus: cx.focus_handle(),
@@ -145,7 +163,7 @@ impl QuestionCard {
         }
         self.sent = true;
         self.leave(window, cx);
-        cx.emit(CardEvent::Send(Answers::new()));
+        cx.emit(CardEvent::Send(Answers::new(), AnswerFiles::new()));
         cx.notify();
     }
 
@@ -153,6 +171,15 @@ impl QuestionCard {
     pub(super) fn retry(&mut self, cx: &mut Context<Self>) {
         self.sent = false;
         cx.notify();
+    }
+
+    pub(super) fn elicitation(&self) -> &Elicitation {
+        &self.elicitation
+    }
+
+    /// The files attached to any question.
+    pub(super) fn attached(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files.iter().flatten()
     }
 
     /// The words typed into questions that are not secrets, to move to the
@@ -192,6 +219,8 @@ impl QuestionCard {
             question.accepts(text) && (picked == 0 || within)
         } else if picked > 0 {
             within
+        } else if !self.files[ix].is_empty() {
+            true
         } else {
             !question.required
         }
@@ -230,7 +259,7 @@ impl QuestionCard {
     /// The next question, or all of the answers from the last one.
     fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.advance = None;
-        if self.sent || !self.complete(self.current) {
+        if self.sent || self.adding > 0 || !self.complete(self.current) {
             return;
         }
         if self.current + 1 < self.questions().len() {
@@ -241,7 +270,14 @@ impl QuestionCard {
         };
         self.sent = true;
         self.leave(window, cx);
-        cx.emit(CardEvent::Send(answers));
+        let files = self
+            .questions()
+            .iter()
+            .zip(&self.files)
+            .filter(|(_, files)| !files.is_empty())
+            .map(|(question, files)| (question.id.clone(), files.clone()))
+            .collect();
+        cx.emit(CardEvent::Send(answers, files));
         cx.notify();
     }
 
@@ -293,6 +329,178 @@ impl QuestionCard {
             chosen.push(value);
         }
         cx.notify();
+    }
+
+    /// Whether question `ix` takes files: one with an own answer in words.
+    fn takes_files(&self, ix: usize) -> bool {
+        self.questions().get(ix).is_some_and(|question| {
+            question.custom
+                && !question.secret
+                && !matches!(question.kind, QuestionKind::Number { .. })
+        })
+    }
+
+    /// Adds files the user picked, dropped or pasted to question `ix`. Large
+    /// pictures are made smaller first, off the UI thread.
+    fn add_files(&mut self, ix: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.sent || !self.takes_files(ix) || paths.is_empty() {
+            return;
+        }
+        let resize = self.resize;
+        self.adding += 1;
+        self.note = None;
+        cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_spawn(async move {
+                    paths
+                        .into_iter()
+                        .filter(|path| path.is_file())
+                        .map(|path| match image_format(&path) {
+                            Some(_) => fitted(path, resize),
+                            None => path,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.adding -= 1;
+                this.place(ix, files);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn place(&mut self, ix: usize, files: Vec<PathBuf>) {
+        for file in files {
+            if self.files[ix].contains(&file) {
+                continue;
+            }
+            let all: Vec<String> = self
+                .attached()
+                .chain([&file])
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            // The composer's limits, over one set of answers.
+            if all.len() > MAX_FILES {
+                self.note = Some(TOO_MANY);
+            } else if let Some(why) = over_limit(&all, std::path::Path::new("/")) {
+                self.note = Some(why);
+            } else {
+                self.files[ix].push(file);
+            }
+        }
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let ix = self.current;
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.add_files(ix, paths, cx));
+        })
+        .detach();
+    }
+
+    /// Takes pasted pictures and files; `false` leaves a paste of words to the
+    /// field.
+    fn paste(&mut self, entries: &[ClipboardEntry], cx: &mut Context<Self>) -> bool {
+        let ix = self.current;
+        if !self.takes_files(ix) {
+            return false;
+        }
+        let mut images = Vec::new();
+        let mut paths = Vec::new();
+        for entry in entries {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    images.push((image.format.extension(), image.bytes.clone()))
+                }
+                ClipboardEntry::ExternalPaths(external) => {
+                    paths.extend(external.paths().iter().cloned())
+                }
+                _ => {}
+            }
+        }
+        if images.is_empty() && paths.is_empty() {
+            return false;
+        }
+        let dir = pasted_root().join(perihelion_core::ItemId::generate().to_string());
+        for (n, (ext, bytes)) in images.into_iter().enumerate() {
+            let path = pasted_image_path(&dir, perihelion_core::now_ms(), n, ext);
+            match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+                Ok(()) => paths.push(path),
+                Err(_) => self.note = Some("Couldn't keep the pasted picture."),
+            }
+        }
+        self.add_files(ix, paths, cx);
+        cx.notify();
+        true
+    }
+
+    fn chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let files = self
+            .files
+            .get(self.current)
+            .filter(|files| !files.is_empty())?;
+        let palette = theme::palette(cx);
+        let chips: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(ix, path)| {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                h_flex()
+                    .gap_1p5()
+                    .pl_2()
+                    .pr_1()
+                    .py_0p5()
+                    .max_w(px(240.))
+                    .rounded(cx.theme().radius)
+                    .bg(palette.inset)
+                    .text_xs()
+                    .child(match image_format(path) {
+                        Some(_) => img(path.clone())
+                            .size(px(20.))
+                            .rounded(px(4.))
+                            .into_any_element(),
+                        None => Icon::new(IconName::File).xsmall().into_any_element(),
+                    })
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .child(
+                        Button::new(SharedString::from(format!("question-file-{ix}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label(format!("Remove {name}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.sent {
+                                    this.files[this.current].remove(ix);
+                                    this.note = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+            })
+            .collect();
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(chips)
+                .into_any_element(),
+        )
     }
 
     /// The field of the shown question in this window, when it takes typing.
@@ -575,9 +783,22 @@ impl Render for QuestionCard {
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
             );
 
+        let takes_files = self.takes_files(self.current);
         let footer = h_flex()
             .gap_1p5()
             .justify_end()
+            .when(takes_files, |this| {
+                this.child(
+                    Button::new("question-attach")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Paperclip)
+                        .accessibility_label("Attach files")
+                        .tooltip("Choose files, or paste a file or image into your answer")
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                )
+                .child(div().flex_1())
+            })
             .when(self.current > 0, |this| {
                 this.child(
                     Button::new("question-previous")
@@ -607,7 +828,7 @@ impl Render for QuestionCard {
                         .primary()
                         .small()
                         .label(label)
-                        .disabled(!ready || self.sent)
+                        .disabled(!ready || self.sent || self.adding > 0)
                         .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
                 )
             });
@@ -648,6 +869,13 @@ impl Render for QuestionCard {
             .id("question-card")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::digit))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.8))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if this.takes_files(this.current) {
+                    cx.stop_propagation();
+                    this.add_files(this.current, paths.paths().to_vec(), cx);
+                }
+            }))
             .w_full()
             .min_w_0()
             .p_3()
@@ -698,6 +926,13 @@ impl Render for QuestionCard {
                 Some(Field::Typed(input)) => Some(
                     Textarea::new(&input)
                         .aria_label("Your answer")
+                        .on_paste({
+                            let card = cx.entity().downgrade();
+                            move |item, _, cx| {
+                                card.update(cx, |card, cx| card.paste(item.entries(), cx))
+                                    .unwrap_or(false)
+                            }
+                        })
                         .into_any_element(),
                 ),
                 None if count > 0 => Some(
@@ -709,6 +944,11 @@ impl Render for QuestionCard {
                 ),
                 None => None,
             })
+            .children(self.chips(cx))
+            .children(
+                self.note
+                    .map(|note| div().text_xs().text_color(palette.warning).child(note)),
+            )
             .child(footer)
     }
 }

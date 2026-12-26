@@ -142,3 +142,42 @@ fn a_link_opens_only_on_a_press(cx: &mut TestAppContext) {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].contains("\"action\":\"accept\""), "{sent:?}");
 }
+
+#[gpui_kit::test]
+fn a_pasted_file_goes_with_the_answer_and_is_kept(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    click(&fake, cx, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    let file = fake.folder.path().join("limits.txt");
+    std::fs::write(&file, "10 a second").unwrap();
+    let paths = gpui_kit::ExternalPaths(vec![file.clone()].into());
+    cx.write_to_clipboard(gpui_kit::ClipboardItem {
+        entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(paths)],
+    });
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            },
+            app,
+        );
+    })
+    .unwrap();
+    fake.wait(cx, |ws| ws.cards.len() == 1);
+    cx.run_until_parked();
+    click(&fake, cx, "question-submit");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    let sent = fake.answers();
+    assert!(sent[0].contains("Attached file"), "{sent:?}");
+    fake.act(cx, |ws, _, _| {
+        let record = perihelion_engine::QuestionRecord::of(question_item(ws)).unwrap();
+        let kept = &record.entries[1].files[0];
+        assert_ne!(kept, &file);
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "10 a second");
+    });
+}

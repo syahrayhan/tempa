@@ -2,7 +2,7 @@
 //! becomes of typed words when a question goes away unanswered.
 
 use perihelion_acp::{AcpError, Answers};
-use perihelion_engine::{AnswerFiles, PendingQuestion, QuestionOutcome};
+use perihelion_engine::{AnswerFiles, PendingQuestion, QuestionOutcome, answers_with_files};
 
 use super::question_card::{CardEvent, QuestionCard};
 use super::*;
@@ -36,17 +36,18 @@ impl Workspace {
         let composer = (self.open.as_ref())
             .is_some_and(|open| open.thread.id == *thread)
             .then(|| self.composer.focus_handle(cx));
-        let view =
-            cx.new(|cx| QuestionCard::new(question.message, question.elicitation, composer, cx));
+        let resize = self.settings.resize_image_attachments;
+        let (message, elicitation) = (question.message, question.elicitation);
+        let view = cx.new(|cx| QuestionCard::new(message, elicitation, composer, resize, cx));
         let request = question.request_id;
         let events = {
             let (asker, request) = (asker.clone(), request.clone());
             cx.subscribe(&view, move |this, _, event: &CardEvent, cx| {
-                let answers = match event {
-                    CardEvent::Send(answers) => Some(answers.clone()),
+                let reply = match event {
+                    CardEvent::Send(answers, files) => Some((answers.clone(), files.clone())),
                     CardEvent::Dismiss => None,
                 };
-                this.answer_question(&asker, &request, answers, cx);
+                this.answer_question(&asker, &request, reply, cx);
             })
         };
         Card {
@@ -97,8 +98,8 @@ impl Workspace {
         let Some(card) = self.card(asker, request) else {
             return;
         };
-        let answers = card.read(cx).opened().then(Answers::new);
-        self.answer_question(asker, request, answers, cx);
+        let opened = card.read(cx).opened();
+        self.answer_question(asker, request, opened.then(Default::default), cx);
     }
 
     /// Words typed into questions that went away move to the chat's draft.
@@ -107,9 +108,15 @@ impl Workspace {
             .iter()
             .flat_map(|card| card.view.read(cx).drafts())
             .collect();
-        if !typed.is_empty() {
+        let files: Vec<String> = gone
+            .iter()
+            .flat_map(|card| card.view.read(cx).attached())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        if !typed.is_empty() || !files.is_empty() {
             let draft = drafts::ComposerDraft {
                 text: typed.join("\n\n"),
+                files,
                 ..Default::default()
             };
             self.recover_draft_later(thread.clone(), draft, cx);
@@ -163,12 +170,54 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Sends the answer, or with `None` the dismissal, and records it.
+    /// Sends the answer, or with `None` the dismissal, and records it. Files
+    /// are first copied to where the chat keeps them.
     fn answer_question(
         &mut self,
         asker: &Asker,
         request: &str,
-        answers: Option<Answers>,
+        reply: Option<(Answers, AnswerFiles)>,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = match asker {
+            Asker::Turn(key, _) => self.live.get(key).map(|live| live.thread_id.clone()),
+            Asker::Side(thread) => Some(thread.clone()),
+        };
+        match (reply, thread) {
+            (Some((answers, files)), Some(thread)) if !files.is_empty() => {
+                let (asker, request) = (asker.clone(), request.to_owned());
+                let engine = self.engine.clone();
+                cx.spawn(async move |this, cx| {
+                    let kept = cx
+                        .background_spawn(async move { engine.keep_answer_files(&thread, &files) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| match kept {
+                        Ok(kept) => {
+                            this.deliver_answer(&asker, &request, Some((answers, kept)), cx)
+                        }
+                        Err(error) => this.answer_failed(&asker, &request, &error.to_string(), cx),
+                    });
+                })
+                .detach();
+            }
+            (reply, _) => self.deliver_answer(asker, request, reply, cx),
+        }
+    }
+
+    fn answer_failed(&mut self, asker: &Asker, request: &str, error: &str, cx: &mut Context<Self>) {
+        self.notice = Some(format!("Couldn't send the answer: {error}").into());
+        if let Some(card) = self.card(asker, request) {
+            card.update(cx, |card, cx| card.retry(cx));
+        }
+        cx.notify();
+    }
+
+    /// `reply` holds the answers as typed and the files as kept.
+    fn deliver_answer(
+        &mut self,
+        asker: &Asker,
+        request: &str,
+        reply: Option<(Answers, AnswerFiles)>,
         cx: &mut Context<Self>,
     ) {
         let connection = match asker {
@@ -179,16 +228,21 @@ impl Workspace {
                 .map(|live| live.connection.clone()),
             Asker::Side(thread) => self.side_connection(thread),
         };
+        let wire = reply.as_ref().map(|(answers, files)| {
+            match self.card(asker, request).filter(|_| !files.is_empty()) {
+                Some(card) => answers_with_files(card.read(cx).elicitation(), answers, files),
+                None => answers.clone(),
+            }
+        });
         let sent = match connection {
-            Some(connection) => connection.respond_question(request, answers.as_ref()),
+            Some(connection) => connection.respond_question(request, wire.as_ref()),
             None => Err(AcpError::UnknownQuestion),
         };
         if let Err(error) = sent {
-            self.notice = Some(format!("Couldn't send the answer: {error}").into());
-            if let Some(card) = self.card(asker, request) {
-                card.update(cx, |card, cx| card.retry(cx));
+            if let Some((_, files)) = &reply {
+                self.engine.drop_answer_files(files);
             }
-            return cx.notify();
+            return self.answer_failed(asker, request, &error.to_string(), cx);
         }
         match asker {
             Asker::Turn(key, _) => {
@@ -202,19 +256,15 @@ impl Workspace {
                 let Some(recorder) = live.recorder.as_mut() else {
                     return;
                 };
-                let files = AnswerFiles::new();
-                let outcome = match &answers {
-                    Some(answers) => QuestionOutcome::Answered {
-                        answers,
-                        files: &files,
-                    },
+                let outcome = match &reply {
+                    Some((answers, files)) => QuestionOutcome::Answered { answers, files },
                     None => QuestionOutcome::Dismissed,
                 };
                 let changes = recorder.close_question(request, outcome);
                 self.show_changes(&thread, changes);
                 self.reload_projects();
             }
-            Asker::Side(thread) => self.close_side_question(thread, request, answers.is_some()),
+            Asker::Side(thread) => self.close_side_question(thread, request, reply.is_some()),
         }
         cx.notify();
     }
