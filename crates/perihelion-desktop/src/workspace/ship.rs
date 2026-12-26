@@ -75,7 +75,7 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let thread_id = thread_id.clone();
             alert

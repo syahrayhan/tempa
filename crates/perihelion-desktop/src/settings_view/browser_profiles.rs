@@ -403,7 +403,7 @@ impl SettingsView {
             return;
         }
         let view = cx.weak_entity();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (view, id) = (view.clone(), id.clone());
             alert
                 .title(format!("Remove “{name}”?"))

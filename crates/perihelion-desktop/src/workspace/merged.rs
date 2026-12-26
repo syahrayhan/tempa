@@ -189,6 +189,7 @@ mod tests {
             head_branch: "merged".into(),
             base_branch: "main".into(),
             head_sha: String::new(),
+            ended_at: String::new(),
         };
         cx.update(|app| {
             gpui_kit::init(app);

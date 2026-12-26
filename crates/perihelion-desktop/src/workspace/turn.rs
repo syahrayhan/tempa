@@ -97,7 +97,11 @@ impl Workspace {
             self.run_slash(command, &args, window, cx);
             return;
         }
-        self.send(window, cx);
+        if !self.settings.queue_follow_ups && self.can_steer(&text) {
+            self.steer(window, cx);
+        } else {
+            self.send(window, cx);
+        }
     }
 
     /// Sends a workflow's prompt in the open thread, as if typed: it queues
@@ -156,12 +160,9 @@ impl Workspace {
             return false;
         };
         if open.running.is_some() {
-            if self.settings.queue_follow_ups {
-                self.queue.push_draft(open.thread.id.clone(), draft);
-                self.clear_composer(window, cx);
-                return true;
-            }
-            return false;
+            self.queue.push_draft(open.thread.id.clone(), draft);
+            self.clear_composer(window, cx);
+            return true;
         }
         if self.several_models().is_some() {
             self.send_to_models(draft, window, cx);
@@ -756,6 +757,7 @@ impl Workspace {
                         mcp: Default::default(),
                         tool_changes: HashMap::new(),
                         tool_subjects: HashMap::new(),
+                        push_hook: None,
                         workdir: workdir.clone(),
                         session_config: None,
                         mode: ModeState::default(),
@@ -1128,6 +1130,7 @@ impl Workspace {
             AgentEvent::PermissionRequest {
                 request_id,
                 tool_call_id,
+                title,
                 options,
                 ..
             } => {
@@ -1150,6 +1153,8 @@ impl Workspace {
                     })
                     .and(allow_once)
                     .map(|option| PermissionDecision::Selected(option.id.clone()));
+                let opens_pr = own_tool.as_deref() == Some("pull_request_create")
+                    || title.contains("pull_request_create");
                 live.mcp.offer = own_tool
                     .filter(|_| allow_once.is_some())
                     .map(|tool| (request_id.clone(), tool));
@@ -1187,6 +1192,19 @@ impl Workspace {
                         .map(PermissionDecision::Selected)
                     }),
                 };
+                if decision.is_none()
+                    && self.engine.chat_runtime_mode(&live.thread_id) != RuntimeMode::FullAccess
+                {
+                    push_hooks::name_push_hook(
+                        live,
+                        key,
+                        request_id,
+                        tool_call_id,
+                        title,
+                        opens_pr,
+                        cx,
+                    );
+                }
                 if let Some(decision) = decision
                     && (live
                         .connection
@@ -1373,9 +1391,7 @@ impl Workspace {
         }
 
         let mut approval_changed = false;
-        if let Some(split) = &mut self.split
-            && split.thread.id == thread_id
-        {
+        for split in self.panes_of(&thread_id) {
             for change in &changes {
                 upsert(&mut split.items, change.item.clone());
             }
@@ -1416,6 +1432,7 @@ impl Workspace {
             {
                 self.reload_split();
             }
+            self.reload_popouts();
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {
@@ -2157,9 +2174,12 @@ impl Workspace {
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
                 } else {
+                    // The memory outlives the chips.
+                    let written = cite::written_out(note, &self.attached_references);
+                    let cites = self.take_cites(note);
                     self.save_memory(
-                        note.to_string(),
-                        Some(format!("/remember {note}")),
+                        written,
+                        Some((format!("/remember {note}"), cites)),
                         false,
                         window,
                         cx,

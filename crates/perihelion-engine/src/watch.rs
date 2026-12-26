@@ -371,6 +371,15 @@ impl Engine {
         threads
     }
 
+    /// Whether a pull request is watched for `thread_id`.
+    pub fn watches_any(&self, thread_id: &ThreadId) -> bool {
+        let watches = self.watches();
+        watches
+            .list
+            .iter()
+            .any(|w| !w.ended && w.thread == *thread_id)
+    }
+
     /// Marks an event as sent to a chat; `false` when it had been claimed already.
     ///
     /// A failure is also saved, for every chat: claims in memory do not outlive a restart.

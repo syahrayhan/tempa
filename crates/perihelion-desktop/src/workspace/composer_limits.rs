@@ -15,6 +15,8 @@ const MAX_IMAGES: u64 = 80 * MIB;
 const MAX_FILE: u64 = 2048 * MIB;
 /// A picture past this is refused rather than read into memory.
 const MAX_SOURCE: u64 = 50 * MIB;
+/// The longest edge of a resized picture, T3 Code's: some agents refuse more.
+const MAX_EDGE: u32 = 2000;
 
 /// A picture that would take more than this once decoded is refused.
 const MAX_DECODED: u64 = 512 * MIB;
@@ -41,6 +43,16 @@ pub(super) fn over_limit(files: &[String], workdir: &Path) -> Option<&'static st
     (images > MAX_IMAGES).then_some(TOO_MUCH)
 }
 
+/// Whether resizing applies to the picture at `path`: a PNG or JPEG past the
+/// longest edge. Only its header is read.
+fn too_wide(path: &Path) -> bool {
+    matches!(
+        image_format(path),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ) && image::image_dimensions(path).is_ok_and(|(w, h)| w.max(h) > MAX_EDGE)
+        && !is_animated_file(path)
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -48,13 +60,19 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// A copy of the picture at `path` that is at most `limit` bytes, in the folder
-/// pastes go to. Transparency stays; an animation can't be made smaller.
-fn shrink(path: &Path, limit: u64) -> Option<PathBuf> {
-    shrink_within(path, limit, MAX_DECODED)
+/// A copy of the picture at `path` that is at most `limit` bytes, and no longer
+/// than `max_edge` on a side, in the folder pastes go to. Transparency stays; an
+/// animation can't be made smaller.
+fn shrink(path: &Path, limit: u64, max_edge: Option<u32>) -> Option<PathBuf> {
+    shrink_within(path, limit, max_edge, MAX_DECODED)
 }
 
-fn shrink_within(path: &Path, limit: u64, max_decoded: u64) -> Option<PathBuf> {
+fn shrink_within(
+    path: &Path,
+    limit: u64,
+    max_edge: Option<u32>,
+    max_decoded: u64,
+) -> Option<PathBuf> {
     let size = std::fs::metadata(path).ok()?.len();
     let gif = image_format(path) == Some(image::ImageFormat::Gif);
     if size > MAX_SOURCE || gif || is_animated_file(path) {
@@ -73,13 +91,17 @@ fn shrink_within(path: &Path, limit: u64, max_decoded: u64) -> Option<PathBuf> {
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
 
-    let alpha = picture.color().has_alpha();
-    let mut scale = (limit as f64 / size as f64).sqrt().min(1.0);
+    // A PNG that only had too many pixels stays one, so its text stays sharp.
+    let png = picture.color().has_alpha()
+        || size <= limit && image_format(path) == Some(image::ImageFormat::Png);
+    let longest = picture.width().max(picture.height());
+    let fit = max_edge.map_or(1.0, |edge| f64::from(edge) / f64::from(longest));
+    let mut scale = (limit as f64 / size as f64).sqrt().min(fit).min(1.0);
     for _ in 0..8 {
         let side = |side: u32| ((f64::from(side) * scale) as u32).max(1);
         let small = picture.thumbnail(side(picture.width()), side(picture.height()));
         let mut bytes = std::io::Cursor::new(Vec::new());
-        if alpha {
+        if png {
             small.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
         } else {
             small
@@ -92,7 +114,7 @@ fn shrink_within(path: &Path, limit: u64, max_decoded: u64) -> Option<PathBuf> {
             let dir = crate::attachment_preview::pasted_root().join(ItemId::generate().to_string());
             std::fs::create_dir_all(&dir).ok()?;
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let to = dir.join(format!("{stem}.{}", if alpha { "png" } else { "jpg" }));
+            let to = dir.join(format!("{stem}.{}", if png { "png" } else { "jpg" }));
             std::fs::write(&to, bytes).ok()?;
             return Some(to);
         }
@@ -121,6 +143,21 @@ impl Workspace {
         paths: &[PathBuf],
         workdir: &Path,
         pasted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let resize = self.settings.resize_image_attachments;
+        self.attach_pictures(thread, paths, workdir, pasted, resize, cx);
+    }
+
+    /// [`Self::attach_to_draft`], with `resize` saying whether a picture past
+    /// the longest edge is scaled first.
+    fn attach_pictures(
+        &mut self,
+        thread: &ThreadId,
+        paths: &[PathBuf],
+        workdir: &Path,
+        pasted: bool,
+        resize: bool,
         cx: &mut Context<Self>,
     ) {
         let on_screen = self.open.as_ref().is_some_and(|o| &o.thread.id == thread);
@@ -154,7 +191,7 @@ impl Workspace {
             }
             let size = std::fs::metadata(path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
             let picture = image_format(path).is_some();
-            if picture && size > MAX_IMAGE {
+            if picture && (size > MAX_IMAGE || resize && size > 0 && too_wide(path)) {
                 // Its place is before whatever was given after it.
                 let later: Vec<String> = paths[at + 1..]
                     .iter()
@@ -220,6 +257,7 @@ impl Workspace {
         workdir: PathBuf,
         cx: &mut Context<Self>,
     ) {
+        let max_edge = self.settings.resize_image_attachments.then_some(MAX_EDGE);
         *self.paste.attaching.entry(thread.clone()).or_default() += large.len();
         cx.spawn(async move |this, cx| {
             for (path, later) in large {
@@ -227,7 +265,11 @@ impl Workspace {
                 let small = cx
                     .background_spawn(async move {
                         let _one = SHRINKING.lock();
-                        shrink(&source, MAX_IMAGE)
+                        shrink(&source, MAX_IMAGE, max_edge).or_else(|| {
+                            // One that only failed to resize goes as it is.
+                            let size = std::fs::metadata(&source).ok()?.len();
+                            (size <= MAX_IMAGE).then_some(source)
+                        })
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -235,7 +277,8 @@ impl Workspace {
                     match small {
                         Some(small) => {
                             let had = this.files_of(&thread).map_or(0, |files| files.len());
-                            this.attach_to_draft(&thread, &[small], &workdir, true, cx);
+                            let pasted = small != path;
+                            this.attach_pictures(&thread, &[small], &workdir, pasted, false, cx);
                             // It may be refused, being still too much with the rest.
                             if this.files_of(&thread).is_some_and(|f| f.len() > had) {
                                 this.move_last_before(&thread, &later);
@@ -304,12 +347,12 @@ mod tests {
         noise.save(&path).unwrap();
         let limit = 60_000;
         assert!(std::fs::metadata(&path).unwrap().len() > limit);
-        let small = shrink(&path, limit).unwrap();
+        let small = shrink(&path, limit, None).unwrap();
         assert!(std::fs::metadata(&small).unwrap().len() <= limit);
         assert_eq!(small.file_name().unwrap(), "noise.jpg");
         assert!(image::open(&small).unwrap().width() < 600);
         assert_eq!(
-            shrink(&sized(dir.path(), "a.gif", 11 * MIB), MAX_IMAGE),
+            shrink(&sized(dir.path(), "a.gif", 11 * MIB), MAX_IMAGE, None),
             None
         );
     }
@@ -320,8 +363,8 @@ mod tests {
         let path = dir.path().join("flat.png");
         image::RgbImage::new(100, 100).save(&path).unwrap();
         // 30,000 bytes once decoded, however small the file.
-        assert_eq!(shrink_within(&path, MAX_IMAGE, 29_999), None);
-        assert!(shrink_within(&path, MAX_IMAGE, 30_000).is_some());
+        assert_eq!(shrink_within(&path, MAX_IMAGE, None, 29_999), None);
+        assert!(shrink_within(&path, MAX_IMAGE, None, 30_000).is_some());
     }
 
     #[gpui_kit::test]
@@ -355,6 +398,32 @@ mod tests {
                 .collect();
             assert_eq!(names, ["1-before.jpg", "2-after.png"]);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_wide_picture_is_scaled_unless_resizing_is_off(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = tempfile::tempdir().unwrap();
+        let wide = dir.path().join("wide.png");
+        image::RgbImage::new(2400, 1200).save(&wide).unwrap();
+        cx.executor().allow_parking();
+        for resize in [true, false] {
+            cx.update_window(window, |_, w, app| {
+                owner.update(app, |view, cx| {
+                    view.open_thread(&ids[0], w, cx);
+                    view.settings.resize_image_attachments = resize;
+                    view.attached_files.clear();
+                    let workdir = view.open.as_ref().unwrap().workdir.clone();
+                    view.attach_to_draft(&ids[0], std::slice::from_ref(&wide), &workdir, false, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let attached = cx.update(|app| owner.read(app).attached_files[0].clone());
+            let size = image::image_dimensions(dir.path().join(attached)).unwrap();
+            let expected = if resize { (2000, 1000) } else { (2400, 1200) };
+            assert_eq!(size, expected);
+        }
     }
 
     #[gpui_kit::test]

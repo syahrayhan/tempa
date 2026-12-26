@@ -124,6 +124,7 @@ mod tests {
                 head_branch: "f".into(),
                 base_branch: "main".into(),
                 head_sha: "new".into(),
+                ended_at: String::new(),
             },
             state: PrState::Open,
             repository: RepoId::from_pr_url("https://github.com/o/r/pull/1").unwrap(),

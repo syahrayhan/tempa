@@ -23,6 +23,7 @@ gpui_kit::actions!(
         StopTurn,
         CopyPullRequest,
         CopyPullRequestNumber,
+        PopOutThread,
         NavigateBack,
         NavigateForward,
         ChangeTheme,
@@ -30,6 +31,7 @@ gpui_kit::actions!(
         ComposerMode,
         OpenWorkspaceMenu,
         OpenBranchMenu,
+        PreviousWorktree,
         ReopenClosedPanel,
         UndoThreadAction,
         FocusNextArea,
@@ -110,6 +112,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &CopyPullRequest, window, cx| {
             this.copy_pull_request(false, window, cx)
         }))
+        .on_action(cx.listener(|this, _: &PopOutThread, _, cx| this.pop_out_open(cx)))
         .on_action(cx.listener(|this, _: &CopyPullRequestNumber, window, cx| {
             this.copy_pull_request(true, window, cx)
         }))

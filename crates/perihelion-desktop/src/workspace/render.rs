@@ -12,6 +12,7 @@ pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
 mod timeline;
+mod tool_images;
 mod transcript_actions;
 
 use super::*;
@@ -23,6 +24,14 @@ use gpui_kit::{Animation, AnimationExt as _, relative};
 
 /// The right panel leaves the chat at least this much room.
 const CHAT_MIN_W: Pixels = px(300.);
+
+/// Where the palette starts in a window of `height`, as T3 Code places it: a
+/// quarter down, higher in a short window, so its whole height fits.
+pub(super) fn palette_top(height: f32) -> f32 {
+    (height * 0.25)
+        .min(height * 0.9 - PALETTE_HEIGHT)
+        .max(height * 0.1)
+}
 
 impl Workspace {
     /// Shown while no chat is open.
@@ -106,7 +115,7 @@ impl Workspace {
             ItemKind::Reasoning
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
-            | ItemKind::FileChange => self.render_step(item, expanded, toggle, cx),
+            | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
@@ -195,16 +204,12 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
+        let scrim = cx.theme().overlay;
         let Some((view, _, _)) = self.palette.as_ref() else {
             return frame.palette_exit(scrim);
         };
-        // As T3 Code places it: a quarter down, higher in a short window, so
-        // its whole height fits.
         let height = f32::from(window.viewport_size().height);
-        let top = (height * 0.25)
-            .min(height * 0.9 - PALETTE_HEIGHT)
-            .max(height * 0.1);
+        let top = palette_top(height);
         Some(
             div()
                 .id("palette-overlay")
@@ -232,11 +237,11 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .rounded(cx.theme().radius_lg * 2.)
+                        .rounded(cx.theme().radius_lg)
                         .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().popover)
-                        .shadow_lg()
+                        .border_color(theme::dialog_line(cx))
+                        .bg(cx.theme().background)
+                        .shadow(theme::dialog_shadow(cx))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .opacity(frame.opacity())
                         .child(view.clone())
@@ -275,7 +280,7 @@ impl Workspace {
                 .pb(side)
                 // The window's own buttons stay clear of the card.
                 .pt(px(theme::layout::TOPBAR_H_PX))
-                .bg(gpui_kit::hsla(0., 0., 0., 0.32))
+                .bg(cx.theme().overlay)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
@@ -414,7 +419,7 @@ impl Workspace {
             .items_start()
             .p_3()
             .gap_2p5()
-            .rounded(cx.theme().radius_lg)
+            .rounded(crate::theme::layout::radius_lg())
             .border_1()
             .border_color(palette.warning.opacity(0.35))
             .bg(palette.warning_surface)
@@ -437,6 +442,12 @@ impl Workspace {
                             .child("The agent asks for permission"),
                     )
                     .child(div().text_sm().child(permission.title.clone()))
+                    .children(permission.hook.iter().map(|row| {
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(row.clone())
+                    }))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -852,7 +863,6 @@ impl Workspace {
             }))
             .children(child_threads)
             .children(self.render_announcements())
-            .children(self.render_thread_find(open, cx))
             .child(self.render_conversation(open, cx))
             .into_any_element()
     }
@@ -983,6 +993,7 @@ impl Workspace {
             )
             .child(self.measure_chat(cx))
             .children(self.render_details_card(open, cx))
+            .children(self.render_thread_find(open, cx))
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.
@@ -1251,7 +1262,7 @@ impl Workspace {
                                     .into_any_element()
                             } else {
                                 v_flex()
-                                    .rounded(cx.theme().radius_lg)
+                                    .rounded(crate::theme::layout::radius_lg())
                                     .border_1()
                                     .border_color(cx.theme().border)
                                     .bg(palette.surface)
@@ -1683,6 +1694,9 @@ impl Render for Workspace {
                     cx.propagate();
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &CiteSelection, window, cx| this.cite_selection(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenThreadFind, window, cx| {
                 this.open_thread_find(window, cx);
             }))
@@ -1804,7 +1818,7 @@ impl Render for Workspace {
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
                     // An overlay added here also goes in `overlay_open`.
-                    .children(self.render_recent_switcher(cx))
+                    .children(self.render_recent_switcher(window, cx))
                     .children(self.render_link_menu())
                     .children(self.render_full_visual(cx))
                     .children(self.render_palette_overlay(palette_frame, window, cx)),
@@ -2005,7 +2019,7 @@ mod motion_tests {
             assert!(window.try_find("dismiss-notice").is_none());
             assert!(ws.read(app).notice.is_none());
 
-            crate::motion::alert(window, app, |alert, _, _| {
+            crate::dialogs::alert(window, app, |alert, _, _| {
                 alert.title("Motion confirmation fixture").confirm()
             });
             window.render_frame(app);

@@ -86,7 +86,7 @@ impl Workspace {
             return true;
         }
         let why = why.join(" ");
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             alert
                 .title("Close the window?")
                 .description(why.clone())
@@ -132,7 +132,7 @@ impl Workspace {
             return;
         }
         let why = why.join(" ");
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             alert
                 .title("Quit Perihelion?")
                 .description(why.clone())

@@ -49,8 +49,11 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         if open.running.is_some() {
-            if self.settings.queue_follow_ups {
+            // The other of "Follow-up behavior", for this one message.
+            if self.settings.queue_follow_ups && self.can_steer(&text) {
                 self.steer(window, cx);
+            } else {
+                self.send(window, cx);
             }
             return;
         }
@@ -62,6 +65,21 @@ impl Workspace {
         } else {
             self.send_and_go_to_next(window, cx);
         }
+    }
+
+    /// Whether `text` may stop the running turn to go now. A command of the
+    /// agent waits for the turn, as does anything while it compacts.
+    pub(super) fn can_steer(&self, text: &str) -> bool {
+        let command = text
+            .trim_start()
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(|name| !name.contains('/'));
+        let compacting = self.open.as_ref().is_some_and(|open| {
+            let asked = (open.items.iter().rev()).find(|item| item.kind == ItemKind::UserMessage);
+            asked.is_some_and(|item| item.text.trim_start().starts_with("/compact"))
+        });
+        self.turn_running() && !command && !compacting
     }
 
     /// Sends the new chat's message and opens another empty one like it.
@@ -127,7 +145,49 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
     use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_follow_up_queues_or_steers_as_chosen(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.open.as_mut().unwrap().running = Some("turn".into());
+                let mut send = |view: &mut Workspace, text: &str, other: bool| {
+                    view.composer
+                        .update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
+                    if other {
+                        view.send_chord(w, cx);
+                    } else {
+                        view.submit(w, cx);
+                    }
+                };
+                let queued = |view: &Workspace| -> Vec<String> {
+                    view.queue.drafts().map(|(_, d)| d.text.clone()).collect()
+                };
+                // "Steer" puts its message ahead of what waits.
+                view.settings.queue_follow_ups = false;
+                send(view, "first", true);
+                send(view, "second", false);
+                assert_eq!(queued(view), ["second", "first"]);
+                // A command of the agent waits for the turn.
+                send(view, "/review this", false);
+                assert_eq!(queued(view), ["second", "first", "/review this"]);
+                // "Queue" turns the two keys around.
+                view.settings.queue_follow_ups = true;
+                send(view, "third", false);
+                send(view, "fourth", true);
+                assert_eq!(
+                    queued(view),
+                    ["fourth", "second", "first", "/review this", "third"]
+                );
+            });
+        })
+        .unwrap();
+    }
 
     #[test]
     fn the_other_chord_adds_shift_when_sending_already_needs_a_modifier() {

@@ -53,6 +53,29 @@ impl PublishForm {
     }
 }
 
+impl PublishForm {
+    fn buttons(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .children(crate::dialogs::form_error(self.error.clone(), cx))
+            .child(
+                Button::new("publish-cancel")
+                    .outline()
+                    .label("Cancel")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("publish-start")
+                    .primary()
+                    .label("Publish")
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+}
+
 impl Render for PublishForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -86,28 +109,6 @@ impl Render for PublishForm {
                     } else {
                         "Anyone on the web"
                     })),
-            )
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("publish-cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("publish-start")
-                            .primary()
-                            .label("Publish")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
             )
     }
 }
@@ -154,11 +155,12 @@ impl Workspace {
                 _subscription: subscription,
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::dialogs::form(window, cx, move |dialog, _, cx| {
             dialog
                 .title("Publish repository")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(440.)))
+                .width(px(448.))
                 .child(form.clone())
+                .footer(form.update(cx, |view, cx| view.buttons(cx)))
         });
     }
 

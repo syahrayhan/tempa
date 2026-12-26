@@ -3,7 +3,7 @@
 //! agents the user gave usage access.
 use super::*;
 use crate::settings_view::{AccountStatus, VerifiedCodex, extract_email};
-use gpui_kit::{base::TestSupportExt as _, component::WindowExt as _};
+use gpui_kit::base::TestSupportExt as _;
 use perihelion_acp::{AccountQuotaSnapshot, AuthStatus};
 use perihelion_engine::{EnvVar, ProviderUsage, UsageAmount, UsageProvider, limits_cli};
 use time::OffsetDateTime;
@@ -887,9 +887,9 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let title = format!("Usage limits · {}", choice.label);
         let agent = (choice.provider.clone(), scope.clone());
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::dialogs::form(window, cx, move |form, window, cx| {
             let Some(workspace) = owner.upgrade() else {
-                return dialog.title(title.clone());
+                return form.title(title.clone());
             };
             let workspace = workspace.read(cx);
             let verified = workspace.verified_codex(cx);
@@ -902,25 +902,22 @@ impl Workspace {
             let max = window.viewport_size();
             let engine = workspace.engine.clone();
             let owner = owner.clone();
-            dialog
-                .title(title.clone())
-                .w((max.width - px(40.)).clamp(px(260.), px(520.)))
-                .child(
-                    v_flex()
-                        .id("usage-limits-body")
-                        .max_h((max.height - px(160.)).max(px(120.)))
-                        .overflow_y_scroll()
-                        .gap_2()
-                        .when(row.is_none() && pooled.is_empty(), |body| {
-                            body.text_sm().child("This agent reports no usage limits.")
-                        })
-                        .children(
-                            row.into_iter()
-                                .chain(pooled)
-                                .enumerate()
-                                .map(|(index, row)| limits_row(index, row, &engine, &owner, cx)),
-                        ),
-                )
+            form.title(title.clone()).child(
+                v_flex()
+                    .id("usage-limits-body")
+                    .max_h((max.height - px(160.)).max(px(120.)))
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .when(row.is_none() && pooled.is_empty(), |body| {
+                        body.text_sm().child("This agent reports no usage limits.")
+                    })
+                    .children(
+                        row.into_iter()
+                            .chain(pooled)
+                            .enumerate()
+                            .map(|(index, row)| limits_row(index, row, &engine, &owner, cx)),
+                    ),
+            )
         });
     }
 }
@@ -976,6 +973,7 @@ fn limits_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::WindowExt as _;
     use perihelion_engine::UsageWindow;
 
     #[test]

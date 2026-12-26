@@ -81,7 +81,8 @@ fn parses_github_list() {
 fn parses_github_and_gitlab_json() {
     let gh = parse_github_pr(
         r#"{"number":3,"title":"T","url":"https://github.com/o/r/pull/3","state":"MERGED",
-            "isDraft":false,"headRefName":"h","baseRefName":"main","extra":1}"#,
+            "isDraft":false,"headRefName":"h","baseRefName":"main","extra":1,
+            "mergedAt":"2026-01-02T03:04:05Z","closedAt":"2026-01-02T03:04:06Z"}"#,
     )
     .unwrap();
     assert_eq!(
@@ -89,10 +90,12 @@ fn parses_github_and_gitlab_json() {
         (PrHost::GitHub, 3, "MERGED")
     );
     assert!(!gh.is_draft);
+    assert_eq!(gh.ended_at, "2026-01-02T03:04:05Z");
 
     let gl = parse_gitlab_mr(
         r#"{"iid":9,"title":"[Draft] T","state":"closed","source_branch":"s","target_branch":"main",
-            "web_url":"https://gitlab.com/o/r/-/merge_requests/9"}"#,
+            "web_url":"https://gitlab.com/o/r/-/merge_requests/9",
+            "merged_at":null,"closed_at":"2026-01-02T03:04:07Z"}"#,
     )
     .unwrap();
     assert_eq!(
@@ -100,6 +103,7 @@ fn parses_github_and_gitlab_json() {
         (PrHost::GitLab, 9, "CLOSED")
     );
     assert!(gl.is_draft);
+    assert_eq!(gl.ended_at, "2026-01-02T03:04:07Z");
     assert_eq!(gl.base_branch, "main");
 
     assert!(parse_github_pr(r#"{"number":"x"}"#).is_err());

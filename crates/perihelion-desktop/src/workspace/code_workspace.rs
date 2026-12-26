@@ -44,16 +44,12 @@ impl Workspace {
         let file = import.file.clone().unwrap_or_default();
         let lines = listing(&import);
         let paths: Vec<PathBuf> = import.folders.into_iter().map(|f| f.path).collect();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, project_id, paths) = (owner.clone(), project_id.clone(), paths.clone());
             alert
                 .title(format!("Add folders from {file}?"))
-                .description(
-                    v_flex()
-                        .gap_1()
-                        .child("Chats of this project can read and change these repositories:")
-                        .children(lines.clone()),
-                )
+                .description("Chats of this project can read and change these repositories:")
+                .detail(v_flex().gap_1().children(lines.clone()))
                 .confirm()
                 .ok_text("Add folders")
                 .on_ok(move |_, window, cx| {

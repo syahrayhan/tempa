@@ -62,10 +62,13 @@ pub(crate) struct Inner {
     pub(crate) builtin_mcp: Mutex<Option<perihelion_acp::McpServerSpec>>,
     /// Watches on linked pull requests; in memory, so quitting ends them.
     pub(crate) watches: Mutex<crate::watch::Watches>,
+    /// The chats with a linked pull request, read once until a link changes.
+    pub(crate) pull_chats: Mutex<Option<(i64, HashSet<String>)>>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
     pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
+    pub(crate) chrome_look: crate::claude_chrome::Look,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Why a new worktree is not quite as asked, by folder, until it is shown.
@@ -376,8 +379,10 @@ impl Engine {
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
+                pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
+                chrome_look: Default::default(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
                 submodule_checkouts: Mutex::default(),
@@ -806,15 +811,17 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.connect_with(choice, workdir, ClientOptions::default())
+        self.connect_with(choice, workdir, ClientOptions::default(), None)
     }
 
-    /// [`Engine::connect`] with the given client capabilities.
+    /// [`Engine::connect`] with the given client capabilities, for `chat` when
+    /// the agent works on one of its own.
     pub(crate) fn connect_with(
         &self,
         choice: &AgentChoice,
         workdir: &Path,
         options: ClientOptions,
+        chat: Option<&ThreadId>,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         use crate::diagnostics::{Operation, Outcome};
         let watch = self.diagnostic_start();
@@ -834,6 +841,9 @@ impl Engine {
             let mut launch = self.validated_account_launch(choice)?;
             // Added here so secret values never sit in an `AgentChoice`.
             self.apply_provider_env(choice, &mut launch)?;
+            if let Some(chat) = chat {
+                self.offer_claude_in_chrome(chat, &mut launch, &|name| std::env::var(name).ok());
+            }
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }
@@ -1049,7 +1059,7 @@ impl Engine {
         }
         let pr = perihelion_git::current_pr(&dir)?;
         if let Some(pr) = &pr {
-            self.auto_link(thread_id, &pr.url, &pr.title);
+            self.auto_link_branch(thread_id, &pr.url, &pr.title);
         }
         Ok(pr)
     }

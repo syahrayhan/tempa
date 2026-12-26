@@ -31,6 +31,9 @@ pub(super) struct Request<'a> {
     pub key: &'a str,
     pub language: &'a str,
     pub translate: bool,
+    /// Fillers and silence are options of Grok's own.
+    pub keep_fillers: bool,
+    pub silence_filtering: bool,
     pub terms: &'a [String],
 }
 
@@ -72,6 +75,16 @@ impl Request<'_> {
             fields.push(("tag_audio_events", "false"));
         } else if self.kind == CloudKind::OpenAi && !self.translate {
             fields.extend(self.terms.iter().map(|t| ("keywords[]", t.as_str())));
+        } else if self.kind == CloudKind::Xai {
+            fields.extend(self.terms.iter().map(|t| ("keyterm", t.as_str())));
+            if !self.language.is_empty() {
+                fields.push(("format", "true"));
+            }
+            let fillers = if self.keep_fillers { "true" } else { "false" };
+            fields.push(("filler_words", fillers));
+            if !self.silence_filtering {
+                fields.push(("vad_threshold", "0"));
+            }
         }
         let boundary = format!("perihelion-{}", uuid::Uuid::now_v7().simple());
         let mut body = Vec::new();
@@ -94,6 +107,9 @@ impl Request<'_> {
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let route = if eleven {
             "speech-to-text"
+        } else if self.kind == CloudKind::Xai {
+            // It reads nothing that follows the file, which is why that is last.
+            "stt"
         } else if self.translate {
             "audio/translations"
         } else {

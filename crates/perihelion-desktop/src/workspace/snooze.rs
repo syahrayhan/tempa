@@ -231,10 +231,10 @@ impl Workspace {
                 _typed: typed,
             }
         });
-        window.open_dialog(cx, move |frame, window, _| {
-            frame
-                .title("Snooze thread")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(360.)))
+        crate::dialogs::form(window, cx, move |form, _, _| {
+            form.title("Snooze thread")
+                .description("Choose when snoozed threads return to your inbox.")
+                .width(px(448.))
                 .child(dialog.clone())
         });
     }

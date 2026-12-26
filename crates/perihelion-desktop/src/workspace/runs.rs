@@ -116,9 +116,9 @@ impl Workspace {
     fn show_runs(&mut self, runs: Vec<ListedRun>, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.entity().downgrade();
         let list: Entity<RunsList> = cx.new(|_| RunsList { owner, runs });
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::dialogs::form(window, cx, move |form, window, _| {
             let room = window.viewport_size() - gpui_kit::size(px(48.), px(48.));
-            dialog.title("Workflows").w(px(640.).min(room.width)).child(
+            form.title("Workflows").width(px(672.)).child(
                 div()
                     .id("runs-dialog")
                     // Room for a focus ring at the edges.

@@ -24,6 +24,7 @@ mod scheduled_tasks;
 mod schema;
 mod search;
 mod threads;
+mod tool_images;
 
 #[cfg(test)]
 mod tests;
@@ -76,6 +77,22 @@ impl Store {
         Self::init(Connection::open(path)?)
     }
 
+    /// What `perihelion doctor` reports: the result of SQLite's quick check, and
+    /// the bytes [`Store::reclaim`] would give back.
+    pub fn health(&self) -> Result<(String, u64)> {
+        let conn = self.lock();
+        let check = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        let pages: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+        let size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        Ok((check, pages.saturating_mul(size).max(0) as u64))
+    }
+
+    /// Gives the room of deleted rows back to the disk.
+    pub fn reclaim(&self) -> Result<()> {
+        self.lock().execute_batch("VACUUM")?;
+        Ok(())
+    }
+
     /// Opens a private in-memory database. Intended for tests and previews.
     pub fn open_in_memory() -> Result<Store> {
         Self::init(Connection::open_in_memory()?)
@@ -120,6 +137,15 @@ impl Store {
                 log::warn!("perihelion-store: the database log is in use and was not cleared");
             }
             Ok(done)
+        })
+    }
+
+    /// A number that changes when another process, or another store in this one, wrote to
+    /// the database. This store's own writes do not change it.
+    pub fn changes_elsewhere(&self) -> Result<i64> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached("PRAGMA data_version")?;
+            Ok(statement.query_row([], |row| row.get(0))?)
         })
     }
 

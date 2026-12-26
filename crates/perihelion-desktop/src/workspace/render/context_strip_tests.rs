@@ -421,3 +421,39 @@ fn changing_the_workspace_tells_what_was_kept(cx: &mut TestAppContext) {
         assert!(notice.starts_with("Kept /left"), "{notice}");
     });
 }
+
+#[gpui_kit::test]
+fn the_previous_worktree_shortcut_takes_the_one_used_last(cx: &mut TestAppContext) {
+    let (view, frame, id, dirs) = waiting_chat(cx);
+    let outside = tempfile::tempdir().unwrap();
+    let mine = outside.path().join("mine");
+    let path = mine.to_str().unwrap().to_owned();
+    git(
+        dirs[1].path(),
+        &["worktree", "add", "-q", "-b", "mine", &path],
+    );
+    cx.update(crate::workspace::init);
+    cx.update_window(frame, |_, window, app| {
+        view.update(app, |ws, _| {
+            let other = ws.projects[0]
+                .threads
+                .iter()
+                .find(|thread| thread.id != id)
+                .unwrap()
+                .id
+                .clone();
+            let choice = WorkspaceChoice::Existing {
+                path: path.clone(),
+                branch: Some("mine".into()),
+            };
+            ws.engine.set_workspace_choice(&other, choice, &[]).unwrap();
+        });
+        window.render_frame(app);
+        window.dispatch_action(Box::new(PreviousWorktree), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let used = cx.read(|app| view.read(app).engine.store().get_thread(&id).unwrap());
+    let used = used.unwrap().worktree_path.unwrap();
+    assert!(used.ends_with("mine"), "{used}");
+}

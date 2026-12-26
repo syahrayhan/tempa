@@ -87,6 +87,7 @@ impl SettingsView {
                 Some("Nightly lists only releases published as nightly builds.".into()),
                 track,
             ),
+            self.command_line_row(look, cx),
         ]
     }
 }

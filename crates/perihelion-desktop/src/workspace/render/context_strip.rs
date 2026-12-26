@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 
 use super::*;
+use crate::find_bar::menu_search;
 use gpui_kit::component::{popover::Popover, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
     AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, KeyDownEvent,
@@ -511,7 +512,10 @@ impl Workspace {
                     .text_color(muted)
                     .child("Workspace")
                     .into_any_element(),
-                StripMenu::Branch => Input::new(&self.strip.search).small().into_any_element(),
+                StripMenu::Branch => menu_search(&self.strip.search, cx)
+                    .px_2()
+                    .pt_1p5()
+                    .into_any_element(),
             })
             .child(
                 v_flex()
@@ -741,6 +745,22 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &OpenBranchMenu, window, cx| {
             this.toggle_strip_menu(StripMenu::Branch, window, cx)
         }))
+        .on_action(cx.listener(|this, _: &PreviousWorktree, window, cx| {
+            this.use_previous_worktree(window, cx)
+        }))
+    }
+
+    /// The menu's "Previous worktree" without opening it, for a chat not started.
+    fn use_previous_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if !self.workspace_open_to_change(open) || !self.offers_worktrees(open) {
+            return;
+        }
+        let current = open.thread.worktree_path.as_deref();
+        if let Ok(Some((path, branch))) = self.engine.previous_worktree(&open.project.id, current) {
+            self.close_strip_menu(window, cx);
+            self.choose_workspace(WorkspaceChoice::Existing { path, branch }, window, cx);
+        }
     }
 }
 

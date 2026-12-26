@@ -57,7 +57,8 @@ const TICK: Duration = Duration::from_millis(100);
 const MICROPHONE_OFF: &str = "Microphone access is off.";
 const TEST_TIME: Duration = Duration::from_secs(10);
 
-/// The microphone test: ten seconds held in memory, then played back.
+/// The microphone test: ten seconds held in memory, then played back, or
+/// transcribed when it is the model that is being tried.
 #[derive(Default)]
 enum MicTest {
     #[default]
@@ -70,6 +71,7 @@ enum MicTest {
         since: std::time::Instant,
     },
     Playing(Box<dyn Sound>),
+    Transcribing,
 }
 
 /// The fields that add a dictionary entry.
@@ -105,6 +107,10 @@ pub(super) struct VoicePanel {
     _saves: [Subscription; 2],
     connected: Vec<Microphone>,
     test: MicTest,
+    /// The test under way is "Test model".
+    model_test: bool,
+    /// What "Test model" heard, or why it heard nothing.
+    heard: Option<SharedString>,
     /// macOS refused the microphone to the last test.
     denied: bool,
     /// Counts tests, so a stopped one's late steps are dropped.
@@ -162,6 +168,8 @@ impl VoicePanel {
             _saves: saves,
             connected: Vec::new(),
             test: MicTest::Idle,
+            model_test: false,
+            heard: None,
             denied: false,
             tests: 0,
             drawn: Cell::new(0),
@@ -299,8 +307,49 @@ impl SettingsView {
             |this, value, _, cx| this.set(cx, |s| s.voice.shortcut = value),
             cx,
         );
-        vec![
+        let chosen = matches!(
+            voice.destination,
+            Some(Destination::Mac | Destination::Cloud(_))
+        );
+        let testing = self.voice.model_test.then_some(&self.voice.test);
+        let label = match testing {
+            Some(MicTest::Starting | MicTest::Recording { .. }) => "Stop",
+            Some(MicTest::Transcribing) => "Transcribing…",
+            _ => "Test model",
+        };
+        let test = Button::new("test-model")
+            .outline()
+            .small()
+            .label(label)
+            .disabled(!chosen || matches!(testing, Some(MicTest::Transcribing)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                match (this.voice.model_test, &this.voice.test) {
+                    (true, MicTest::Recording { .. }) => this.transcribe_test(cx),
+                    (true, MicTest::Starting) => this.stop_microphone_test(cx),
+                    _ => this.test_model(cx),
+                }
+            }));
+        let mut rows = vec![
             setting_row(look, "Transcribe with", Some(note), destination),
+            setting_row(
+                look,
+                "Test model",
+                Some(
+                    "Say a sentence. Cleanup is skipped, so you see exactly what the model heard."
+                        .into(),
+                ),
+                test,
+            ),
+        ];
+        rows.extend(self.voice.heard.clone().map(|heard| {
+            div()
+                .px_4()
+                .py_2()
+                .text_sm()
+                .child(heard)
+                .into_any_element()
+        }));
+        rows.extend([
             self.switch_row(
                 look,
                 "voice-raw-audio",
@@ -316,7 +365,8 @@ impl SettingsView {
                 Some(voice.shortcut.hint().into()),
                 shortcut,
             ),
-        ]
+        ]);
+        rows
     }
 
     fn service_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -616,6 +666,20 @@ impl SettingsView {
     }
 
     fn transcript_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut models = vec![("Use the text generation model".into(), None)];
+        models.extend(
+            self.text_models()
+                .into_iter()
+                .map(|(name, model)| (name, Some(model))),
+        );
+        let model = self.choice(
+            "voice-cleanup-model",
+            "Cleanup model",
+            models,
+            self.settings.voice.cleanup_model.clone(),
+            |s, v| s.voice.cleanup_model = v,
+            cx,
+        );
         vec![
             self.switch_row(
                 look,
@@ -625,6 +689,12 @@ impl SettingsView {
                 self.settings.voice.cleanup,
                 |s, v| s.voice.cleanup = v,
                 cx,
+            ),
+            setting_row(
+                look,
+                "Cleanup model",
+                Some("Model for transcript cleanup, such as a cheaper or faster one.".into()),
+                model,
             ),
             setting_row(
                 look,
@@ -682,18 +752,33 @@ impl SettingsView {
     }
 
     fn test_microphone(&mut self, cx: &mut Context<Self>) {
+        self.start_test(false, cx);
+    }
+
+    /// Records a sentence for "Transcribe with", without cleanup.
+    fn test_model(&mut self, cx: &mut Context<Self>) {
+        self.voice.heard = None;
+        self.start_test(true, cx);
+    }
+
+    fn start_test(&mut self, model: bool, cx: &mut Context<Self>) {
         self.stop_microphone_test(cx);
+        self.voice.model_test = model;
         self.voice.error = None;
         self.voice.denied = false;
         self.voice.test = MicTest::Starting;
         let test = self.voice.tests;
         let devices = voice::devices(cx);
         let priority = self.settings.voice.microphones.clone();
+        let speech = model && self.settings.voice.destination == Some(Destination::Mac);
         cx.spawn(async move |this, cx| {
             let opened = cx
                 .background_spawn(async move {
                     match devices.microphone_access() {
                         Access::Granted => {
+                            if speech && devices.speech_access() != Access::Granted {
+                                return Err("Speech recognition access is off.".to_owned());
+                            }
                             let connected = devices.microphones();
                             devices.open(pick_microphone(&priority, &connected))
                         }
@@ -719,8 +804,12 @@ impl SettingsView {
                     }
                     Err(error) => {
                         this.voice.test = MicTest::Idle;
-                        this.voice.denied = error == MICROPHONE_OFF;
-                        this.voice.error = Some(error.into());
+                        if model {
+                            this.voice.heard = Some(error.into());
+                        } else {
+                            this.voice.denied = error == MICROPHONE_OFF;
+                            this.voice.error = Some(error.into());
+                        }
                         false
                     }
                 }
@@ -767,11 +856,15 @@ impl SettingsView {
             } => {
                 if let Err(error) = capture.read(samples) {
                     self.stop_microphone_test(cx);
-                    self.voice.error = Some(error.into());
+                    if self.voice.model_test {
+                        self.voice.heard = Some(error.into());
+                    } else {
+                        self.voice.error = Some(error.into());
+                    }
                     return None;
                 }
                 if samples.len() >= TEST_SAMPLES || now - *since >= TEST_TIME {
-                    self.play_microphone_test(cx);
+                    self.end_recording(cx);
                 }
             }
             MicTest::Playing(sound) => {
@@ -780,9 +873,50 @@ impl SettingsView {
                     return None;
                 }
             }
-            MicTest::Idle | MicTest::Starting => return None,
+            MicTest::Idle | MicTest::Starting | MicTest::Transcribing => return None,
         }
         Some(seen)
+    }
+
+    fn end_recording(&mut self, cx: &mut Context<Self>) {
+        if self.voice.model_test {
+            self.transcribe_test(cx);
+        } else {
+            self.play_microphone_test(cx);
+        }
+    }
+
+    /// Releases the microphone and shows the words the model heard.
+    fn transcribe_test(&mut self, cx: &mut Context<Self>) {
+        let MicTest::Recording { samples, .. } = std::mem::take(&mut self.voice.test) else {
+            return;
+        };
+        self.voice.test = MicTest::Transcribing;
+        let test = self.voice.tests;
+        let (engine, host) = (self.engine.clone(), voice::devices(cx));
+        let project = self.current_project.clone();
+        cx.spawn(async move |this, cx| {
+            let heard = cx
+                .background_spawn(async move {
+                    let project = project.as_ref().map(|p| p.0.as_str());
+                    engine.transcribe(host.as_ref(), &samples, project)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.voice.tests != test {
+                    return;
+                }
+                this.voice.test = MicTest::Idle;
+                this.voice.heard = Some(match heard {
+                    Ok((text, _)) if text.is_empty() => "No speech recognized. Try again.".into(),
+                    Ok((text, _)) => text.into(),
+                    Err(error) => error.to_string().into(),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Releases the microphone and plays what it heard.
@@ -861,8 +995,12 @@ impl SettingsView {
                 .children(forget)
                 .into_any_element()
         }));
-        let (label, note): (&str, &str) = match &self.voice.test {
-            MicTest::Idle => (
+        let test = match self.voice.model_test {
+            true => &MicTest::Idle,
+            false => &self.voice.test,
+        };
+        let (label, note): (&str, &str) = match test {
+            MicTest::Idle | MicTest::Transcribing => (
                 "Test microphone",
                 "Records ten seconds, then plays them back. Nothing is saved or sent.",
             ),
@@ -875,7 +1013,8 @@ impl SettingsView {
             .small()
             .label(label)
             .on_click(cx.listener(|this, _, _, cx| match this.voice.test {
-                MicTest::Idle => this.test_microphone(cx),
+                _ if this.voice.model_test => this.test_microphone(cx),
+                MicTest::Idle | MicTest::Transcribing => this.test_microphone(cx),
                 MicTest::Recording { .. } => this.play_microphone_test(cx),
                 MicTest::Starting | MicTest::Playing(_) => this.stop_microphone_test(cx),
             }));
@@ -1082,6 +1221,47 @@ mod tests {
             (0, 0),
             "leaving the page released it"
         );
+    }
+
+    #[gpui_kit::test]
+    fn test_model_shows_the_words_heard_without_cleanup(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        engine
+            .update_settings(|s| {
+                s.voice.destination = Some(Destination::Mac);
+                s.voice.cleanup = true;
+            })
+            .unwrap();
+        let fake = crate::voice::fake::Fake::default();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::voice::install(Arc::new(fake.clone()), app);
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| SettingsView::new(engine.clone(), None, window, cx));
+        cx.update(|window, app| {
+            view.update(app, |view, cx| view.show_voice(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            window.click("test-model", app);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().open, 1);
+        cx.executor().advance_clock(TICK * 3);
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            window.click("test-model", app);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().open, 0, "released");
+        cx.update(|_, app| {
+            let heard = view.read(app).voice.heard.clone();
+            assert_eq!(heard.as_deref(), Some("ship the fix"));
+        });
     }
 
     #[gpui_kit::test]
