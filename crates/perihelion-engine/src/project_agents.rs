@@ -8,6 +8,17 @@ use perihelion_core::ProjectId;
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
+use crate::settings::{AppSettings, CustomProviderConfig};
+
+/// Whether Settings turns `agent` off.
+pub(crate) fn off_for_all(
+    settings: &AppSettings,
+    custom: &[CustomProviderConfig],
+    agent: &AgentChoice,
+) -> bool {
+    settings.is_off(&agent.provider_scope())
+        || custom.iter().any(|c| c.id == agent.provider && !c.enabled)
+}
 
 fn key(id: &ProjectId) -> String {
     format!("project_agents_on:{id}")
@@ -28,7 +39,28 @@ impl Engine {
 
     /// The agents to choose from in a chat of `project`.
     pub fn agents_in(&self, project: &ProjectId) -> Vec<AgentChoice> {
-        self.workspace_agents_with(&self.project_agents_on(project))
+        self.agents_for(project, self.workspace_agents())
+    }
+
+    /// `agents`, each enabled as a chat of `project` may use it, whatever
+    /// another project had turned on in the list.
+    pub fn agents_for(
+        &self,
+        project: &ProjectId,
+        mut agents: Vec<AgentChoice>,
+    ) -> Vec<AgentChoice> {
+        let on = self.project_agents_on(project);
+        let settings = self.settings().unwrap_or_default();
+        let custom = self.custom_providers().unwrap_or_default();
+        for agent in &mut agents {
+            let enabled = (on.contains(&agent.provider) || !off_for_all(&settings, &custom, agent))
+                && self.policy_allows_provider(&agent.provider);
+            if enabled != agent.enabled {
+                agent.enabled = enabled;
+                agent.available = enabled && perihelion_acp::is_available(&agent.launch);
+            }
+        }
+        agents
     }
 
     /// Turns `provider` on or off for `project` alone. A turn that runs
@@ -108,6 +140,16 @@ mod tests {
         assert!(codex(engine.agents_in(&a)).enabled);
         assert!(!codex(engine.agents_in(&b)).enabled);
         assert!(!codex(engine.workspace_agents()).enabled);
+        // Another project's chat is refused, even with the choice of this one.
+        let other = engine
+            .create_thread(&b, "t", Isolation::ProjectRoot)
+            .unwrap();
+        let on_here = codex(engine.agents_in(&a));
+        engine.check_agent_on(&chat.id, &on_here).unwrap();
+        let refused = engine.begin_turn(&other.id, &on_here, "no", false);
+        assert!(refused.unwrap_err().to_string().contains("is disabled"));
+        // And a list that already turned it on is put right for that project.
+        assert!(!codex(engine.agents_for(&b, engine.agents_in(&a))).enabled);
         engine.set_project_agent(&a, "codex", false).unwrap();
         assert!(!codex(engine.agents_in(&a)).enabled);
     }

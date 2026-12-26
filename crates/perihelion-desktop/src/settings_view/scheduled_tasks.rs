@@ -909,11 +909,23 @@ impl TaskEditor {
             .into_any_element()
     }
 
+    /// The agents a run can use in the task's project.
+    fn offered_agents(&self) -> Vec<AgentChoice> {
+        let agents = self.agents.clone();
+        let Some(project) = &self.draft.project_id else {
+            return agents.into_iter().filter(|a| a.available).collect();
+        };
+        let off = self.engine.providers_off(project).unwrap_or_default();
+        (self.engine.agents_for(project, agents).into_iter())
+            .filter(|a| a.available && !off.contains(&a.provider))
+            .collect()
+    }
+
     fn render_agent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let scope = self.draft.agent.as_ref().map(|agent| agent.scope.clone());
         let mut agents: Vec<(SharedString, Option<String>)> =
             vec![("Project default".into(), None)];
-        for agent in self.agents.iter().filter(|agent| agent.available) {
+        for agent in self.offered_agents().iter() {
             agents.push((agent.label.clone().into(), Some(agent.provider_scope())));
         }
         let mut fields = vec![self.choose(

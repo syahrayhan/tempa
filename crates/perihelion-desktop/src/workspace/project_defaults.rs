@@ -147,6 +147,13 @@ impl Workspace {
         self.off_providers.contains(&agent.provider)
     }
 
+    /// The composer's agents as a chat of `project` may use them. The list
+    /// itself holds what the open project turned on, so a chat that need not
+    /// be the open one asks here.
+    pub(super) fn agents_for(&self, project: &ProjectId) -> Vec<AgentChoice> {
+        self.engine.agents_for(project, self.agents.clone())
+    }
+
     /// The agents Settings turns off and the open project turns on.
     pub(super) fn turn_on_for_project(&self, agents: &mut [AgentChoice]) {
         for agent in agents {
@@ -643,6 +650,33 @@ mod tests {
                 assert!(codex(ws));
                 ws.sync_project_agents(&ProjectId::generate());
                 assert!(!codex(ws));
+                // A chat of another project: an agent on there is found while
+                // this list does not have it, and one on here stays here.
+                let folder = tempfile::tempdir().unwrap();
+                let other = ws.engine.add_project(folder.path()).unwrap().id;
+                let mine = ws
+                    .engine
+                    .add_custom_provider(perihelion_engine::CustomProviderConfig {
+                        id: String::new(),
+                        label: "Mine".into(),
+                        program: "/bin/sh".into(),
+                        args: Vec::new(),
+                        env: Vec::new(),
+                        default_model: "m".into(),
+                        enabled: false,
+                        registry: None,
+                    })
+                    .unwrap();
+                ws.engine.set_project_agent(&other, &mine, true).unwrap();
+                ws.reload_agents();
+                let hint = || Some((mine.clone(), String::new()));
+                assert!(ws.agent_for(&other, hint()).is_some());
+                assert!(ws.agent_named(&other, "Mine").is_some());
+                assert!(ws.agent_for(&project, hint()).is_none());
+                ws.sync_project_agents(&other);
+                assert!(ws.agent_for(&other, hint()).is_some());
+                assert!(ws.agent_for(&project, hint()).is_none());
+                assert!(ws.agent_named(&project, "Mine").is_none());
             });
         })
         .unwrap();
