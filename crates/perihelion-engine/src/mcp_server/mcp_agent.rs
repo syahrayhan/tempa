@@ -286,5 +286,19 @@ fn all() -> Vec<Value> {
             }),
             &["branch"],
         ),
+        tool(
+            "send_to_user",
+            true,
+            "Show the user a Markdown message in this chat, exactly as written, before your turn ends. Use it for content the user must read in full mid-turn, such as a draft, a code block, or what a question you are about to ask refers to. Don't repeat it in your reply.",
+            json!({"message": {"type": "string", "maxLength": 4000, "description": "Markdown, shown verbatim."}}),
+            &["message"],
+        ),
+        tool(
+            "submit_output",
+            true,
+            "Return this turn's result as data, when the message asked for one. `json`: JSON text matching the schema it gave. A rejection says what did not fit; fix it and call again.",
+            json!({"json": {"type": "string", "maxLength": 200000}}),
+            &["json"],
+        ),
     ]
 }

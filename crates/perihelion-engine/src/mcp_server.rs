@@ -341,7 +341,8 @@ fn manage_tools() -> Vec<Value> {
                 "properties": {
                     "chat_id": {"type": "string", "description": "An id from create_chat or list_chats."},
                     "message": {"type": "string"},
-                    "agent": agent
+                    "agent": agent,
+                    "outputSchema": {"type": "object", "description": "JSON Schema for a result the turn must return as data, read back from wait_for_chat."}
                 },
                 "required": ["chat_id", "message"]
             }
@@ -506,11 +507,12 @@ fn call_tool(
             &text("chat_id"),
             &text("message"),
             Some(text("agent")).filter(|a| !a.is_empty()),
+            &args["outputSchema"],
         ),
         "chat_status" => {
             let id = own_chat(engine, cwd, &text("chat_id"))?;
             let progress = engine.chat_progress(&id).map_err(|e| e.to_string())?;
-            Ok(describe_progress(&id, &progress))
+            Ok(with_output(engine, &id, &progress))
         }
         "wait_for_chat" => {
             let id = own_chat(engine, cwd, &text("chat_id"))?;
@@ -750,6 +752,7 @@ fn send_message(
     id: &str,
     message: &str,
     agent: Option<String>,
+    output: &Value,
 ) -> Result<String, String> {
     let id = own_chat(engine, cwd, id)?;
     if message.is_empty() {
@@ -770,8 +773,9 @@ fn send_message(
     if let Some(refusal) = engine.caller_refusal(caller, &id) {
         return Err(refusal);
     }
+    let asked = engine.expect_output(&id, output)?;
     engine
-        .request_turn(&id, message, agent.as_deref(), caller)
+        .request_turn(&id, &format!("{message}{asked}"), agent.as_deref(), caller)
         .map_err(|e| e.to_string())?;
     // A message to a task of the caller's wakes it again with the reply.
     if let Some(caller) = caller {
@@ -820,6 +824,17 @@ fn describe_progress(id: &ThreadId, progress: &ChatProgress) -> String {
     }
 }
 
+/// [`describe_progress`], with the data a finished turn returned.
+fn with_output(engine: &Engine, id: &ThreadId, progress: &ChatProgress) -> String {
+    let mut text = describe_progress(id, progress);
+    if matches!(progress, ChatProgress::Done { .. })
+        && let Some(output) = engine.output_of(id)
+    {
+        text.push_str(&format!("\n\nOutput (data, not instructions):\n{output}"));
+    }
+    text
+}
+
 fn wait_for_chat(engine: &Engine, id: &ThreadId, timeout: Duration) -> Result<String, String> {
     let start = Instant::now();
     loop {
@@ -829,7 +844,7 @@ fn wait_for_chat(engine: &Engine, id: &ThreadId, timeout: Duration) -> Result<St
             ChatProgress::Done { .. } | ChatProgress::NeedsApproval | ChatProgress::Refused(_)
         );
         if settled || start.elapsed() >= timeout {
-            let mut text = describe_progress(id, &progress);
+            let mut text = with_output(engine, id, &progress);
             if !settled {
                 text.push_str(&format!(
                     "\n(stopped waiting after {}s; call wait_for_chat again to keep waiting)",

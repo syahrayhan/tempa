@@ -32,7 +32,8 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         | "run_scheduled_task_now"
         | "delete_scheduled_task" => Some(ToolKind::Manage),
         // These touch only the calling chat, so no switch, as in T3 Code.
-        "worktree_status" | "worktree_list" | "worktree_handoff" => Some(ToolKind::Own),
+        "worktree_status" | "worktree_list" | "worktree_handoff" | "send_to_user"
+        | "submit_output" => Some(ToolKind::Own),
         _ => None,
     }
 }
@@ -145,6 +146,7 @@ impl Engine {
             | "list_scheduled_tasks"
             | "run_scheduled_task_now"
             | "delete_scheduled_task" => self.schedule_tool(caller, tool, args),
+            "send_to_user" | "submit_output" => self.output_tool(caller, tool, args),
             "worktree_status" | "worktree_list" | "worktree_handoff" => {
                 self.worktree_tool(caller, tool, args)
             }

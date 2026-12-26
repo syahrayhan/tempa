@@ -100,6 +100,7 @@ mod merged;
 mod multitask;
 mod open_vsx;
 mod opencode_rules;
+mod outputs;
 mod outside_agents;
 mod pages;
 pub mod palette_search;

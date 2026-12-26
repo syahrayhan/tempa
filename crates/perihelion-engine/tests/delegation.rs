@@ -510,3 +510,18 @@ fn a_handoff_moves_the_chat_once_its_turn_ends() {
     assert!(waiting[0].text.contains("feature/x"));
     assert!(!engine.worktree_handoff_pending(&setup.parent.id));
 }
+
+#[test]
+fn an_agent_shows_the_user_words_and_returns_data_when_asked() {
+    let setup = Setup::new();
+    let sent = setup
+        .tool("send_to_user", json!({"message": "draft **one**"}))
+        .unwrap();
+    assert_eq!(sent["sentMessage"], "draft **one**");
+    let view = setup.fx.engine.thread_view(&setup.parent.id).unwrap();
+    assert!(view.items.iter().any(|item| item.text == "draft **one**"));
+    let error = setup
+        .tool("submit_output", json!({"json": "{}"}))
+        .unwrap_err();
+    assert!(error.contains("asked for no data"), "{error}");
+}
