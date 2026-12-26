@@ -1543,6 +1543,12 @@ fn subagents_report_as_their_own_sessions_and_each_request_is_answered_on_its_ow
     };
     assert_eq!(said(&first), "It said allow.");
     assert_eq!(said(&second), "It said reject.");
+    // The chat's own session stays its own, whatever a subagent claims.
+    assert!(rest.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolCall { session_id, tool_call_id, .. }
+            if *session_id == session && tool_call_id == "p1"
+    )));
 }
 
 #[test]

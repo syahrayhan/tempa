@@ -524,7 +524,7 @@ impl TurnRecorder {
                     title: title.clone(),
                     options: options.clone(),
                 });
-                self.subagent_waits(session_id);
+                self.subagent_waits(session_id, &mut changes);
                 self.set_thread_status(ThreadStatus::NeedsApproval);
             }
             AgentEvent::Question {

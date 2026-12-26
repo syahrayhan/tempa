@@ -28,6 +28,8 @@ pub(super) struct Subagents {
     children: HashMap<String, Child>,
     /// Items of the subagents' own chats the last events changed.
     changes: Vec<ItemChange>,
+    /// The sessions of the chats above this one, when it is a subagent's.
+    above: Vec<String>,
 }
 
 struct Child {
@@ -119,6 +121,13 @@ impl TurnRecorder {
                 || self.session.native_session_id.as_deref() == Some(session))
     }
 
+    /// Whether `session` is this chat's or one above it, so no subagent of it.
+    fn in_line(&self, session: &str) -> bool {
+        self.dispatched_native.as_deref() == Some(session)
+            || self.session.native_session_id.as_deref() == Some(session)
+            || self.subagents.above.iter().any(|above| above == session)
+    }
+
     /// Records an event that concerns a subagent. `None` when the event is
     /// this chat's own.
     pub(super) fn subagent_event(&mut self, event: &AgentEvent) -> Option<Vec<ItemChange>> {
@@ -132,7 +141,9 @@ impl TurnRecorder {
                 state,
             } => {
                 if self.is_own(session_id) {
-                    if let Err(error) = self.update_subagent(
+                    if self.in_line(subagent_id) {
+                        log::debug!("ignoring a subagent that names a chat above it");
+                    } else if let Err(error) = self.update_subagent(
                         subagent_id,
                         title.as_deref(),
                         description.as_deref(),
@@ -221,15 +232,32 @@ impl TurnRecorder {
         }
     }
 
-    /// Notes that the subagent `id` waits for the user.
-    pub(super) fn subagent_waits(&mut self, session: &str) {
-        let Some(id) = self.child_holding(session) else {
+    /// Notes that the subagent that runs `session` waits for the user. One
+    /// that had ended goes on in its chat: it may ask without saying first.
+    pub(super) fn subagent_waits(&mut self, session: &str, changes: &mut Vec<ItemChange>) {
+        if self.is_own(session) {
             return;
+        }
+        let id = match self.child_holding(session) {
+            Some(id) => id,
+            // An earlier turn's.
+            None if self.stored_subagent(session).is_some() => session.to_owned(),
+            None => return,
         };
+        let child = self.subagents.children.get(&id);
+        if child.is_none_or(|child| child.recorder.finished)
+            && let Err(error) = self.open_child(&id, None, changes)
+        {
+            log::warn!("could not record a subagent: {error}");
+            return;
+        }
         if id == session {
             self.save_status(&id, Some(SubagentStatus::Waiting), None);
         } else if let Some(child) = self.subagents.children.get_mut(&id) {
-            child.recorder.subagent_waits(session);
+            let mut own = Vec::new();
+            child.recorder.subagent_waits(session, &mut own);
+            own.extend(child.recorder.take_subagent_changes());
+            self.subagents.changes.extend(own);
         }
     }
 
@@ -380,6 +408,14 @@ impl TurnRecorder {
             now,
         );
         recorder.dispatched_native = Some(id.to_owned());
+        recorder.subagents.above = self
+            .subagents
+            .above
+            .iter()
+            .chain(&self.dispatched_native)
+            .chain(&self.session.native_session_id)
+            .cloned()
+            .collect();
         self.close_streaming(changes);
         let item = self.new_item(
             ItemKind::ToolCall,
@@ -481,7 +517,8 @@ impl TurnRecorder {
         let Some(child) = self.subagents.children.get_mut(id) else {
             return;
         };
-        if child.recorder.finished {
+        // Its recorder may be done while its record still says it works.
+        if child.recorder.finished && !child.status.is_live() {
             return;
         }
         let stop_reason = match status {
@@ -517,7 +554,7 @@ impl TurnRecorder {
             .subagents
             .children
             .iter()
-            .filter(|(_, child)| !child.recorder.finished)
+            .filter(|(_, child)| !child.recorder.finished || child.status.is_live())
             .map(|(id, _)| id.clone())
             .collect();
         for id in open {

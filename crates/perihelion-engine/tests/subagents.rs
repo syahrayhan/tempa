@@ -373,3 +373,68 @@ fn two_hundred_subagents_add_two_hundred_rows_and_no_listed_chat() {
     assert_eq!(s.fx.engine.threads(&s.thread.project_id).unwrap().len(), 1);
     assert!(s.fx.engine.running_subagents().unwrap().is_empty());
 }
+
+#[test]
+fn a_subagent_cannot_claim_a_chat_above_it() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        announce("a", MAIN, Some(SubagentState::Running)),
+        announce("a", "a2", Some(SubagentState::Running)),
+        announce("a2", "a", Some(SubagentState::Running)),
+        announce("a2", MAIN, Some(SubagentState::Running)),
+        chunk(MAIN, "still here"),
+    ]);
+    assert!(!s.recorder.is_subagent(MAIN));
+    let first = s.children(&s.thread)[0].0.clone();
+    let deep = s.children(&first)[0].0.clone();
+    assert!(s.children(&deep).is_empty());
+    s.feed([finished("cancelled")]);
+    assert!(s.recorder.is_finished());
+    assert_eq!(s.status(), ThreadStatus::Idle);
+    let said = (ItemKind::AssistantMessage, "still here".to_owned());
+    assert!(s.texts(&s.thread).contains(&said));
+}
+
+#[test]
+fn a_request_of_an_ended_subagent_takes_it_up_again() {
+    for deep in [false, true] {
+        let mut s = setup();
+        let asker = if deep { "a2" } else { "a" };
+        s.feed([running("a")]);
+        if deep {
+            s.feed([announce("a", "a2", Some(SubagentState::Running))]);
+        }
+        let done = Some(SubagentState::Idle(Some("end_turn".into())));
+        s.feed([announce(MAIN, "a", done), ask(asker, "one")]);
+        assert_eq!(s.status(), ThreadStatus::NeedsApproval);
+        assert_eq!(
+            s.recorder.subagent_name(asker),
+            Some(&*format!("Agent {asker}"))
+        );
+        s.feed([chunk(asker, "after the answer"), finished("end_turn")]);
+        assert_eq!(s.status(), ThreadStatus::Idle);
+        assert!(
+            s.fx.engine.running_subagents().unwrap().is_empty(),
+            "{deep}"
+        );
+        let mut chat = s.children(&s.thread)[0].0.clone();
+        if deep {
+            chat = s.children(&chat)[0].0.clone();
+        }
+        let said = (ItemKind::AssistantMessage, "after the answer".to_owned());
+        assert!(s.texts(&chat).contains(&said), "{deep}");
+    }
+}
+
+#[test]
+fn the_end_of_the_turn_closes_every_live_record() {
+    let mut s = setup();
+    let own = AgentEvent::PromptFinished {
+        session_id: "a".into(),
+        stop_reason: "end_turn".into(),
+    };
+    s.feed([running("a"), own, finished("end_turn")]);
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Ended);
+    assert!(s.fx.engine.running_subagents().unwrap().is_empty());
+}

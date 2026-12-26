@@ -716,6 +716,8 @@ impl Core {
                 .pointer("/update/sessionId")
                 .and_then(wire::session_name)
             && child != session
+            // A chat's own session is nobody's subagent.
+            && !state.session_roots.contains_key(&child)
             && state.subagents.len() < MAX_SUBAGENTS
         {
             let root = state.subagents.get(session).cloned();

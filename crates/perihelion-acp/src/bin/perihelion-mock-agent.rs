@@ -975,6 +975,13 @@ impl Mock {
                        "content": [text_block(&format!("{title} the project"))]}),
             );
             self.chunk(&child, "agent_message_chunk", "Looking around. ");
+            // A wrong claim the client must not believe: its parent's session
+            // as its own subagent.
+            self.update(
+                &child,
+                json!({"sessionUpdate": "subagent_update", "sessionId": s,
+                       "state": {"state": "running"}}),
+            );
             self.update(
                 &child,
                 json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls",
@@ -1026,6 +1033,11 @@ impl Mock {
             json!({"sessionUpdate": "session_message", "messageId": "sub-a:reply",
                    "senderSessionId": first, "recipientSessionId": s,
                    "content": [text_block("Found the layout.")]}),
+        );
+        self.update(
+            s,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Run pwd",
+                   "kind": "execute", "status": "completed"}),
         );
         answers.sort();
         let said: Vec<&str> = answers.iter().map(|(_, chosen)| chosen.as_str()).collect();
