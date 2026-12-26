@@ -123,6 +123,25 @@ fn shrink_within(
     None
 }
 
+/// `path`, or a smaller copy that replaces it when it is past the limits of
+/// an attached picture.
+pub(super) fn fitted(path: PathBuf, resize: bool) -> PathBuf {
+    let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    if size <= MAX_IMAGE && !(resize && too_wide(&path)) {
+        return path;
+    }
+    let _one = SHRINKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match shrink(&path, MAX_IMAGE, resize.then_some(MAX_EDGE)) {
+        Some(smaller) => {
+            crate::snapshot::discard(&path);
+            smaller
+        }
+        None => path,
+    }
+}
+
 impl Workspace {
     /// Says so and keeps the message when it carries too much.
     pub(super) fn refuses_attachments(&mut self, files: &[String], cx: &mut Context<Self>) -> bool {

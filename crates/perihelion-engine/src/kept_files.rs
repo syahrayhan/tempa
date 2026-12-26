@@ -113,7 +113,11 @@ impl Engine {
             // A folder is attached as its path. One already gone keeps the
             // copy made of it earlier.
             .filter(|copy| path.is_file() || drafts_dir(&self.inner.data_dir).join(copy).is_file());
-        SavedFile { path, copy }
+        SavedFile {
+            path,
+            copy,
+            snap: None,
+        }
     }
 
     /// Saves a chat's unsent message with copies of its files.
@@ -364,6 +368,7 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
         let draft = SavedComposerDraft {
             files: vec![SavedFile {
+                snap: None,
                 path: drafted.clone(),
                 copy: None,
             }],

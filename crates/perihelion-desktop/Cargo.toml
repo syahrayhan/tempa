@@ -28,6 +28,7 @@ harness = false
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+base64 = "0.22.1"
 # Pinned to a commit: the `driver` feature (scripted screenshots of the real
 # window) is not in the 0.13.0 release on crates.io yet.
 gpui-kit = { git = "https://github.com/longbridge/gpui-component", rev = "67b36e114e8c0a9b84f30719ade0d307207598a5", features = ["syntect"] }
@@ -80,8 +81,8 @@ smallvec = "1"
 # Apple's read-only accessibility display preference and change notification.
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSAppearance", "NSApplication", "NSDockTile", "NSImage", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSHTTPCookie", "NSKeyValueCoding", "NSNotification", "NSOperation", "NSProcessInfo", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUUID", "NSUserDefaults", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSDockTile", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSHTTPCookie", "NSKeyValueCoding", "NSNotification", "NSOperation", "NSProcessInfo", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUUID", "NSUserDefaults", "NSValue", "block2"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKHTTPCookieStore", "WKOpenPanelParameters", "WKScriptMessage", "WKScriptMessageHandler", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKPreferences", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2", "objc2-app-kit", "objc2-core-foundation"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- SnapShots (macOS, off by default): a shortcut that works in any app puts a picture of the window in front into your draft, with the app's name, the window's title and, if you want, its text.
+- A SnapShot shows as a card with the app's icon, its accessibility data and Copy snapshot, in the draft and in the sent message.
+- Settings → SnapShots: setup, a recorder for the shortcut, capture sound, flash and animation.
 - Find in the terminal (`Cmd+F`, elsewhere `Ctrl+Shift+F`) and in PDF previews.
 - Sign in to MCP servers with an address in the browser (OAuth).
 - Settings lists the MCP servers found in your agents' own configurations.
