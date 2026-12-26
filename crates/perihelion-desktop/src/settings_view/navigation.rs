@@ -526,6 +526,7 @@ impl Group {
                 "Render math",
                 "Panel animations",
                 "Composer context",
+                "Thread details",
             ],
             Self::Motion => &["Reduced motion"],
             Self::Type => &[
@@ -903,6 +904,7 @@ impl Group {
                 render_math => "Render math",
                 panel_animation_ms => "Panel animations",
                 composer_context => "Composer context",
+                hidden_details => "Thread details",
             },
             Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
             Self::Type => restore! {

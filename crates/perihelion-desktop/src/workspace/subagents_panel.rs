@@ -21,6 +21,25 @@ pub(super) struct SubagentList {
     more: usize,
 }
 
+impl SubagentList {
+    /// The chats above `of` and those it started, if the list is `of`'s.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn family(
+        &self,
+        of: &ThreadId,
+    ) -> (
+        Vec<(ThreadId, SharedString)>,
+        Vec<(ThreadId, SharedString, &'static str)>,
+    ) {
+        if self.of.as_ref() != Some(of) {
+            return Default::default();
+        }
+        let below = self.rows.iter();
+        let below = below.map(|row| (row.id.clone(), row.title.clone(), row.state));
+        (self.lineage.clone(), below.collect())
+    }
+}
+
 struct Listed {
     id: ThreadId,
     title: SharedString,

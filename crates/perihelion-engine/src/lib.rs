@@ -136,6 +136,7 @@ mod secret_keys;
 mod secret_provider;
 mod secret_requests;
 mod secrets;
+mod servers;
 mod settings;
 mod settle;
 mod sha256;
@@ -383,6 +384,7 @@ pub use scheduled_tasks::{
     RunState, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
 };
 pub use scratch::SCRATCH_PROJECT_NAME;
+pub use servers::{Server, listening_servers};
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, ChatWidth,
     CustomProviderConfig, CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope,

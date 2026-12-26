@@ -166,4 +166,28 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
         let expected = if opens_main { &child } else { &fake.thread };
         assert_eq!(&open(cx), expected, "setting {main}, other {other}");
     }
+
+    // The thread details card names them under Lineage, newest first and six
+    // at a time, and the chat above.
+    let newest = named("Agent h");
+    let row = |id: &ThreadId| SharedString::from(format!("lineage-row-{id}"));
+    for (on, there, expected) in [
+        (&fake.thread, &newest, true),
+        (&fake.thread, &child, false),
+        (&child, &fake.thread, true),
+    ] {
+        fake.act(cx, |ws, window, cx| {
+            ws.open_thread(on, window, cx);
+            ws.settings.show_details = true;
+            ws.details_over_chat = true;
+            cx.notify();
+        });
+        let found = cx
+            .update_window(fake.frame, |_, window, app| {
+                window.render_frame(app);
+                window.try_find(row(there)).is_some()
+            })
+            .unwrap();
+        assert_eq!(found, expected, "from {on} to {there}");
+    }
 }

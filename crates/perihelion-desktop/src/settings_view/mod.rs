@@ -35,6 +35,7 @@ mod provider_models;
 mod provider_updates;
 mod provider_usage;
 mod resource_history;
+mod thread_details;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;

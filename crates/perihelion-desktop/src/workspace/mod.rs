@@ -577,6 +577,7 @@ pub struct Workspace {
     /// The chats shown in tabs of the panel, followed like a split pane.
     tab_panes: HashMap<ThreadId, split::SplitPane>,
     subagent_list: subagents_panel::SubagentList,
+    details_rows: details_rows::DetailsRows,
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
@@ -846,6 +847,7 @@ mod composer_paste;
 mod composer_rich;
 mod conflicts;
 mod cross_review;
+pub(crate) mod details_rows;
 mod devices;
 mod snapshot_card;
 pub use devices::stop_devices_on_quit;
@@ -1341,6 +1343,7 @@ impl Workspace {
             open_subagent: None,
             tab_panes: HashMap::new(),
             subagent_list: Default::default(),
+            details_rows: Default::default(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),
@@ -1519,6 +1522,7 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        Self::watch_servers(cx);
         #[cfg(target_os = "macos")]
         this.remove_left_stores(cx);
         cx.spawn(async move |this, cx| {
@@ -1880,6 +1884,8 @@ impl Workspace {
             }
         }
         self.ensure_surface(window, cx);
+        self.refresh_subagent_list();
+        self.sample_servers(cx);
         self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);

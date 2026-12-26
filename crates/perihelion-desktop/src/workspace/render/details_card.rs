@@ -4,6 +4,7 @@
 use super::*;
 use crate::find_bar;
 use crate::menus;
+use crate::workspace::details_rows::ITEMS;
 use crate::workspace::header::icon_button;
 
 /// Card width and its distance to the chat's edges.
@@ -13,21 +14,6 @@ const CARD_GAP: f32 = 12.;
 const CLEARANCE: f32 = 32.;
 /// The card sits beside the chat only when this much is left for messages.
 const MIN_CHAT_W: f32 = 640.;
-
-/// What the card can show, by the id kept in settings. The last ones start
-/// hidden.
-const ITEMS: [(&str, &str); 10] = [
-    ("workspace", "Local checkout or worktree"),
-    ("open-in", "Open in editor"),
-    ("scripts", "Project scripts"),
-    ("branch", "Branch and pull request"),
-    ("linked", "Linked items"),
-    ("git", "Git actions"),
-    ("changes", "Changes"),
-    ("usage", "Usage limits"),
-    ("context", "Context window"),
-    ("cost", "Cost"),
-];
 
 /// The git step a chat needs next, as the card names it. `None` when its work
 /// is all on the pull request.
@@ -230,10 +216,23 @@ impl Workspace {
             if show("git") {
                 git.extend(self.render_git_row(open, cx));
             }
+            if show("repositories") {
+                git.extend(self.repository_rows(open, cx));
+            }
             if show("changes") {
                 git.push(self.render_changes_row(open, cx));
             }
         }
+        let servers = if show("servers") {
+            self.server_rows(open, cx)
+        } else {
+            Vec::new()
+        };
+        let lineage = if show("lineage") {
+            self.lineage_rows(open, cx)
+        } else {
+            Vec::new()
+        };
         let linked = if show("linked") {
             self.linked_rows(open, cx)
         } else {
@@ -243,7 +242,7 @@ impl Workspace {
         worktree.extend(merged::merged_archive_button(open, cx));
         worktree.extend(spotlight::spotlight_buttons(open, cx));
         let usage = self.render_usage_rows(open, cx);
-        let sections: Vec<_> = [place, git, linked, worktree, usage]
+        let sections: Vec<_> = [place, git, linked, worktree, servers, lineage, usage]
             .into_iter()
             .filter(|rows| !rows.is_empty())
             .collect();
@@ -252,35 +251,36 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let hidden = self.settings.hidden_details.clone();
         let git_shown = self.settings.show_git_actions;
-        let card =
-            v_flex()
-                .id("details-card")
-                .test_support()
-                .occlude()
-                .w(px(CARD_W))
-                .max_h_full()
-                .overflow_y_scroll()
-                .rounded(px(16.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(theme::palette(cx).surface)
-                .when(floating, |card| card.shadow_lg())
-                .children(sections.into_iter().enumerate().map(|(nth, rows)| {
-                    separated(v_flex(), cx)
-                        .when(nth == 0, |section| section.border_t_0())
-                        .children(rows)
-                }))
-                .when(empty, |card| {
-                    card.child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .text_size(px(13.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Right-click to choose what to show"),
-                    )
-                })
-                .context_menu(move |menu, _, _| {
+        let card = v_flex()
+            .id("details-card")
+            .test_support()
+            .occlude()
+            .w(px(CARD_W))
+            .max_h_full()
+            .overflow_y_scroll()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(theme::palette(cx).surface)
+            .when(floating, |card| card.shadow_lg())
+            .children(sections.into_iter().enumerate().map(|(nth, rows)| {
+                separated(v_flex(), cx)
+                    .when(nth == 0, |section| section.border_t_0())
+                    .children(rows)
+            }))
+            .when(empty, |card| {
+                card.child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .text_size(px(13.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Right-click to choose what to show"),
+                )
+            })
+            .context_menu(move |menu, _, _| {
+                let reset = owner.clone();
+                let rows =
                     ITEMS.iter().fold(menu, |menu, &(id, label)| {
                         let owner = owner.clone();
                         let shown = match id {
@@ -305,8 +305,14 @@ impl Workspace {
                                 });
                             },
                         ))
-                    })
-                });
+                    });
+                rows.separator()
+                    .item(
+                        PopupMenuItem::new("Reset to default").on_click(move |_, _, cx| {
+                            let _ = reset.update(cx, |this, cx| this.reset_details(cx));
+                        }),
+                    )
+            });
         // The find bar stands in the same corner.
         let above = if self.finds_in(&open.thread.id) {
             find_bar::HEIGHT + find_bar::GAP
