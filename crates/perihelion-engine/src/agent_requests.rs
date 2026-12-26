@@ -17,6 +17,9 @@ use crate::error::{Error, Result};
 use crate::settings::RuntimeMode;
 
 const REQUEST_PREFIX: &str = "agent_request:";
+/// Set while the app itself will carry a chat on.
+const CONTINUES_PREFIX: &str = "continues:";
+
 /// The message of a request the app took and has not begun.
 fn claimed_key(thread_id: &ThreadId) -> String {
     format!("agent_claimed:{thread_id}")
@@ -231,6 +234,7 @@ impl Engine {
     pub(crate) fn admit_turn(&self, chat: &ThreadId, text: &str) -> Result<()> {
         let store = &self.inner.store;
         store.delete_setting(&claimed_key(chat))?;
+        store.delete_setting(&format!("{CONTINUES_PREFIX}{chat}"))?;
         let Some(cancelled) = store.get_setting(&cancelled_key(chat))? else {
             return Ok(());
         };
@@ -242,6 +246,20 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// Notes whether the app itself will send `chat` a message that carries
+    /// its work on, such as after a usage limit: until then it is still at work.
+    pub fn set_continuing(&self, chat: &ThreadId, continuing: bool) {
+        let key = format!("{CONTINUES_PREFIX}{chat}");
+        let written = if continuing {
+            self.inner.store.set_setting(&key, "1")
+        } else {
+            self.inner.store.delete_setting(&key).map(drop)
+        };
+        if let Err(error) = written {
+            log::warn!("couldn't note that {chat} carries on: {error}");
+        }
     }
 
     /// Why `request` may not run now: either chat's mode can have changed
@@ -396,6 +414,13 @@ impl Engine {
             ThreadStatus::Running => return Ok(ChatProgress::Working),
             ThreadStatus::NeedsApproval => return Ok(ChatProgress::NeedsApproval),
             _ => {}
+        }
+        // Its turn ended, but it carries on by itself.
+        let continues = format!("{CONTINUES_PREFIX}{thread_id}");
+        if self.worktree_handoff_pending(thread_id)
+            || self.inner.store.get_setting(&continues)?.is_some()
+        {
+            return Ok(ChatProgress::Working);
         }
         if self
             .pending_agent_requests()?

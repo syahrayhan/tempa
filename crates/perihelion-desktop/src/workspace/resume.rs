@@ -152,6 +152,7 @@ impl Workspace {
             return;
         };
         resume.at = Some(at);
+        self.engine.set_continuing(thread_id, true);
         let delay = (at - now_ms()).max(0) as u64;
         let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
@@ -223,6 +224,7 @@ impl Workspace {
         };
         resume.fired = false;
         resume.at = None;
+        self.engine.set_continuing(thread_id, false);
         self.queue.pause(thread_id.clone());
         self.notify_thread(
             thread_id,
@@ -267,6 +269,7 @@ impl Workspace {
     /// planned resume is not what the user wants any more.
     pub(super) fn drop_resume(&mut self) {
         if let Some(open) = &self.open {
+            self.engine.set_continuing(&open.thread.id, false);
             self.resumes.remove(&open.thread.id);
         }
     }
@@ -276,6 +279,7 @@ impl Workspace {
         if let Some(resume) = self.resumes.get_mut(thread_id) {
             resume.at = None;
         }
+        self.engine.set_continuing(thread_id, false);
         cx.notify();
     }
 
@@ -420,5 +424,38 @@ mod tests {
         assert_eq!(wait_label(61_000), "in 2 minutes");
         assert_eq!(wait_label(45 * 60_000), "in 45 minutes");
         assert_eq!(wait_label(2 * 3_600_000), "in about 2 hours");
+    }
+
+    #[gpui_kit::test]
+    fn a_planned_resume_counts_as_still_working(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::AppContext as _;
+        use perihelion_engine::ChatProgress;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["Child"]);
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                let chat = &ids[0];
+                let engine = this.engine.clone();
+                let working = || engine.chat_progress(chat).unwrap() == ChatProgress::Working;
+                this.resumes.insert(
+                    chat.clone(),
+                    PendingResume {
+                        at: None,
+                        resets_at: None,
+                        retry: 0,
+                        tries: 0,
+                        message: String::new(),
+                        fired: false,
+                    },
+                );
+                assert!(!working(), "it waits for the user");
+                this.schedule_resume(chat, now_ms() + 60_000, cx);
+                assert!(working());
+                this.cancel_resume(chat, cx);
+                assert!(!working());
+            });
+        })
+        .unwrap();
     }
 }

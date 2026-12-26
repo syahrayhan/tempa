@@ -814,3 +814,41 @@ fn stop_while_handing_off_leaves_no_worktree() {
         .unwrap();
     assert!(out.stdout.is_empty(), "the branch is gone too");
 }
+
+#[test]
+fn a_child_that_carries_on_wakes_its_parent_with_the_real_result() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let (task, child) = setup.delegate("move and work");
+    let request = engine.pending_agent_requests().unwrap().remove(0);
+    engine.claim_agent_request(&request).unwrap();
+    engine
+        .begin_turn(&child, &setup.fx.a, &request.text, false)
+        .unwrap();
+    setup
+        .tool_as(&child, "worktree_handoff", json!({"branch": "feature/x"}))
+        .unwrap();
+    // A handoff's continuation is queued as a wake too, for the child itself.
+    let woken = || {
+        let mut wakes = setup.wakes();
+        wakes.retain(|r| r.thread_id == setup.parent.id);
+        wakes.len()
+    };
+    finish(&setup, &child);
+    assert_eq!(woken(), 0, "it moves and carries on");
+    engine.apply_worktree_handoffs().unwrap();
+    assert_eq!(woken(), 0, "the continuation waits");
+    // The app will send it on by itself, after a usage limit.
+    let go_on = engine.pending_agent_requests().unwrap().remove(0);
+    engine.claim_agent_request(&go_on).unwrap();
+    engine
+        .begin_turn(&child, &setup.fx.a, &go_on.text, false)
+        .unwrap();
+    finish(&setup, &child);
+    engine.set_continuing(&child, true);
+    assert_eq!(woken(), 0, "it resumes by itself");
+    engine.set_continuing(&child, false);
+    assert_eq!(woken(), 1);
+    let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert_eq!(status["status"], "completed");
+}
