@@ -5,15 +5,14 @@
 //! Every value a user typed is its own argument. Only `adb shell` hands its
 //! words to a shell (on the device), so [`shell_word`] quotes each of them.
 
-use std::path::PathBuf;
-use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Device, Devices, Platform, host, http, is_landscape_native, process, toolchain};
+use super::{Device, Devices, Helper, Platform, Tool, Tools, http, hub, is_landscape_native};
 
 const ADB_DEADLINE: Duration = Duration::from_secs(10);
 /// The first `simctl spawn` after a boot is slow.
@@ -360,6 +359,7 @@ pub struct DeviceEventLine {
 /// One drawer's requests: they end when `cancel` is set or devices turn off.
 struct Run<'a> {
     devices: &'a Devices,
+    tools: Arc<dyn Tools>,
     cancel: &'a AtomicBool,
     stops: u64,
 }
@@ -371,21 +371,20 @@ impl Run<'_> {
             || self.devices.stops.load(Ordering::SeqCst) != self.stops
     }
 
-    /// Runs `program`, giving its stdout or what it said went wrong.
+    /// Runs `tool`, giving its stdout or what it said went wrong.
     fn command(
         &self,
-        program: Option<PathBuf>,
+        tool: Tool,
         args: &[&str],
         input: Option<&str>,
         deadline: Duration,
     ) -> Result<String, String> {
-        let program = program.ok_or("The device tool was not found.")?;
         if self.cancelled() {
             return Err("The request was cancelled.".into());
         }
-        let mut command = Command::new(program);
-        command.args(args);
-        let out = process::run_while(command, input, deadline, &|| self.cancelled())?;
+        let out = self
+            .tools
+            .run(tool, args, input, deadline, &|| self.cancelled())?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         // `adb emu` reports failures as `KO:` and still exits with 0.
         if out.status.success() && !stdout.starts_with("KO:") {
@@ -411,25 +410,21 @@ impl Run<'_> {
     fn simctl(&self, udid: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
         let mut full = vec!["simctl", args[0], udid];
         full.extend_from_slice(&args[1..]);
-        let xcrun = self.devices.env().program("xcrun");
-        self.command(xcrun, &full, input, SIMCTL_DEADLINE)
+        self.command(Tool::Xcrun, &full, input, SIMCTL_DEADLINE)
     }
 
     /// The accessibility settings tool that comes with the hub, run in the simulator.
     fn ax_settings(&self, udid: &str, args: &[&str]) -> Result<String, String> {
-        let helper = toolchain::vendor_file(
-            &self.devices.root,
-            "serve-sim/dist/simax/serve-sim-ax-settings",
-        )
-        .ok_or("The accessibility helper is missing from the device hub.")?;
-        let helper = helper.to_string_lossy();
+        let helper = self
+            .tools
+            .helper(&self.devices.root, Helper::AxSettings)
+            .ok_or("The accessibility helper is missing from the device hub.")?;
         self.simctl(udid, &[&["spawn", &helper][..], args].concat(), None)
     }
 
     fn adb(&self, serial: &str, args: &[&str]) -> Result<String, String> {
-        let adb = host::android_sdk(self.devices.env()).adb;
         let full = [&["-s", serial][..], args].concat();
-        self.command(adb, &full, None, ADB_DEADLINE)
+        self.command(Tool::Adb, &full, None, ADB_DEADLINE)
     }
 
     fn shell(&self, serial: &str, args: &[&str]) -> Result<String, String> {
@@ -489,10 +484,10 @@ impl Run<'_> {
                 };
                 if *permission == Permission::Notifications {
                     // `simctl` lacks it; serve-sim edits the simulator's own list.
-                    let cli =
-                        toolchain::vendor_file(&self.devices.root, "serve-sim/dist/serve-sim.js")
-                            .ok_or("The permission helper is missing from the device hub.")?;
-                    let cli = cli.to_string_lossy();
+                    let cli = self
+                        .tools
+                        .helper(&self.devices.root, Helper::SimCli)
+                        .ok_or("The permission helper is missing from the device hub.")?;
                     let args = [
                         &cli,
                         "permissions",
@@ -502,8 +497,7 @@ impl Run<'_> {
                         "-d",
                         udid,
                     ];
-                    let node = self.devices.env().program("node");
-                    self.command(node, &args, None, SIMCTL_DEADLINE)
+                    self.command(Tool::Node, &args, None, SIMCTL_DEADLINE)
                 } else {
                     self.simctl(udid, &["privacy", decision, permission.key(), app], None)
                 }
@@ -832,9 +826,16 @@ fn segment(id: &str) -> Result<&str, String> {
 }
 
 impl Devices {
-    fn run_for<'a>(&'a self, cancel: &'a AtomicBool) -> Run<'a> {
+    /// One GET of the hub the device is on.
+    fn ask(&self, device: &Device, path: &str, deadline: Duration) -> Result<Vec<u8>, String> {
+        let host = self.host_of(&device.source)?;
+        hub::call(&host.access, "GET", path, None, deadline)
+    }
+
+    fn run_for<'a>(&'a self, tools: Arc<dyn Tools>, cancel: &'a AtomicBool) -> Run<'a> {
         Run {
             devices: self,
+            tools,
             cancel,
             stops: self.stops.load(Ordering::SeqCst),
         }
@@ -851,7 +852,7 @@ impl Devices {
             return Err(unsupported());
         }
         let action = action.checked()?;
-        let run = self.run_for(cancel);
+        let run = self.run_for(self.tools_of(&device.source)?, cancel);
         match device.platform {
             Platform::Ios => run.ios(&device.id, &action),
             Platform::Android => run.android(&device.id, &action),
@@ -860,7 +861,10 @@ impl Devices {
 
     /// The settings, and on Android the app in front, as far as they can be read.
     pub fn detail(&self, device: &Device, cancel: &AtomicBool) -> DeviceDetail {
-        let run = self.run_for(cancel);
+        let Ok(tools) = self.tools_of(&device.source) else {
+            return DeviceDetail::default();
+        };
+        let run = self.run_for(tools, cancel);
         match device.platform {
             // The simulator's app comes from [`Devices::watch_foreground`].
             Platform::Ios => DeviceDetail {
@@ -884,9 +888,12 @@ impl Devices {
             return;
         };
         let path = format!("/vendor/serve-sim/appstate?device={udid}");
-        let run = self.run_for(stop);
+        let Ok(tools) = self.tools_of(&device.source) else {
+            return;
+        };
+        let run = self.run_for(tools, stop);
         while !run.cancelled() {
-            if let Some(hub) = self.access() {
+            if let Some(hub) = self.access_for(&device.source) {
                 let stopped = || run.cancelled();
                 http::events(hub.port, &path, &hub.token, &stopped, |data| {
                     let Ok(app) = serde_json::from_str::<Value>(data) else {
@@ -916,7 +923,7 @@ impl Devices {
                 ANDROID_FRAMES_DEADLINE,
             ),
         };
-        let body = self.call("GET", &path, None, deadline)?;
+        let body = self.ask(device, &path, deadline)?;
         let tree: Value = serde_json::from_slice(&body)
             .map_err(|e| format!("Could not read the device accessibility tree: {e}"))?;
         Ok(match device.platform {
@@ -929,7 +936,7 @@ impl Devices {
     pub fn event_log(&self, device: &Device) -> Result<Vec<DeviceEventLine>, String> {
         let udid = segment(&device.id)?;
         let path = format!("/vendor/serve-sim/api/event-log?device={udid}&limit={MAX_EVENTS}");
-        let body = self.call("GET", &path, None, HUB_DEADLINE)?;
+        let body = self.ask(device, &path, HUB_DEADLINE)?;
         let log: Value = serde_json::from_slice(&body)
             .map_err(|e| format!("Could not read the event log: {e}"))?;
         let events = log["events"].as_array().map_or(&[][..], Vec::as_slice);
@@ -960,7 +967,7 @@ impl Devices {
         let path = format!("/vendor/serve-emu/api/fold?device={id}");
         let body = close
             .map(|close| json!({ "posture": if close { "closed" } else { "opened" } }).to_string());
-        let hub = self.running()?;
+        let hub = self.host_of(&device.source)?.access;
         let started = Instant::now();
         let answer = http::request(
             hub.port,

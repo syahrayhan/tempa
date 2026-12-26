@@ -37,7 +37,7 @@ struct Block {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Html {
+pub(crate) struct Html {
     blocks: Vec<Block>,
     pub(super) truncated: bool,
 }
@@ -68,7 +68,7 @@ fn explicitly_hidden(node: &Handle) -> bool {
     false
 }
 
-pub(super) fn parse(source: &str, cut: bool) -> Html {
+pub(crate) fn parse(source: &str, cut: bool) -> Html {
     let mut end = source.len().min(TEXT_BYTES as usize);
     while !source.is_char_boundary(end) {
         end -= 1;
@@ -291,7 +291,7 @@ impl Projection {
 }
 
 impl Html {
-    pub(super) fn render(&self, palette: Palette, cx: &App) -> AnyElement {
+    pub(crate) fn render(&self, palette: Palette, cx: &App) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
         v_flex()
             .id("preview-html-rendered")

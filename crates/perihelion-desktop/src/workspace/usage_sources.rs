@@ -156,7 +156,13 @@ impl Workspace {
                     scope: format!("source:{}:{}", reading.source, account.id),
                     title: format!("{label} · {name}"),
                     status: "Reported by a usage provider",
-                    blocks: vec![block(&name, &account.usage, at, now)],
+                    blocks: vec![block(
+                        &name,
+                        &account.usage,
+                        at,
+                        now,
+                        self.settings.show_usage_consumed,
+                    )],
                     reset: self.reset_section(&key, account.credits.as_ref(), target, now),
                 });
             }
@@ -186,7 +192,8 @@ impl Workspace {
         accounts
             .enumerate()
             .map(|(ix, (at, reading, account))| {
-                let block = block(&reading.name, &account.usage, at, now);
+                let consumed = self.settings.show_usage_consumed;
+                let block = block(&reading.name, &account.usage, at, now, consumed);
                 v_flex()
                     .id(SharedString::from(format!("source-limits-{ix}")))
                     .test_support()
@@ -284,7 +291,7 @@ mod tests {
             let rows = ws.source_rows(None, now);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].title, "Team · Proxy");
-            assert!(rows[0].blocks[0].lines[0].contains("40% used"));
+            assert!(rows[0].blocks[0].lines[0].contains("60% left"));
             // The answer ties it to the Codex terminal login, and to no other.
             assert_eq!(ws.source_rows(Some(("codex", "codex")), now).len(), 1);
             assert!(

@@ -791,7 +791,8 @@ impl Workspace {
                 .child(el)
                 .child(div().flex_1().min_w(inset))
         };
-        let column = |el: AnyElement| v_flex().w_full().max_w(width).px_6().child(el);
+        let lane_of = |width| move |el: AnyElement| v_flex().w_full().max_w(width).px_6().child(el);
+        let column = lane_of(width);
         let indented = |el| div().pl(px(18.)).child(el).into_any_element();
         if let Some(&row) = rows.entries.get(ix) {
             let el = match row {
@@ -827,7 +828,15 @@ impl Workspace {
                     el.pt(self.row_gap(open, rows.entries[ix - 1], row))
                 })
                 .child(lane(
-                    column(el).when(found, |el| el.bg(theme::palette(cx).accent_surface)),
+                    lane_of(match row {
+                        Row::Item(i) | Row::Indented(i)
+                            if perihelion_engine::html_render_of(&open.items[i]).is_some() =>
+                        {
+                            self.visual_max_width()
+                        }
+                        _ => width,
+                    })(el)
+                    .when(found, |el| el.bg(theme::palette(cx).accent_surface)),
                 ))
                 .into_any_element();
         }
@@ -1726,6 +1735,7 @@ impl Render for Workspace {
                 this.surface_key(Surface::SideChat, window, cx)
             }))
             .map(|root| self.on_shortcuts(root, cx))
+            .map(|root| self.quit_key_events(root, cx))
             .map(|root| self.strip_actions(root, cx))
             .child(crate::zoom::wheel())
             .child(
@@ -1793,7 +1803,8 @@ impl Render for Workspace {
                     .children(self.render_full_visual(cx))
                     .children(self.render_palette_overlay(palette_frame, window, cx))
                     // Over everything but dialogs, left of a native page.
-                    .children(self.render_toasts(dock_w, window, cx)),
+                    .children(self.render_toasts(dock_w, window, cx))
+                    .children(self.render_quit_hint(cx)),
             )
     }
 }

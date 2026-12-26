@@ -2,13 +2,14 @@
 //! ask in the project each row names, never in the open chat's.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, Pixels, Subscription, Window,
 };
-use perihelion_core::ProjectId;
+use perihelion_core::{ProjectId, ThreadId};
 use perihelion_engine::{Engine, PageSource};
 
 use super::util::project_order;
@@ -55,6 +56,10 @@ pub(super) struct ListPages {
     dock_of_page: bool,
     /// The width it last had beside a chat, and beside a page.
     dock_w: [Option<Pixels>; 2],
+    /// The chat whose own width the dock has, and the width each chat left, unless
+    /// one width is shared. Kept until the app closes, as the others are.
+    dock_chat: Option<ThreadId>,
+    chat_w: HashMap<ThreadId, Pixels>,
 }
 
 impl ListPages {
@@ -175,15 +180,30 @@ impl Workspace {
             false => theme::layout::right_dock_w(),
         };
         let now = self.columns.read(cx).sizes().get(2).copied();
+        let shared = self.settings.shared_panel_width;
+        let chat = self
+            .open
+            .as_ref()
+            .filter(|_| !of_page && !shared)
+            .map(|open| open.thread.id.clone());
         let pages = &mut self.list_pages;
         // A hidden dock has no width, and takes none either.
         if let Some(width) = now.filter(|width| *width > Pixels::ZERO) {
             pages.dock_w[usize::from(pages.dock_of_page)] = Some(width);
+            if let Some(chat) = &pages.dock_chat
+                && !pages.dock_of_page
+            {
+                pages.chat_w.insert(chat.clone(), width);
+            }
         }
-        if shown && pages.dock_of_page != of_page {
+        if shown && (pages.dock_of_page != of_page || pages.dock_chat != chat) {
             pages.dock_of_page = of_page;
+            pages.dock_chat.clone_from(&chat);
             if now.is_some() {
-                let back = pages.dock_w[usize::from(of_page)];
+                let back = match &chat {
+                    Some(chat) => pages.chat_w.get(chat).copied(),
+                    None => pages.dock_w[usize::from(of_page)],
+                };
                 let width = back.unwrap_or(first).min(widest);
                 cx.defer_in(window, move |this, window, cx| {
                     this.columns
@@ -359,6 +379,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_copy_keys_are_about_the_pull_request_beside_the_list(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        act(&owner, window, cx, |this, window, cx| {
+            this.show_list_page(PageKind::PullRequests, window, cx);
+        });
+        act(&owner, window, cx, |this, window, cx| {
+            let (page, source) = (this.shown_page().unwrap().clone(), this.open_source());
+            let repo = perihelion_git::RepoId::from_pr_url("https://github.com/o/r/pull/5");
+            page.update(cx, |page, cx| {
+                page.show_pull_request_of(source.unwrap(), repo.unwrap(), 5, window, cx);
+            });
+        });
+        for (number, expected) in [(true, "#5"), (false, "https://github.com/o/r/pull/5")] {
+            act(&owner, window, cx, move |this, _, cx| {
+                assert!(this.copy_reference(number, cx));
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_page_has_a_panel_of_its_own_in_the_right_column(cx: &mut TestAppContext) {
         let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
         act(&owner, window, cx, |this, window, cx| {
@@ -411,6 +452,40 @@ mod tests {
             this.leave_list_page(window, cx);
             assert_eq!(this.surface(), Some(Surface::Files));
         });
+    }
+
+    #[gpui_kit::test]
+    fn each_chat_keeps_its_panel_width_unless_one_is_shared(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let width = |cx: &mut TestAppContext| {
+            owner.read_with(cx, |this, cx| this.columns.read(cx).sizes()[2])
+        };
+        let resize = |width: f32| {
+            move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                this.columns.update(cx, |columns, cx| {
+                    columns.resize_panel(2, px(width), window, cx)
+                });
+            }
+        };
+        let show = |id: ThreadId| {
+            move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                this.open_thread(&id, window, cx);
+                this.open_surface(Surface::Files, window, cx);
+            }
+        };
+        act(&owner, window, cx, show(ids[0].clone()));
+        act(&owner, window, cx, resize(450.));
+        act(&owner, window, cx, show(ids[1].clone()));
+        assert_eq!(width(cx), theme::layout::right_dock_w());
+        act(&owner, window, cx, resize(500.));
+        act(&owner, window, cx, show(ids[0].clone()));
+        assert_eq!(width(cx), px(450.));
+        act(&owner, window, cx, |this, _, cx| {
+            this.settings.shared_panel_width = true;
+            cx.notify();
+        });
+        act(&owner, window, cx, show(ids[1].clone()));
+        assert_eq!(width(cx), px(450.));
     }
 
     #[gpui_kit::test]

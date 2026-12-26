@@ -4,12 +4,13 @@
 use perihelion_engine::LocalCommits;
 use std::cmp::Reverse;
 
-use gpui_kit::{KeyDownEvent, base::TestSupportExt as _};
+use gpui_kit::{DragMoveEvent, KeyDownEvent, base::TestSupportExt as _};
 
 use perihelion_engine::{RowLayout, SidebarList};
 
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
+use super::settle_sweep::{SweepAction, SweepFrom};
 use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
 use crate::menus;
@@ -102,6 +103,8 @@ struct Place<'a> {
     /// Its line in the list.
     at: usize,
     layout: &'a RowLayout,
+    /// A sweep over the list would act on it.
+    swept: bool,
 }
 
 /// What becomes of a chat's commits that are not pushed when the chat goes.
@@ -366,6 +369,13 @@ impl Workspace {
             .child(
                 v_flex()
                     .id("thread-list")
+                    .on_drag_move(cx.listener(|this, event, _, cx| {
+                        let event: &DragMoveEvent<SweepFrom> = event;
+                        this.sweep_over(event, None, cx)
+                    }))
+                    .on_drop(
+                        cx.listener(|this, from: &SweepFrom, _, cx| this.apply_sweep(from, cx)),
+                    )
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -636,6 +646,7 @@ impl Workspace {
         let mut shelf = false;
         let mut number = 0;
         let layout = RowLayout::resolve(&self.settings.sidebar_row_layout);
+        let swept = self.swept(cx);
         for entry in self.sidebar_entries() {
             let at = rows.len();
             rows.push(match entry {
@@ -647,6 +658,9 @@ impl Workspace {
                         jump: (self.keys.jump_hints && number <= 9).then_some(number),
                         at,
                         layout: &layout,
+                        swept: swept
+                            .iter()
+                            .any(|(of, id)| *of == section && *id == chat.0.id),
                     };
                     self.render_thread_row(chat, place, cx)
                 }
@@ -659,7 +673,7 @@ impl Workspace {
                         .flex_none()
                         .mx_0p5()
                         .when(first, |this| this.mt_auto())
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(theme::palette(cx).sidebar_muted)
                         .child(self.section_header(id, label, count, open, at, cx))
                         .when(id == "settled", |this| {
                             this.drag_over::<drag::DraggedThread>(move |style, _, _, _| {
@@ -755,7 +769,7 @@ impl Workspace {
                     .gap_2p5()
                     .items_center()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(theme::palette(cx).sidebar_muted)
                     .child(Icon::new(icon).small())
                     .child(label),
             )
@@ -846,6 +860,7 @@ impl Workspace {
                     .flex_1()
                     .icon(IconName::ArrowLeft)
                     .label("Back")
+                    .text_color(cx.theme().sidebar_foreground)
                     .accessibility_label("Back")
                     .on_click(cx.listener(|this, _, window, cx| this.leave_list_page(window, cx)))
             }))
@@ -1134,6 +1149,7 @@ impl Workspace {
             jump,
             at,
             layout,
+            swept,
         } = place;
         let palette = theme::palette(cx);
         let flags = self.thread_flags(thread);
@@ -1174,13 +1190,13 @@ impl Workspace {
                     .bg(palette.inset)
                     .text_xs()
                     .font_medium()
-                    .text_color(cx.theme().sidebar_foreground)
+                    .text_color(cx.theme().foreground)
                     .child(jump)
                     .into_any_element(),
             )
         } else {
             row.hovered
-                .then(|| self.render_row_actions(thread, &key, kind, flags, cx))
+                .then(|| self.render_row_actions(thread, (section, &key), kind, flags, cx))
         };
         let status = match kind {
             RowKind::Draft => Some("Unsent draft".into()),
@@ -1201,9 +1217,14 @@ impl Workspace {
         let menu_project = project.clone();
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
+        let swept_id = thread.id.clone();
         // The border that shows the focus is part of the padding.
         let row = div()
             .id(row_id("drag"))
+            .on_drag_move(cx.listener(move |this, event, _, cx| {
+                let event: &DragMoveEvent<SweepFrom> = event;
+                this.sweep_over(event, Some((section, &swept_id)), cx)
+            }))
             .when(matches!(kind, RowKind::Card | RowKind::Draft), |this| {
                 this.py_0p5()
             })
@@ -1231,6 +1252,7 @@ impl Workspace {
                         (false, Some(color)) => this.bg(color),
                         (false, None) => this.hover(|style| style.bg(palette.row_hover)),
                     })
+                    .when(swept, |this| this.bg(cx.theme().primary.opacity(0.12)))
                     .when(steps_back, |this| this.opacity(0.7))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_thread(&thread_id, window, cx)
@@ -1286,10 +1308,13 @@ impl Workspace {
                 .gap_1()
                 .items_center()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.rename_input).small().px_2()),
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.rename_input)
+                            .small()
+                            .px_2()
+                            // Page text on the page's surface, whatever the sidebar is.
+                            .bg(cx.theme().popover),
+                    ),
                 )
                 .child(
                     Button::new(cancel)
@@ -1311,11 +1336,23 @@ impl Workspace {
     fn render_row_actions(
         &self,
         thread: &Thread,
-        key: &SharedString,
+        (section, key): (&'static str, &SharedString),
         kind: RowKind,
         flags: ThreadFlags,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let from = |action| SweepFrom {
+            action,
+            section,
+            thread: thread.id.clone(),
+        };
+        let (wake, settle) = (
+            from(SweepAction::Wake),
+            from(match flags.settled {
+                true => SweepAction::Unsettle,
+                false => SweepAction::Settle,
+            }),
+        );
         let (draft_id, wake_id, settle_id) =
             (thread.id.clone(), thread.id.clone(), thread.id.clone());
         let button = |action: &str, icon, label: &'static str| {
@@ -1355,11 +1392,15 @@ impl Workspace {
         }
         actions
             .when(flags.snoozed, |this| {
-                this.child(
-                    button("snooze", IconName::AlarmClockOff, "Wake").on_click(
-                        cx.listener(move |this, _, _, cx| this.wake_thread(&wake_id, cx)),
-                    ),
-                )
+                let button = button("snooze", IconName::AlarmClockOff, "Wake").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        // A drag that ends where it began is the sweep's.
+                        if !cx.has_active_drag() {
+                            this.wake_thread(&wake_id, cx)
+                        }
+                    }),
+                );
+                this.child(self.sweep_handle(button, wake, cx))
             })
             .when(flags.offers_snooze(), |this| {
                 if self.snoozing_row.as_ref() == Some(key) {
@@ -1388,17 +1429,18 @@ impl Workspace {
                 )
             })
             .when(!flags.busy && !flags.snoozed, |this| {
-                this.child(
-                    button("settle", settle_icon, settle_label)
-                        .when(kind == RowKind::Card && !flags.settled, |this| {
-                            this.label(settle_label)
-                                .text_color(cx.theme().muted_foreground)
-                                .mr(px(-2.))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                let button = button("settle", settle_icon, settle_label)
+                    .when(kind == RowKind::Card && !flags.settled, |this| {
+                        this.label(settle_label)
+                            .text_color(theme::palette(cx).sidebar_muted)
+                            .mr(px(-2.))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !cx.has_active_drag() {
                             this.settle_thread(&settle_id, !flags.settled, cx)
-                        })),
-                )
+                        }
+                    }));
+                this.child(self.sweep_handle(button, settle, cx))
             })
             .into_any_element()
     }
@@ -1429,7 +1471,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_sm()
-                    .text_color(theme::palette(cx).text_secondary)
+                    .text_color(theme::palette(cx).sidebar_secondary)
                     .child(thread.title.clone()),
             )
             .child(

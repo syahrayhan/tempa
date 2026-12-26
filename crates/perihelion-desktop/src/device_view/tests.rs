@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, WindowHandle, size};
-use perihelion_engine::DeviceEnv;
+use perihelion_engine::{DeviceEnv, DeviceSource, DeviceSourceKind, DeviceSourceListing};
 
 use super::*;
 
@@ -142,14 +142,15 @@ fn harness(cx: &mut TestAppContext, set_up: bool) -> Harness {
     let data = tempfile::tempdir().unwrap();
     let engine = Engine::open(data.path()).unwrap();
     let env = fake_xcrun(data.path());
-    build(cx, data, engine, env, set_up)
+    let devices = Arc::new(Devices::with_env(data.path(), env));
+    build(cx, data, engine, devices, set_up)
 }
 
 fn build(
     cx: &mut TestAppContext,
     data: tempfile::TempDir,
     engine: Engine,
-    env: DeviceEnv,
+    devices: Arc<Devices>,
     set_up: bool,
 ) -> Harness {
     if set_up {
@@ -158,11 +159,12 @@ fn build(
         settings.devices_set_up = true;
         engine.save_settings(&settings).unwrap();
     }
-    let devices = Arc::new(Devices::with_env(data.path(), env));
     let apps: Arc<Apps> = Arc::default();
     let (port, seen) = fake_hub(apps.clone());
     devices.attach(port, "secret");
     cx.update(gpui_kit::init);
+    // A source listed again answers from a thread of its own.
+    cx.executor().allow_parking();
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut view = None;
     let shots = data.path().join("screenshots");
@@ -195,7 +197,8 @@ fn simulator(cx: &mut TestAppContext) -> Harness {
     let env = fake_xcrun(data.path());
     std::fs::write(data.path().join("bin/xcrun"), SIMULATOR).unwrap();
     let engine = Engine::in_memory(data.path()).unwrap();
-    let h = build(cx, data, engine, env, true);
+    let devices = Arc::new(Devices::with_env(data.path(), env));
+    let h = build(cx, data, engine, devices, true);
     // Tall enough to show the whole drawer.
     cx.simulate_window_resize(h.frame.into(), size(px(900.), px(2000.)));
     h
@@ -513,6 +516,7 @@ fn a_foldable_emulator_folds_unfolds_and_says_why_not(cx: &mut TestAppContext) {
         platform: perihelion_engine::Platform::Android,
         booted: true,
         physical: false,
+        source: String::new(),
     };
     let show = |cx: &mut TestAppContext, id: &str| {
         h.view.update(cx, |view, cx| {
@@ -693,4 +697,100 @@ fn buttons_wait_for_a_value_and_late_events_stay_with_their_device(cx: &mut Test
             .iter()
             .any(|line| line.contains("event-log?device=AAA"))
     );
+}
+
+#[gpui_kit::test]
+fn a_leased_device_is_given_back_and_offers_no_tools(cx: &mut TestAppContext) {
+    let h = simulator(cx);
+    let phone = Device {
+        id: "lease-1".into(),
+        name: "Pixel 9".into(),
+        version: "Android 16".into(),
+        platform: Platform::Android,
+        booted: true,
+        physical: true,
+        source: "pool".into(),
+    };
+    cx.update(|cx| {
+        h.view.update(cx, |view, cx| {
+            view.listing = Some(Listing {
+                devices: vec![phone.clone()],
+                sources: vec![DeviceSourceListing {
+                    id: "pool".into(),
+                    label: "Lab".into(),
+                    pooled: true,
+                    ..DeviceSourceListing::default()
+                }],
+                ..Listing::default()
+            });
+            view.device = Some(phone);
+            cx.notify();
+        });
+    });
+    cx.update_window(h.frame.into(), |_, w, app| {
+        w.render_frame(app);
+        // Also a phone, which is not turned off but given back.
+        for shown in [
+            "device-home",
+            "device-back",
+            "device-recents",
+            "device-return",
+        ] {
+            assert!(w.try_find(shown).is_some(), "{shown}");
+        }
+        for hidden in [
+            "device-rotate",
+            "device-tools-toggle",
+            "device-shot",
+            "device-attach",
+            "device-power-off",
+        ] {
+            assert!(w.try_find(hidden).is_none(), "{hidden}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_source_that_hangs_hides_no_local_device(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let data = tempfile::tempdir().unwrap();
+    let env = fake_xcrun(data.path());
+    // An `ssh` that reaches nothing and never answers.
+    let ssh = data.path().join("bin/ssh");
+    std::fs::write(&ssh, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let engine = Engine::in_memory(&data.path().join("data")).unwrap();
+    engine.devices().use_env(env);
+    let devices = engine.devices();
+    let h = build(cx, data, engine, devices, true);
+    let host = DeviceSource::new(
+        "Mac mini",
+        DeviceSourceKind::Ssh {
+            target: "me@mini".into(),
+            port: None,
+            identity_file: None,
+        },
+    );
+    h.engine.save_device_source(host, None).unwrap();
+    h.view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    h.view.read_with(cx, |view, _| {
+        let listing = view.listing.as_ref().expect("the local devices");
+        assert_eq!(listing.devices.len(), 1);
+        assert!(listing.sources[0].loading);
+        assert_eq!(view.busy, None);
+    });
+    h.click(cx, ("device-open", 0usize));
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.title()),
+        Some("Fixture".into())
+    );
+    h.click(cx, "device-power-off");
+    assert!(h.view.read_with(cx, |view, _| view.device.is_none()));
+    // Ends the `ssh`: the source then answers why it has nothing.
+    h.devices.stop();
+    h.until(cx, "the source's answer", |cx| {
+        h.view.read_with(cx, |view, _| view.asking.is_empty())
+    });
 }

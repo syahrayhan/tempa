@@ -89,7 +89,11 @@ impl Workspace {
 
     /// Marks a thread's finished turn as not yet seen when it ended off
     /// screen. One watched to its end is read, also after "Mark unread".
-    pub(super) fn mark_unseen(&mut self, thread_id: &ThreadId) {
+    pub(super) fn mark_unseen(&mut self, thread_id: &ThreadId, cx: &App) {
+        if self.popout_focused(thread_id, cx) {
+            self.unseen.remove(thread_id);
+            return;
+        }
         let open = self
             .open
             .as_ref()
@@ -115,10 +119,10 @@ mod tests {
                 view.open_thread(&ids[0], window, cx);
                 view.unseen.extend(ids.iter().cloned());
                 view.panel = Panel::Board;
-                view.mark_unseen(&ids[0]);
+                view.mark_unseen(&ids[0], cx);
                 assert!(view.unseen.contains(&ids[0]), "nobody saw it");
                 view.panel = Panel::Chat;
-                view.mark_unseen(&ids[0]);
+                view.mark_unseen(&ids[0], cx);
                 assert_eq!(view.unseen, HashSet::from([ids[1].clone()]));
             });
         })

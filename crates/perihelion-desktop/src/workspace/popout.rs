@@ -87,6 +87,12 @@ impl Workspace {
         cx.defer(move |cx| open_popout(owner, thread_id, title, cx));
     }
 
+    /// Whether the chat is read in a window of its own right now.
+    pub(super) fn popout_focused(&self, thread_id: &ThreadId, cx: &App) -> bool {
+        let window = self.popouts.get(thread_id).and_then(|popout| popout.window);
+        window.is_some_and(|window| cx.active_window() == Some(window))
+    }
+
     /// Closes the window and shows its chat in the main one.
     pub(super) fn return_popout(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
         self.popouts.remove(thread_id);

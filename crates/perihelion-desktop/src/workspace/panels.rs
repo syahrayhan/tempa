@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::writer::Writer;
+use perihelion_engine::{ChatWidth, HtmlPreviewWidth};
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,21 +195,6 @@ impl Workspace {
                 cx.notify();
             });
         self.pr_view = Some((view, subscription));
-    }
-
-    /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
-    /// preference asks for a double press.
-    pub(super) fn quit_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let confirmed = self
-            .last_quit_press
-            .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
-        if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            self.quit_when_safe(window, cx);
-            return;
-        }
-        self.last_quit_press = Some(std::time::Instant::now());
-        self.notice = Some(quit_notice().into());
-        cx.notify();
     }
 
     /// Where the terminal for the current screen runs.
@@ -699,7 +685,10 @@ impl Workspace {
                         this.settings.follow_system_appearance = settings.follow_system_appearance;
                         this.settings.font_size = settings.font_size;
                         this.settings.mono_font_size = settings.mono_font_size;
-                        this.settings.chat_width = settings.chat_width;
+                        this.settings.message_width = settings.message_width;
+                        this.settings.html_preview_width = settings.html_preview_width;
+                        this.settings.shared_panel_width = settings.shared_panel_width;
+                        this.settings.show_usage_consumed = settings.show_usage_consumed;
                         this.settings.always_reduce_motion = settings.always_reduce_motion;
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();
@@ -756,6 +745,7 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         self.transcript_scroll.remeasure();
+        perihelion_engine::set_time_format(settings.time_format);
         let fetched_every = perihelion_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);
@@ -792,7 +782,23 @@ impl Workspace {
 
     /// Widest the transcript and composer column may grow.
     pub(super) fn chat_max_width(&self) -> Pixels {
-        px(f32::from(self.settings.chat_width.max(MIN_CHAT_WIDTH)))
+        self.column_width(self.settings.message_width.rems())
+    }
+
+    /// Widest a page in a reply may grow: never less than the column it is in.
+    pub(super) fn visual_max_width(&self) -> Pixels {
+        let own = match self.settings.html_preview_width {
+            HtmlPreviewWidth::Chat => return self.chat_max_width(),
+            HtmlPreviewWidth::Wide => ChatWidth::Wide.rems(),
+            HtmlPreviewWidth::Full => None,
+        };
+        self.column_width(own).max(self.chat_max_width())
+    }
+
+    fn column_width(&self, rems: Option<f32>) -> Pixels {
+        // Far wider than any screen, for no limit.
+        let rem = f32::from(self.settings.font_size.clamp(11, 20));
+        px(rems.map_or(100_000., |rems| rems * rem))
     }
 
     /// Re-reads the agent list, keeping the current pick when it still exists.
@@ -1139,6 +1145,7 @@ impl Workspace {
             PaletteEvent::NewChat => self.new_chat(window, cx),
             PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
+            PaletteEvent::TriageIssue => self.triage_issue(window, cx),
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)

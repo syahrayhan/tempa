@@ -337,3 +337,43 @@ fn a_branch_another_open_pull_request_uses_stays() {
         }
     }
 }
+
+#[test]
+fn a_reaction_and_an_edited_comment_go_to_the_right_call() {
+    let edit = |line: bool, id: &str| PrAction::EditComment {
+        id: id.to_string(),
+        line,
+        body: "new text".to_string(),
+    };
+    let on_issue = line(&command(&github(), 5, &edit(false, "IC_1")).unwrap());
+    assert!(
+        on_issue.contains("updateIssueComment(input: {id: $id")
+            && on_issue.ends_with("-f id=IC_1 -f body=new text"),
+        "{on_issue}"
+    );
+    let on_line = line(&command(&github(), 5, &edit(true, "PRRC_2")).unwrap());
+    assert!(
+        on_line.contains("updatePullRequestReviewComment(input: {pullRequestReviewCommentId: $id"),
+        "{on_line}"
+    );
+    let note = line(&command(&gitlab(), 5, &edit(false, "77")).unwrap());
+    assert!(
+        note.contains("PUT")
+            && note.contains("projects/g%2Fsub%2Fr/merge_requests/5/notes/77")
+            && note.ends_with(r#"{"body":"new text"}"#),
+        "{note}"
+    );
+    assert!(command(&gitlab(), 5, &edit(false, "7/../8")).is_err());
+    assert!(command(&github(), 5, &edit(false, "a b")).is_err());
+
+    let react = PrAction::React {
+        subject: "PR_1".to_string(),
+        content: crate::Reaction::Heart,
+        on: false,
+    };
+    let call = line(&command(&github(), 5, &react).unwrap());
+    assert!(
+        call.contains("removeReaction") && call.contains("content=HEART"),
+        "{call}"
+    );
+}

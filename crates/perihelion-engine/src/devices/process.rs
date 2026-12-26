@@ -3,6 +3,8 @@
 
 use std::io::{Read, Write as _};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Signals every process of the group Perihelion started with `pid` as its leader.
@@ -56,12 +58,23 @@ pub(super) fn processes() -> Option<Vec<(u32, String)>> {
     )
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+/// Reads `pipe` to its end, or to just past `limit`, which sets `over`.
+fn drain(
+    pipe: Option<impl Read + Send + 'static>,
+    limit: usize,
+    over: &Arc<AtomicBool>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
+    let over = over.clone();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+        if let Some(pipe) = pipe {
+            let _ = pipe
+                .take((limit as u64).saturating_add(1))
+                .read_to_end(&mut bytes);
+            if bytes.len() > limit {
+                over.store(true, Ordering::SeqCst);
+            }
         }
         let _ = tx.send(bytes);
     });
@@ -85,7 +98,7 @@ pub(super) fn run_tracked(
     timeout: Duration,
     started: &dyn Fn(u32),
 ) -> Result<Output, String> {
-    run_group(command, input, timeout, started, &|| false)
+    run_group(command, input, timeout, usize::MAX, started, &|| false)
 }
 
 /// [`run`], ending the group as soon as `cancelled` says so.
@@ -95,13 +108,16 @@ pub(super) fn run_while(
     timeout: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Output, String> {
-    run_group(command, input, timeout, &|_| {}, cancelled)
+    run_group(command, input, timeout, usize::MAX, &|_| {}, cancelled)
 }
 
-fn run_group(
+/// The most general one: more than `limit` bytes on stdout or stderr is an
+/// error and ends the group.
+pub(super) fn run_group(
     mut command: Command,
     input: Option<&str>,
     timeout: Duration,
+    limit: usize,
     started: &dyn Fn(u32),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Output, String> {
@@ -121,12 +137,18 @@ fn run_group(
         // A command that exits without reading stdin is not an error here.
         let _ = stdin.write_all(input.as_bytes());
     }
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let over = Arc::new(AtomicBool::new(false));
+    let stdout = drain(child.stdout.take(), limit, &over);
+    let stderr = drain(child.stderr.take(), limit, &over);
+    let too_much = || format!("{name} printed more than {limit} bytes");
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(|e| format!("{name}: {e}"))? {
             Some(status) => break status,
+            None if over.load(Ordering::SeqCst) => {
+                end_group(&mut child, Duration::ZERO);
+                return Err(too_much());
+            }
             None if cancelled() => {
                 end_group(&mut child, Duration::ZERO);
                 return Err(format!("{name} was cancelled"));
@@ -143,11 +165,17 @@ fn run_group(
     };
     // A helper that kept a pipe open (the adb server) must not stall the caller.
     let grace = Duration::from_secs(2);
-    Ok(Output {
+    let out = Output {
         status,
         stdout: stdout.recv_timeout(grace).unwrap_or_default(),
         stderr: stderr.recv_timeout(grace).unwrap_or_default(),
-    })
+    };
+    // It may have ended before the loop saw the flag.
+    if over.load(Ordering::SeqCst) {
+        signal_group(child.id(), "KILL");
+        return Err(too_much());
+    }
+    Ok(out)
 }
 
 /// [`run`], giving stdout, or the first line of stderr when the command fails.

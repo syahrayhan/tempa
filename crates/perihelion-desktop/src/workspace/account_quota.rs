@@ -1,4 +1,5 @@
 //! Account quotas are read only on request from the active profile's existing ACP connection.
+use super::usage_overview::share_text;
 use super::*;
 use perihelion_acp::{AccountQuotaError, AccountQuotaSnapshot};
 use perihelion_engine::ProviderAccount;
@@ -92,7 +93,7 @@ fn same_dir(_: &std::fs::File, _: &std::path::Path) -> bool {
     false
 }
 
-fn lines(s: &AccountQuotaSnapshot) -> Vec<String> {
+fn lines(s: &AccountQuotaSnapshot, consumed: bool) -> Vec<String> {
     let mut out = vec![];
     for p in &s.pools {
         let name = p.label.as_ref().unwrap_or(&p.pool_id);
@@ -105,8 +106,8 @@ fn lines(s: &AccountQuotaSnapshot) -> Vec<String> {
         for m in &p.meters {
             let unit = m.unit.as_deref().unwrap_or("");
             let mut parts = vec![];
-            if let Some(n) = m.used_percent {
-                parts.push(format!("{n}% used"));
+            if let Some(share) = m.used_percent.and_then(|used| share_text(used, consumed)) {
+                parts.push(share);
             }
             match (m.used, m.limit) {
                 (Some(u), Some(l)) => parts.push(format!("{u}/{l} {unit}")),
@@ -195,7 +196,7 @@ impl Workspace {
                 .connection
                 .cached_account_quota()
                 .as_ref()
-                .map(lines)
+                .map(|snapshot| lines(snapshot, self.settings.show_usage_consumed))
                 .unwrap_or_default();
             if rows.is_empty() {
                 rows.push("No account quota reported.".into());
@@ -328,7 +329,7 @@ mod tests {
     fn quota_rows_never_treat_context_as_quota_or_missing_as_zero() {
         let snapshot=serde_json::from_value(json!({"pools":[{"poolId":"p","label":"Plan","meters":[{"meterId":"5-hour","usedPercent":0,"resetsAt":"2026-12-20T12:00:00Z"},{"meterId":"Balance","remaining":12.5,"unit":"credits"},{"meterId":"unknown"}]}]})).unwrap();
         assert_eq!(
-            lines(&snapshot),
+            lines(&snapshot, true),
             [
                 "Plan · 5-hour: 0% used, resets 2026-12-20T12:00:00Z",
                 "Plan · Balance: 12.5 credits left",
