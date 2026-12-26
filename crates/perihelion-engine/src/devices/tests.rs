@@ -1197,3 +1197,205 @@ fn reads_and_moves_the_hinge_of_a_foldable() {
     );
     assert_eq!(seen.len(), 5, "an odd id never reaches the hub");
 }
+
+/// An `ssh` that reaches nothing. It plays the host script's answers, and its
+/// tunnel says it holds once the test listens on the port it was given.
+const FAKE_SSH: &str = r#"dir="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s ' "$@" | tr '\n' ' ' >> "$dir/ssh.log"; echo >> "$dir/ssh.log"
+if [ -f "$dir/refuse" ]; then cat "$dir/refuse" >&2; exit 255; fi
+forward=""; previous=""; last=""
+for argument; do
+  [ "$previous" = "-L" ] && forward="$argument"
+  previous="$argument"; last="$argument"
+done
+if [ -n "$forward" ]; then
+  echo "$forward" > "$dir/forward.new"; mv "$dir/forward.new" "$dir/forward"
+  while [ ! -f "$dir/bound" ]; do sleep 0.05; done
+  echo perihelion-device-forwards-held
+  cat > /dev/null
+  echo ended > "$dir/tunnel.ended"
+  exit 0
+fi
+platforms='[{"platform":"ios","available":true},{"platform":"android","available":false,"reason":"No SDK."}]'
+case "$last" in
+  *"exec node"*)
+    case "$(cat)" in
+      *'const mode="probe"'*) echo "{\"platforms\":$platforms,\"installed\":[]}" ;;
+      *)
+        if [ -f "$dir/slow" ]; then echo $$ > "$dir/installing"; exec sleep 30; fi
+        echo "{\"platforms\":$platforms,\"installed\":[\"0.26.1\"],\"hubPort\":4000,\"hubToken\":\"secret\"}" ;;
+    esac ;;
+esac"#;
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "no {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// An engine whose `ssh` is the fake, with one source on `user@mini`.
+fn ssh_engine(dir: &Path) -> (crate::Engine, DeviceSource) {
+    script(&dir.join("bin/ssh"), FAKE_SSH);
+    let engine = crate::Engine::in_memory(&dir.join("data")).unwrap();
+    assert!(engine.devices().env.set(env(dir)).is_ok());
+    let source = DeviceSource::new(
+        "Mac mini",
+        DeviceSourceKind::Ssh {
+            target: " user@mini ".into(),
+            port: Some(2222),
+            identity_file: None,
+        },
+    );
+    engine.save_device_source(source).unwrap();
+    let source = engine.device_sources().unwrap().remove(0);
+    (engine, source)
+}
+
+fn use_devices(engine: &crate::Engine, on: bool) {
+    let mut settings = engine.settings().unwrap();
+    settings.use_devices = on;
+    engine.save_settings(&settings).unwrap();
+}
+
+#[test]
+fn a_machine_over_ssh_is_reached_only_while_devices_are_on_and_ends_with_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, source) = ssh_engine(dir.path());
+    let devices = engine.devices();
+    let log = dir.path().join("ssh.log");
+
+    // Off: nothing is connected to, not even to test.
+    let (_, listing) = devices.list_all(&|_| {}).unwrap();
+    assert_eq!(listing.sources[0].error.as_deref(), Some(OFF));
+    assert!(engine.test_device_source(source.clone()).is_err());
+    assert!(!log.exists());
+
+    use_devices(&engine, true);
+    let state = engine.test_device_source(source.clone()).unwrap();
+    assert_eq!(state.platforms[0].reason, None);
+    assert_eq!(state.platforms[1].reason.as_deref(), Some("No SDK."));
+    let ran = std::fs::read_to_string(&log).unwrap();
+    assert!(ran.contains("-o BatchMode=yes"), "{ran}");
+    assert!(ran.contains("-p 2222 -- user@mini sh -c "), "{ran}");
+    assert!(!ran.contains("StrictHostKeyChecking"), "{ran}");
+
+    let root = dir.path().to_owned();
+    let hub = std::thread::spawn(move || {
+        let forward = root.join("forward");
+        wait_for("tunnel", || forward.exists());
+        let forward = std::fs::read_to_string(forward).unwrap();
+        let port = forward.split(':').nth(1).unwrap().parse().unwrap();
+        assert!(forward.trim().ends_with(":127.0.0.1:4000"), "{forward}");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        serve(listener, seen.clone(), |_| {
+            (
+                200,
+                r#"{"simulators":[{"id":"BBB","name":"iPhone Air","version":"iOS 27.0","platform":"ios","booted":true},
+                   {"id":"-x","name":"bad","version":"","platform":"ios","booted":true}],"emulators":[]}"#
+                    .to_owned(),
+            )
+        });
+        std::fs::write(root.join("bound"), "").unwrap();
+        seen
+    });
+    let (_, listing) = devices.list_all(&|_| {}).unwrap();
+    let seen = hub.join().unwrap();
+    assert_eq!(listing.sources[0].error, None);
+    // The id that could be read as an option is dropped.
+    let found: Vec<_> = listing
+        .devices
+        .iter()
+        .map(|d| (d.source.as_str(), d.id.as_str()))
+        .collect();
+    assert_eq!(found, [(source.id.as_str(), "BBB")]);
+    assert!(seen.lock().unwrap().iter().all(|r| r.ends_with("|auth")));
+    assert!(devices.access_for(&source.id).is_some());
+    let states = devices.source_states();
+    assert_eq!(states[0].1.status, Some(SourceStatus::Ready));
+    let tunnel = std::fs::read_to_string(&log).unwrap();
+    for option in [
+        "ExitOnForwardFailure=yes",
+        "ControlMaster=no",
+        "ControlPath=none",
+    ] {
+        assert!(tunnel.contains(option), "{tunnel}");
+    }
+
+    // Turning devices off closes the tunnel.
+    use_devices(&engine, false);
+    devices.stop();
+    assert!(dir.path().join("tunnel.ended").exists());
+    assert_eq!(devices.access_for(&source.id), None);
+}
+
+#[test]
+fn removing_a_source_that_is_installing_ends_its_ssh() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, source) = ssh_engine(dir.path());
+    use_devices(&engine, true);
+    std::fs::write(dir.path().join("slow"), "").unwrap();
+    let devices = engine.devices();
+    let listing = {
+        let devices = devices.clone();
+        std::thread::spawn(move || devices.list_all(&|_| {}).unwrap().1)
+    };
+    let installing = dir.path().join("installing");
+    wait_for("install", || {
+        std::fs::read_to_string(&installing).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    let pid = std::fs::read_to_string(&installing)
+        .unwrap()
+        .trim()
+        .to_owned();
+    engine.remove_device_source(&source.id).unwrap();
+    let listing = listing.join().unwrap();
+    assert!(listing.sources[0].error.is_some());
+    wait_for("end of ssh", || !process_alive(&pid));
+    assert!(engine.device_sources().unwrap().is_empty());
+    assert!(!dir.path().join("forward").exists());
+}
+
+#[test]
+fn ssh_refusals_are_explained_and_bad_targets_are_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, source) = ssh_engine(dir.path());
+    use_devices(&engine, true);
+    for (said, explained) in [
+        ("Host key verification failed.", "untrusted host key"),
+        (
+            "me@mini: Permission denied (publickey).",
+            "SSH login failed",
+        ),
+        (
+            "ssh: Could not resolve hostname mini: nodename nor servname provided",
+            "Could not resolve the host name",
+        ),
+    ] {
+        std::fs::write(dir.path().join("refuse"), format!("{said}\n")).unwrap();
+        let why = engine.test_device_source(source.clone()).unwrap_err();
+        assert!(why.contains(explained), "{why}");
+    }
+
+    let ssh = |target: &str, port| {
+        DeviceSource::new(
+            "x",
+            DeviceSourceKind::Ssh {
+                target: target.into(),
+                port,
+                identity_file: None,
+            },
+        )
+    };
+    for bad in [
+        ssh("-oProxyCommand=touch", None),
+        ssh("user@host; rm", None),
+        ssh("", None),
+        ssh("mini", Some(0)),
+    ] {
+        assert!(engine.save_device_source(bad).is_err());
+    }
+    assert_eq!(engine.device_sources().unwrap(), [source]);
+}

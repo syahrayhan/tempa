@@ -8,6 +8,7 @@ mod archive;
 mod browser;
 mod browser_profiles;
 mod command_line;
+mod device_sources;
 mod devices;
 mod diagnostics;
 mod keyboard;

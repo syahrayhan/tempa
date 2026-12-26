@@ -98,7 +98,7 @@ pub(super) fn run_while(
     run_group(command, input, timeout, &|_| {}, cancelled)
 }
 
-fn run_group(
+pub(super) fn run_group(
     mut command: Command,
     input: Option<&str>,
     timeout: Duration,

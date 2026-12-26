@@ -4,6 +4,7 @@
 //! only. Everything here blocks: call from a background thread.
 
 mod capture;
+mod config;
 mod host;
 mod http;
 mod hub;
@@ -11,6 +12,7 @@ mod list;
 mod process;
 mod run;
 mod sources;
+mod ssh;
 mod toolchain;
 mod tools;
 
@@ -28,6 +30,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 pub use capture::clear_screenshot_files;
+pub use config::{DeviceSource, DeviceSourceKind};
 pub use host::{AndroidSdk, Env, HostReport};
 pub(crate) use run::{Helper, Tool, Tools};
 pub use sources::{LOCAL_SOURCE, PlatformAvailability, SourceListing, SourceState, SourceStatus};
@@ -121,7 +124,7 @@ struct HubRecord {
 /// The device helper of one data folder.
 pub struct Devices {
     root: PathBuf,
-    env: OnceLock<Env>,
+    env: Arc<OnceLock<Env>>,
     hub: Mutex<Option<Hub>>,
     starting: Mutex<()>,
     /// The group of a child that is not the hub yet: npm, or a hub starting up.
@@ -130,7 +133,7 @@ pub struct Devices {
     stops: AtomicU64,
     /// The groups a [`Devices::begin_stop`] has not seen end yet.
     ending: Arc<Mutex<Vec<u32>>>,
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
     page: Mutex<Option<u16>>,
     remotes: Mutex<Vec<(String, Arc<dyn sources::Remote>)>>,
 }
@@ -143,13 +146,13 @@ impl Devices {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             root: data_dir.join("devices"),
-            env: OnceLock::new(),
+            env: Arc::default(),
             hub: Mutex::new(None),
             starting: Mutex::new(()),
             spawned: Mutex::new(None),
             stops: AtomicU64::new(0),
             ending: Arc::default(),
-            closed: AtomicBool::new(false),
+            closed: Arc::default(),
             page: Mutex::new(None),
             remotes: Mutex::default(),
         }

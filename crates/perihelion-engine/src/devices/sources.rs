@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use super::{Device, Devices, HostReport, HubAccess, Listing, Platform, Tools, hub};
+use super::{Device, DeviceSource, Devices, HostReport, HubAccess, Listing, Platform, Tools, hub};
 
 /// The source id of a device on this computer.
 pub const LOCAL_SOURCE: &str = "";
@@ -52,6 +52,12 @@ pub(super) struct Host {
 /// A source other than this computer. Everything here blocks.
 pub(super) trait Remote: Send + Sync {
     fn label(&self) -> String;
+    /// What it was made from.
+    fn source(&self) -> Option<&DeviceSource> {
+        None
+    }
+    /// It was removed: it never connects again.
+    fn retire(&self) {}
     /// Connects if needed and lists. `progress` says what takes long.
     fn list(&self) -> Result<Listing, String>;
     /// The hub, once connected.
@@ -112,7 +118,10 @@ impl Devices {
                     .iter()
                     .any(|(other, new)| other == id && Arc::ptr_eq(old, new))
             })
-            .map(|(_, remote)| remote.begin_stop())
+            .map(|(_, remote)| {
+                remote.retire();
+                remote.begin_stop()
+            })
             .collect();
         *slot = next;
         move || gone.into_iter().for_each(|end| end())

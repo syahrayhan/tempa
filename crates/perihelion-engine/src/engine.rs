@@ -1181,7 +1181,13 @@ impl Engine {
     pub fn devices(&self) -> Arc<crate::Devices> {
         self.inner
             .devices
-            .get_or_init(|| Arc::new(crate::Devices::new(&self.inner.data_dir)))
+            .get_or_init(|| {
+                let devices = Arc::new(crate::Devices::new(&self.inner.data_dir));
+                let sources = self.device_sources().unwrap_or_default();
+                // Nothing is there to end yet, and nothing connects before a listing.
+                devices.set_sources(&sources, self.may_connect_devices())();
+                devices
+            })
             .clone()
     }
 
