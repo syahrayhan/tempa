@@ -2,7 +2,7 @@
 //! from the session's token (see [`crate::bridge`]), and a call of a run that
 //! has ended does nothing.
 
-use perihelion_core::ThreadId;
+use perihelion_core::{ProjectId, ThreadId};
 use serde_json::{Value, json};
 
 use crate::delegation::{AgentCatalog, AgentEntry, ENDED, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
@@ -25,15 +25,25 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         "delegate_task" | "task_status" | "task_cancel" | "orchestrator_capabilities" => {
             Some(ToolKind::Manage)
         }
-        "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat" | "chat_queue"
-        | "pending_request" => Some(ToolKind::Manage),
+        "interrupt_chat"
+        | "configure_chat"
+        | "organize_chat"
+        | "rename_chat"
+        | "chat_queue"
+        | "pending_request"
+        | "chat_transfer"
+        | "chat_send_attachments" => Some(ToolKind::Manage),
         "schedule_task"
         | "list_scheduled_tasks"
         | "run_scheduled_task_now"
         | "delete_scheduled_task" => Some(ToolKind::Manage),
+        "project_list" | "project_read" | "project_create" | "project_clone" | "project_update"
+        | "project_delete" => Some(ToolKind::Manage),
+        "theme_read" | "theme_set" => Some(ToolKind::Manage),
+        "environment_read" | "mcp_servers_read" | "mcp_server_update" => Some(ToolKind::Manage),
         // These touch only the calling chat, so no switch, as in T3 Code.
         "worktree_status" | "worktree_list" | "worktree_handoff" | "send_to_user"
-        | "submit_output" => Some(ToolKind::Own),
+        | "submit_output" | "html_preview" => Some(ToolKind::Own),
         _ => None,
     }
 }
@@ -67,6 +77,12 @@ pub enum AgentEffect {
     Queue { chat: ThreadId, args: Value },
     /// Do a `pending_request` action on this chat's questions and answer with it.
     Question { chat: ThreadId, args: Value },
+    /// Tell the user what an agent changed.
+    Notice(String),
+    /// Answer `theme_read` or `theme_set` with the themes the app holds.
+    Theme { tool: String, args: Value },
+    /// Take this project out of Perihelion; its folder stays.
+    RemoveProject(ProjectId),
     /// Chats changed: read them again.
     Reload,
 }
@@ -142,11 +158,32 @@ impl Engine {
             | "run_scheduled_task_now"
             | "delete_scheduled_task" => self.schedule_tool(caller, tool, args),
             "send_to_user" | "submit_output" => self.output_tool(caller, tool, args),
+            "project_list" | "project_read" | "project_create" | "project_update"
+            | "project_delete" => self.project_tool(caller, tool, args),
+            "environment_read" | "mcp_servers_read" | "mcp_server_update" => {
+                self.environment_tool(caller, tool, args)
+            }
+            "theme_read" | "theme_set" => {
+                if tool == "theme_set" {
+                    self.require_full_access(caller)?;
+                }
+                let (tool, args) = (tool.to_owned(), args.clone());
+                Ok(AgentAnswer::with(
+                    Value::Null,
+                    vec![AgentEffect::Theme { tool, args }],
+                ))
+            }
             "worktree_status" | "worktree_list" | "worktree_handoff" => {
                 self.worktree_tool(caller, tool, args)
             }
-            "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat"
-            | "chat_queue" | "pending_request" => self.chat_tool(caller, tool, args, catalog),
+            "interrupt_chat"
+            | "configure_chat"
+            | "organize_chat"
+            | "rename_chat"
+            | "chat_queue"
+            | "pending_request"
+            | "chat_transfer"
+            | "chat_send_attachments" => self.chat_tool(caller, tool, args, catalog),
             other => Err(format!("unknown tool: {other}")),
         }
     }

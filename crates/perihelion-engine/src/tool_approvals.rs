@@ -202,8 +202,11 @@ impl Engine {
     /// Whether `chat`'s project always allows `tool` for `provider`. Asks
     /// again when the kept list can't be read.
     pub fn tool_is_approved(&self, chat: &ThreadId, provider: &str, tool: &str) -> bool {
-        // It only adds to the caller's own chat; T3 Code allows it up front.
-        if tool == crate::html_render::HTML_RENDER_TOOL {
+        // They only add to or look at what the caller's own chat shows; T3 Code
+        // allows them up front.
+        if tool == crate::html_render::HTML_RENDER_TOOL
+            || tool == crate::html_render::HTML_PREVIEW_TOOL
+        {
             return true;
         }
         match (

@@ -263,7 +263,7 @@ pub(crate) fn tool() -> Value {
 }
 
 impl Engine {
-    fn secret_files_dir(&self) -> PathBuf {
+    pub(crate) fn secret_files_dir(&self) -> PathBuf {
         self.data_dir().join("secret-files")
     }
 

@@ -223,6 +223,15 @@ fn visible_user_text(text: &str) -> &str {
     }
 }
 
+/// An `@path` reference; a path with whitespace is quoted as `@"path"`.
+pub fn mention_ref(path: &str) -> String {
+    if path.contains(char::is_whitespace) {
+        format!("@\"{path}\"")
+    } else {
+        format!("@{path}")
+    }
+}
+
 /// Whether `line` is made only of `@path` / `@"path with space"` references.
 pub fn only_attachment_references(line: &str) -> bool {
     let mut rest = line.trim();

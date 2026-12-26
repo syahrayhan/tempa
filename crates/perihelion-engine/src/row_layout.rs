@@ -86,7 +86,7 @@ pub enum RowForm {
 }
 
 impl RowForm {
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Truncate => "truncate",
             Self::Wrap => "wrap",
@@ -175,12 +175,41 @@ impl RowToken {
         })
     }
 
-    fn stored(self) -> String {
+    /// As it is saved: `id`, or `id:form`.
+    pub fn stored(self) -> String {
         match self.form {
             Some(form) => format!("{}:{}", self.item.id(), form.id()),
             None => self.item.id().to_owned(),
         }
     }
+}
+
+/// Why `stored` is not a layout as it stands. A saved layout is read
+/// leniently; one that is asked for is not.
+pub fn row_layout_problem(stored: &StoredRowLayout) -> Option<String> {
+    let mut placed = HashSet::new();
+    for (line, items) in stored {
+        if line == KEEP {
+            continue;
+        }
+        let Some(line) = RowLine::ALL.into_iter().find(|known| known.id() == line) else {
+            return Some(format!("there is no line {line}."));
+        };
+        for stored in items {
+            let Some(token) = RowToken::parse(stored)
+                .filter(|token| stored == token.item.id() || *stored == token.stored())
+            else {
+                return Some(format!("there is no item {stored}."));
+            };
+            if token.item == RowItem::Title && line == RowLine::Hidden {
+                return Some("the title can't be hidden.".into());
+            }
+            if token.item != RowItem::Spacer && !placed.insert(token.item) {
+                return Some(format!("{} is there twice.", token.item.id()));
+            }
+        }
+    }
+    None
 }
 
 /// Where an item sits: its line, and its place on that line.
