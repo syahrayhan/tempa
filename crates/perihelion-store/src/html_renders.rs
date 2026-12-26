@@ -22,6 +22,29 @@ impl Store {
         detail: Value,
         page: &str,
     ) -> Result<Option<Item>> {
+        self.insert_page(thread_id, ItemKind::AssistantMessage, text, detail, page)
+    }
+
+    /// Adds the page of an MCP app to the chat's running turn: a line of the
+    /// turn's work, not one of the agent's replies.
+    pub fn insert_app_page(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        detail: Value,
+        page: &str,
+    ) -> Result<Option<Item>> {
+        self.insert_page(thread_id, ItemKind::HandoffMarker, text, detail, page)
+    }
+
+    fn insert_page(
+        &self,
+        thread_id: &ThreadId,
+        kind: ItemKind,
+        text: &str,
+        detail: Value,
+        page: &str,
+    ) -> Result<Option<Item>> {
         self.with_tx(|tx| {
             let run = tx
                 .query_row(
@@ -47,7 +70,7 @@ impl Store {
                 run_id: Some(run_id.into()),
                 run_ordinal,
                 session_id: Some(session_id.into()),
-                kind: ItemKind::AssistantMessage,
+                kind,
                 text: text.to_owned(),
                 detail: Some(detail),
                 status: ItemStatus::Completed,

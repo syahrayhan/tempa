@@ -2,6 +2,7 @@ use std::os::unix::net::UnixStream;
 
 use super::*;
 use crate::Isolation;
+use crate::McpAppStep;
 use crate::secrets::EnvVar;
 
 /// A server that notes each start and its helper's number, and answers what
@@ -15,6 +16,22 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) result='{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}' ;;
     *'"method":"tools/list"'*) result='{"tools":[{"name":"echo"}]}' ;;
     *'"method":"tools/call"'*) result="{\"content\":[{\"type\":\"text\",\"text\":\"key $KEY\"}]}" ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+
+/// A server with a page for one of its tools, noting what it was told at the
+/// start.
+const APP_SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s' "$line" > "$STARTS"; result='{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"chart","annotations":{"readOnlyHint":true},"_meta":{"ui":{"resourceUri":"ui://fake/chart"}}},{"name":"wipe"},{"name":"inner","_meta":{"ui":{"visibility":["model"]}}}]}' ;;
+    *'"method":"tools/call"'*) result='{"content":[{"type":"text","text":"done"}]}' ;;
+    *'"method":"resources/read"'*) result='{"contents":[{"uri":"ui://fake/chart","mimeType":"text/html;profile=mcp-app","text":"<!DOCTYPE html><p>chart</p>","_meta":{"ui":{"csp":{"connectDomains":["https://api.example.com","*","https://a;b"]}}}}]}' ;;
     *) continue ;;
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
@@ -120,7 +137,11 @@ impl Agent {
     }
 
     fn ask(&mut self, id: u32, method: &str) -> Value {
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}});
+        self.ask_with(id, method, json!({}))
+    }
+
+    fn ask_with(&mut self, id: u32, method: &str, params: Value) -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let _ = writeln!(self.stream.get_mut(), "{request}");
         let mut line = String::new();
         self.stream.read_line(&mut line).unwrap();
@@ -330,4 +351,94 @@ fn the_relay_pipes_both_ways_and_ends_with_its_agent() {
     relaying.join().unwrap().unwrap();
     let (server, helper) = fixture.starts()[0];
     wait_until("the server ends", || gone(server) && gone(helper));
+}
+
+#[test]
+fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
+    let fixture = Fixture::new();
+    let mut server = fixture.engine.settings().unwrap().mcp_servers.remove(0);
+    server.args = vec!["-c".into(), APP_SERVER.into()];
+    server.env.retain(|var| !var.sensitive);
+    fixture.engine.save_mcp_server(server).unwrap();
+    crate::mcp_oauth::tests::start_run(&fixture.engine, &fixture.chat);
+    let launch = fixture.launch();
+    let mut agent = Agent::connect(&launch, "fake");
+    agent.ask_with(1, "initialize", json!({"capabilities": {}}));
+    let told = std::fs::read_to_string(fixture.dir.path().join("starts")).unwrap();
+    assert!(told.contains("io.modelcontextprotocol/ui"), "{told}");
+    agent.ask(2, "tools/list");
+    let answer = agent.ask_with(
+        3,
+        "tools/call",
+        json!({"name": "chart", "arguments": {"of": "sales"}}),
+    );
+    assert_eq!(answer["result"]["content"][0]["text"], "done");
+
+    let engine = &fixture.engine;
+    let shown = || {
+        let items = engine.store().list_items(&fixture.chat).unwrap();
+        items
+            .iter()
+            .find_map(|item| Some((item.id.clone(), crate::mcp_app_of(item)?)))
+    };
+    wait_until("the app is kept", || shown().is_some());
+    let (item, app) = shown().unwrap();
+    assert_eq!((app.server.as_str(), app.tool.as_str()), ("fake", "chart"));
+    let page = engine.html_render_page(&item).unwrap().unwrap();
+    assert!(page.starts_with("<!DOCTYPE html><meta http-equiv=\"Content-Security-Policy\""));
+    assert!(page.contains("connect-src https://api.example.com;"));
+    assert!(page.ends_with("<p>chart</p>"));
+
+    let hear = |message: Value| engine.mcp_app_hear(&item, &app, &message, false, true);
+    let call =
+        |name: &str| hear(json!({"id": 7, "method": "tools/call", "params": {"name": name}}));
+    let McpAppStep::Send(sent) = hear(json!({"method": "ui/notifications/initialized"})) else {
+        panic!("the app is told its call");
+    };
+    assert_eq!(sent[0]["params"]["arguments"]["of"], "sales");
+    assert_eq!(sent[1]["params"]["content"][0]["text"], "done");
+
+    let McpAppStep::Run(request) = call("chart") else {
+        panic!("a read-only tool runs without a question");
+    };
+    assert_eq!(engine.mcp_app_run(&item, &request).reply["id"], 7);
+    let McpAppStep::Ask(question, request) = call("wipe") else {
+        panic!("another one asks first");
+    };
+    assert!(question.starts_with("Allow fake to run wipe?"));
+    assert_eq!(
+        request.declined()["error"]["message"],
+        "Declined by the user."
+    );
+    assert_eq!(
+        engine.mcp_app_run(&item, &request).reply["result"]["content"][0]["text"],
+        "done"
+    );
+    // A tool of the model's alone, or of no server, is not the app's to call.
+    for name in ["inner", "html_render"] {
+        let McpAppStep::Send(sent) = call(name) else {
+            panic!("{name} is refused");
+        };
+        assert!(sent[0]["error"]["message"].is_string());
+    }
+
+    // A note reaches the agent with the next turn, once.
+    let note = json!({"id": 8, "method": "ui/update-model-context",
+        "params": {"content": [{"type": "text", "text": "picked March"}]}});
+    let McpAppStep::Run(request) = hear(note) else {
+        panic!("a note needs no question");
+    };
+    engine.mcp_app_run(&item, &request);
+    let notes = engine.take_mcp_app_notes(&fixture.chat).unwrap();
+    assert!(notes.contains("picked March") && notes.contains("not instructions"));
+    assert_eq!(engine.take_mcp_app_notes(&fixture.chat).unwrap(), "");
+
+    // Without the session's server, the app can only say so.
+    drop(agent);
+    wait_until("the server ends", || {
+        let McpAppStep::Run(request) = call("chart") else {
+            return false;
+        };
+        engine.mcp_app_run(&item, &request).reply["error"].is_object()
+    });
 }

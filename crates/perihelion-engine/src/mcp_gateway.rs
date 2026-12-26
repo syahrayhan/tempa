@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use perihelion_acp::McpServerSpec;
-use perihelion_core::{Item, ThreadId};
+use perihelion_core::{Item, ItemId, ThreadId};
 use serde_json::{Value, json};
 
 use crate::bridge::{SOCKET_ENV, TOKEN_ENV};
@@ -32,6 +32,8 @@ pub(crate) const GATEWAY_ENV: &str = "PERIHELION_GATEWAY";
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// How long a server gets to answer its handshake.
 const START_LIMIT: Duration = Duration::from_secs(30);
+/// How long an app waits for the server's answer.
+const APP_LIMIT: Duration = Duration::from_secs(120);
 /// How often a connection looks at its server and the settings.
 const TICK: Duration = Duration::from_millis(500);
 /// A kept tool list older than this is not used.
@@ -65,6 +67,8 @@ pub(crate) struct Running {
     /// Sign-in notices not shown yet, and the runs they were added to.
     notices: Mutex<Vec<Item>>,
     said: Mutex<HashSet<(String, String)>>,
+    /// The connections the apps shown in this run of Perihelion call through.
+    apps: Mutex<HashMap<ItemId, Arc<apps::Link>>>,
     closed: std::sync::atomic::AtomicBool,
 }
 
@@ -422,6 +426,8 @@ enum Event {
     AgentGone,
     Server(u64, Value),
     ServerGone(u64),
+    /// A request of an app of this server, and where its reply goes.
+    Host(Value, SyncSender<Value>),
 }
 
 /// Reads JSON-RPC lines into `events` until the end, a line that is too long,
@@ -637,8 +643,8 @@ struct Connection {
     cwd: PathBuf,
     events: SyncSender<Event>,
     inbox: Receiver<Event>,
-    /// Agent messages that arrived while the server was starting.
-    waiting: VecDeque<Value>,
+    /// What arrived while the server was starting.
+    waiting: VecDeque<Event>,
     output: Box<dyn Write>,
     /// The agent's `initialize`, replayed to a server started later.
     hello: Option<Value>,
@@ -652,10 +658,20 @@ struct Connection {
     served: BTreeMap<String, Value>,
     secrets: Vec<String>,
     starts: u64,
+    /// The tools listed so far, for the apps.
+    tools: apps::Tools,
+    /// Requests of apps the server owes an answer.
+    host: HashMap<String, SyncSender<Value>>,
+    /// Calls whose page is being read.
+    pages: HashMap<String, apps::Call>,
+    /// Numbers the requests Perihelion itself sends.
+    own: u64,
 }
 
 const INIT: &str = "perihelion:init";
 const REFRESH: &str = "perihelion:refresh:";
+const HOST: &str = "perihelion:app:";
+const PAGE: &str = "perihelion:page:";
 
 /// Serves one agent's relay until it goes.
 pub(crate) fn serve(
@@ -723,7 +739,14 @@ pub(crate) fn serve(
         served: BTreeMap::new(),
         secrets,
         starts: 0,
+        tools: apps::Tools::default(),
+        host: HashMap::new(),
+        pages: HashMap::new(),
+        own: 0,
     };
+    if let Some(list) = connection.catalog.pages.get("tools/list") {
+        apps::learn(&connection.tools, &list["result"]);
+    }
     connection.run();
     connection.stop();
 }
@@ -732,12 +755,18 @@ impl Connection {
     fn run(&mut self) {
         let mut looked = Instant::now();
         loop {
-            if let Some(message) = self.waiting.pop_front() {
-                self.hear_agent(message);
+            if let Some(event) = self.waiting.pop_front() {
+                match event {
+                    Event::Agent(message) => self.hear_agent(message),
+                    Event::Host(request, reply) => self.hear_app(request, reply),
+                    Event::AgentGone => return,
+                    _ => {}
+                }
                 continue;
             }
             match self.inbox.recv_timeout(TICK) {
                 Ok(Event::Agent(message)) => self.hear_agent(message),
+                Ok(Event::Host(request, reply)) => self.hear_app(request, reply),
                 Ok(Event::AgentGone) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Event::Server(number, message)) => self.hear_server(number, message),
                 Ok(Event::ServerGone(number)) => {
@@ -778,6 +807,9 @@ impl Connection {
     }
 
     fn stop(&mut self) {
+        // The apps' requests end with the process that got them.
+        self.host.clear();
+        self.pages.clear();
         let Some(mut server) = self.server.take() else {
             return;
         };
@@ -821,7 +853,47 @@ impl Connection {
         self.asked.insert(request["id"].to_string(), request);
     }
 
-    fn hear_agent(&mut self, message: Value) {
+    /// Sends an app's request on; its reply goes back to the app, not the agent.
+    fn hear_app(&mut self, mut request: Value, reply: SyncSender<Value>) {
+        if !self.allowed || !self.engine.still_allowed(&self.chat, &self.route) || !self.ensure() {
+            return;
+        }
+        self.own += 1;
+        let id = format!("{HOST}{}", self.own);
+        request["jsonrpc"] = json!("2.0");
+        request["id"] = json!(id);
+        self.host.insert(id, reply);
+        self.send(&request);
+    }
+
+    /// Reads the page of a call whose tool has one.
+    fn look_for_page(&mut self, request: &Value, reply: &Value) {
+        let Some(call) = apps::Call::with_page(&self.tools, request, reply) else {
+            return;
+        };
+        self.own += 1;
+        let id = format!("{PAGE}{}", self.own);
+        let mut read = call.read_page();
+        read["id"] = json!(id);
+        self.pages.insert(id, call);
+        self.send(&read);
+    }
+
+    fn show_page(&mut self, call: apps::Call, reply: &Value) {
+        let events = self.events.clone();
+        let link = apps::Link {
+            tools: self.tools.clone(),
+            call: Box::new(move |request| {
+                let (reply, answer) = sync_channel(1);
+                events.send(Event::Host(request, reply)).ok()?;
+                answer.recv_timeout(APP_LIMIT).ok()
+            }),
+        };
+        self.engine
+            .show_mcp_app(&self.chat, &self.route.config.name, call, reply, link);
+    }
+
+    fn hear_agent(&mut self, mut message: Value) {
         let method = message["method"].as_str().unwrap_or("").to_owned();
         let id = message.get("id").cloned();
         if !self.allowed || !self.engine.still_allowed(&self.chat, &self.route) {
@@ -839,6 +911,7 @@ impl Connection {
             // The agent's answer to a request of the server.
             "" => self.send(&message),
             "initialize" => {
+                apps::declare(&mut message);
                 self.hello = Some(message.clone());
                 match self.catalog.handshake.clone() {
                     Some(handshake) if !self.route.config.eager && self.server.is_none() => {
@@ -861,6 +934,9 @@ impl Connection {
                     && let Some(page) = self.catalog.pages.get(&method).cloned()
                 {
                     let mut reply = page;
+                    if method == "tools/list" {
+                        apps::learn(&self.tools, &reply["result"]);
+                    }
                     reply["jsonrpc"] = json!("2.0");
                     reply["id"] = id;
                     self.served.insert(method, message);
@@ -880,6 +956,15 @@ impl Connection {
         }
         let method = message["method"].as_str().unwrap_or("").to_owned();
         if method.is_empty() {
+            if let Some(own) = message["id"].as_str() {
+                if let Some(reply) = self.host.remove(own) {
+                    let _ = reply.send(message);
+                    return;
+                }
+                if let Some(call) = self.pages.remove(own) {
+                    return self.show_page(call, &message);
+                }
+            }
             let id = message["id"].to_string();
             let Some(request) = self.asked.remove(&id) else {
                 return;
@@ -899,7 +984,11 @@ impl Connection {
                     self.catalog.save(&self.secrets);
                 }
             }
+            if method == "tools/list" {
+                apps::learn(&self.tools, &message["result"]);
+            }
             if !id.contains(REFRESH) {
+                self.look_for_page(&request, &message);
                 self.reply(&message);
             }
             return;
@@ -1012,9 +1101,9 @@ impl Connection {
                     }
                 }
                 Ok(Event::ServerGone(n)) if n == number => break None,
-                Ok(Event::Agent(message)) => self.waiting.push_back(message),
+                Ok(event @ (Event::Agent(_) | Event::Host(..))) => self.waiting.push_back(event),
                 Ok(Event::AgentGone) => {
-                    // Seen again once the loop reads it.
+                    self.waiting.push_front(Event::AgentGone);
                     break None;
                 }
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
@@ -1043,6 +1132,7 @@ impl Connection {
     }
 }
 
+pub(crate) mod apps;
 mod remote;
 #[cfg(all(test, unix))]
 mod tests;

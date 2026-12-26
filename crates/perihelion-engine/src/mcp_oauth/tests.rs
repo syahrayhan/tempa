@@ -161,7 +161,11 @@ fn answer(mut stream: TcpStream, base: &str, seen: &Mutex<Seen>) {
             headers = "Mcp-Session-Id: s1\r\n".into();
             let result = match message["method"].as_str() {
                 Some("initialize") => json!({"protocolVersion": "2025-06-18"}),
-                _ => json!({"tools": [{"name": "search"}]}),
+                Some("tools/call") => json!({"content": [{"type": "text", "text": "found"}]}),
+                Some("resources/read") => json!({"contents": [{"uri": "ui://docs/list",
+                    "mimeType": "text/html;profile=mcp-app", "text": "<p>docs</p>"}]}),
+                _ => json!({"tools": [{"name": "search", "annotations": {"readOnlyHint": true},
+                    "_meta": {"ui": {"resourceUri": "ui://docs/list"}}}]}),
             };
             if message.get("id").is_none() {
                 (202, Value::Null)
@@ -323,7 +327,7 @@ fn a_secret_of_the_users_client_goes_only_where_it_was_meant_to() {
     assert!(refused.contains("doesn't trust"), "{refused}");
 }
 
-fn start_run(engine: &Engine, chat: &ThreadId) {
+pub(crate) fn start_run(engine: &Engine, chat: &ThreadId) {
     let session = ProviderSession {
         id: ProviderSessionId::generate(),
         thread_id: chat.clone(),
@@ -372,7 +376,11 @@ impl Relay {
     }
 
     fn ask(&mut self, id: u32, method: &str) -> Value {
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}});
+        self.ask_with(id, method, json!({}))
+    }
+
+    fn ask_with(&mut self, id: u32, method: &str, params: Value) -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         writeln!(self.0.get_mut(), "{request}").unwrap();
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();
@@ -436,6 +444,31 @@ fn a_signed_in_server_is_reached_with_a_token_the_agent_never_holds() {
     );
     let sent = fake.requests("/mcp").pop().unwrap();
     assert_eq!(sent.1, "Bearer access-1");
+
+    // A tool with a page shows its app, which calls back through the gateway.
+    let answer = relay.ask_with(9, "tools/call", json!({"name": "search"}));
+    assert_eq!(answer["result"]["content"][0]["text"], "found");
+    let mut shown = None;
+    for _ in 0..200 {
+        let items = engine.store().list_items(&chat).unwrap();
+        shown = items
+            .iter()
+            .find_map(|item| Some((item.id.clone(), crate::mcp_app_of(item)?)));
+        if shown.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (item, app) = shown.expect("the app is kept");
+    let call = json!({"id": 1, "method": "tools/call", "params": {"name": "search"}});
+    let crate::McpAppStep::Run(request) = engine.mcp_app_hear(&item, &app, &call, false, true)
+    else {
+        panic!("a read-only tool runs without a question");
+    };
+    assert_eq!(
+        engine.mcp_app_run(&item, &request).reply["result"]["content"][0]["text"],
+        "found"
+    );
 
     // A redirect is not followed, so the token stays where it was issued.
     fake.seen.lock().unwrap().redirect = true;

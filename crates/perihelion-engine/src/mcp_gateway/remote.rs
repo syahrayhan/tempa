@@ -8,14 +8,14 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::Stdio;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use perihelion_core::ThreadId;
 use serde_json::{Value, json};
 
-use super::{CHANGED, MAX_LINE, Route, lock};
+use super::{CHANGED, MAX_LINE, Route, apps, lock};
 use crate::engine::Engine;
 use crate::mcp_oauth::{curl, curl_config, destination, read_head};
 
@@ -35,7 +35,12 @@ struct Remote {
     /// The `curl` processes running now, ended when the agent goes.
     running: Mutex<HashSet<u32>>,
     gone: AtomicBool,
+    /// The tools listed so far, for the apps.
+    tools: apps::Tools,
 }
+
+/// The server's answer to a request, when Perihelion wants it too.
+type Kept = Mutex<Option<Value>>;
 
 /// Serves one agent's relay until it goes.
 pub(super) fn serve(
@@ -45,7 +50,7 @@ pub(super) fn serve(
     input: impl Read,
     output: impl Write + Send + 'static,
 ) {
-    let remote = Remote {
+    let remote = Arc::new(Remote {
         engine,
         chat,
         route,
@@ -55,7 +60,8 @@ pub(super) fn serve(
         hello: Mutex::new(None),
         running: Mutex::new(HashSet::new()),
         gone: AtomicBool::new(false),
-    };
+        tools: apps::Tools::default(),
+    });
     let mut input = BufReader::new(input);
     std::thread::scope(|scope| {
         let mut open: Vec<std::thread::ScopedJoinHandle<'_, ()>> = Vec::new();
@@ -79,7 +85,7 @@ pub(super) fn serve(
             }
             // The handshake and what expects no answer keep their order.
             if !request || message["method"] == "initialize" {
-                remote.post(&message, true);
+                remote.post(&message, true, None);
                 continue;
             }
             open.retain(|call| !call.is_finished());
@@ -87,7 +93,7 @@ pub(super) fn serve(
                 let _ = open.remove(0).join();
             }
             let remote = &remote;
-            open.push(scope.spawn(move || remote.post(&message, true)));
+            open.push(scope.spawn(move || remote.serve_call(&message)));
         }
         remote.gone.store(true, Ordering::SeqCst);
         #[cfg(unix)]
@@ -113,6 +119,46 @@ enum Outcome {
 }
 
 impl Remote {
+    /// One request of the agent, and the page of its tool if it has one.
+    fn serve_call(self: &Arc<Self>, message: &Value) {
+        let kept = Mutex::new(None);
+        self.post(message, true, Some(&kept));
+        let answer = lock(&kept).take();
+        let Some(call) = answer
+            .as_ref()
+            .and_then(|reply| apps::Call::with_page(&self.tools, message, reply))
+        else {
+            return;
+        };
+        let mut read = call.read_page();
+        read["id"] = json!("perihelion:page");
+        self.post(&read, false, Some(&kept));
+        let Some(page) = lock(&kept).take() else {
+            return;
+        };
+        let remote = Arc::downgrade(self);
+        let link = apps::Link {
+            tools: self.tools.clone(),
+            call: Box::new(move |mut request| {
+                let remote = remote.upgrade()?;
+                if remote.gone.load(Ordering::SeqCst)
+                    || !remote.engine.still_allowed(&remote.chat, &remote.route)
+                {
+                    return None;
+                }
+                static NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let number = NUMBERS.fetch_add(1, Ordering::SeqCst);
+                request["jsonrpc"] = json!("2.0");
+                request["id"] = json!(format!("perihelion:app:{number}"));
+                let kept = Mutex::new(None);
+                remote.post(&request, false, Some(&kept));
+                lock(&kept).take()
+            }),
+        };
+        self.engine
+            .show_mcp_app(&self.chat, &self.route.config.name, call, &page, link);
+    }
+
     fn write(&self, message: &Value) {
         let mut output = lock(&self.output);
         let _ = writeln!(output, "{message}").and_then(|()| output.flush());
@@ -123,12 +169,15 @@ impl Remote {
             "error": {"code": -32000, "message": message}}));
     }
 
-    /// Sends `message` and passes the answers on, when `deliver`.
-    fn post(&self, message: &Value, deliver: bool) {
+    /// Sends `message`, passes the answers on when `deliver`, and leaves the
+    /// answer to it in `kept`.
+    fn post(&self, message: &Value, deliver: bool, kept: Option<&Kept>) {
         let name = &self.route.config.name;
         let request = message.get("id").is_some() && message["method"].is_string();
         if message["method"] == "initialize" {
-            *lock(&self.hello) = Some(message.clone());
+            let mut hello = message.clone();
+            apps::declare(&mut hello);
+            *lock(&self.hello) = Some(hello);
             *lock(&self.session) = None;
         }
         let sign_in = || {
@@ -156,7 +205,12 @@ impl Remote {
             if refused.as_deref() == Some(token.as_str()) {
                 return sign_in();
             }
-            let failed = match self.send(message, &token, deliver) {
+            // The server is told that apps are shown here.
+            let message = match lock(&self.hello).clone() {
+                Some(hello) if message["method"] == "initialize" => hello,
+                _ => message.clone(),
+            };
+            let failed = match self.send(&message, &token, deliver, kept) {
                 Outcome::Done => return,
                 Outcome::Refused(used) if refused.is_none() => {
                     refused = Some(used);
@@ -167,10 +221,11 @@ impl Remote {
                     reopened = true;
                     let hello = lock(&self.hello).clone();
                     if let Some(hello) = hello {
-                        self.post(&hello, false);
+                        self.post(&hello, false, None);
                         self.post(
                             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
                             false,
+                            None,
                         );
                         continue;
                     }
@@ -186,7 +241,7 @@ impl Remote {
         }
     }
 
-    fn send(&self, message: &Value, token: &str, deliver: bool) -> Outcome {
+    fn send(&self, message: &Value, token: &str, deliver: bool, kept: Option<&Kept>) -> Outcome {
         let name = &self.route.config.name;
         let unreached = || Outcome::Failed("The MCP server couldn't be reached.".into());
         // Checked before every request, as the address may have been typed by hand.
@@ -232,7 +287,10 @@ impl Remote {
             .take()
             .is_some_and(|mut stdin| stdin.write_all(config.as_bytes()).is_ok());
         let outcome = match child.stdout.take().filter(|_| written) {
-            Some(stdout) => self.answers(message, token, session.is_some(), deliver, stdout),
+            Some(stdout) => {
+                let session = session.is_some();
+                self.answers(message, token, session, deliver, kept, stdout)
+            }
             None => unreached(),
         };
         // An event stream can stay open after its answer.
@@ -248,6 +306,7 @@ impl Remote {
         token: &str,
         had_session: bool,
         deliver: bool,
+        kept: Option<&Kept>,
         stdout: impl Read,
     ) -> Outcome {
         let name = &self.route.config.name;
@@ -284,6 +343,12 @@ impl Remote {
                 *lock(&self.version) = Some(version.to_owned());
             }
             answered |= mine;
+            if mine && message["method"] == "tools/list" {
+                apps::learn(&self.tools, &answer["result"]);
+            }
+            if mine && let Some(kept) = kept {
+                *lock(kept) = Some(answer.clone());
+            }
             if deliver && answer.is_object() {
                 self.write(&answer);
             }

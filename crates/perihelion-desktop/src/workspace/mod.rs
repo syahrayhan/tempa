@@ -843,6 +843,7 @@ mod keep_awake;
 mod last_run;
 mod linked;
 mod markers;
+mod mcp_apps;
 mod mcp_sign_in;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;

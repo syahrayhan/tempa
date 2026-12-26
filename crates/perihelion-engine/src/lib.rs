@@ -166,6 +166,9 @@ pub use deep_link::{
     DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
 };
 pub use mcp_config::{McpLaunch, replaced_by};
+pub use mcp_gateway::apps::{
+    MCP_APP_HEIGHT, McpApp, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document, mcp_app_of,
+};
 pub use mcp_gateway::run_relay_from_env;
 pub use mcp_import::FoundMcpServer;
 pub use mcp_oauth::McpSignIn;

@@ -191,7 +191,16 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child("Stopped before finishing.")
                 .into_any_element(),
-            ItemKind::HandoffMarker => self.render_handoff(item, expanded, toggle, cx),
+            ItemKind::HandoffMarker => match perihelion_engine::mcp_app_of(item) {
+                Some(app) => {
+                    let visual = perihelion_engine::HtmlRender {
+                        title: format!("App from {}: {}", app.server, app.tool),
+                        height: perihelion_engine::MCP_APP_HEIGHT,
+                    };
+                    self.render_visual(open, item, visual, cx)
+                }
+                None => self.render_handoff(item, expanded, toggle, cx),
+            },
         }
     }
 
