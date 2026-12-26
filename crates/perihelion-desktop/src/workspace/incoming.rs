@@ -638,6 +638,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_terminals_chat_with_options_is_checked_by_the_window(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        let start = |option: &str| AppCommand::ThreadStart {
+            path: fixture.folder.path().into(),
+            prompt: "hi".into(),
+            title: None,
+            provider: Some("perihelion-demo".into()),
+            model: Some("demo-fast".into()),
+            worktree: false,
+            base: None,
+            options: vec![(option.into(), "high".into())],
+        };
+        let mut run = |command| {
+            cx.update_window(fixture.window, |_, window, app| {
+                fixture
+                    .owner
+                    .update(app, |view, cx| view.run_window_command(command, window, cx))
+            })
+            .unwrap()
+        };
+        let refused = run(start("mode")).unwrap_err();
+        assert!(refused.contains("can't be set"), "{refused}");
+        assert!(run(start("thought_level")).unwrap()["id"].is_string());
+    }
+
+    #[gpui_kit::test]
     fn a_link_fills_the_composer_and_sends_nothing(cx: &mut TestAppContext) {
         let fixture = fixture(cx);
         follow(cx, &fixture, "perihelion://new?prompt=Fix%20the%20build");
