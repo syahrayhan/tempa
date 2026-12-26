@@ -8,7 +8,7 @@ use perihelion_core::ThreadId;
 use serde_json::{Value, json};
 
 use crate::agent_browser::parse_browser_request;
-use crate::bridge::{SOCKET_ENV, TOKEN_ENV};
+use crate::bridge::{SOCKET_ENV, TOKEN_ENV, TOOLS_ENV};
 use crate::engine::Engine;
 
 /// Added to the server's instructions for a session with browser tools.
@@ -26,18 +26,25 @@ const NOT_GIVEN: &str = "Agent browser access is off for this agent session, so 
 /// How much longer than the tool's own limit the answer may take.
 const MARGIN: Duration = Duration::from_secs(10);
 
-/// Where the app listens and the token of this session, from the environment.
+/// Where the app listens, the token of this session and what it opens, from the
+/// environment.
 pub(super) struct Link {
-    socket: PathBuf,
-    token: String,
+    pub(super) socket: PathBuf,
+    pub(super) token: String,
+    pub(super) browser: bool,
+    pub(super) devices: bool,
 }
 
 impl Link {
     pub(super) fn from_env() -> Option<Self> {
         let token = std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty())?;
+        let tools = std::env::var(TOOLS_ENV).unwrap_or_default();
+        let has = |name: &str| tools.split(',').any(|tool| tool == name);
         Some(Self {
             socket: std::env::var_os(SOCKET_ENV)?.into(),
             token,
+            browser: has("browser"),
+            devices: has("devices"),
         })
     }
 }
@@ -56,7 +63,7 @@ pub(super) fn call(
     if !cfg!(any(target_os = "macos", test)) {
         return Err("Perihelion's browser tools are not supported on this system yet.".into());
     }
-    let (Some(chat), Some(link)) = (caller, link) else {
+    let (Some(chat), Some(link)) = (caller, link.filter(|link| link.browser)) else {
         return Err(NOT_GIVEN.into());
     };
     let request = parse_browser_request(name, args)?;
@@ -215,6 +222,8 @@ mod tests {
         let link = Link {
             socket: session.socket.clone(),
             token: session.token.clone(),
+            browser: true,
+            devices: false,
         };
         let app = std::thread::spawn(move || {
             let call = calls.recv_blocking().unwrap();

@@ -4,9 +4,11 @@
 
 Perihelion's default colours, the layout of its sidebar and headers, the project
 tiles and parts of its behaviour are ported from
-[T3 Code](https://github.com/pingdotgg/t3code), and so is the script that prepares a
-machine reached over SSH (`crates/perihelion-engine/src/devices/ssh_host.cjs`). Perihelion is not affiliated with or
-endorsed by T3 Tools Inc.
+[T3 Code](https://github.com/pingdotgg/t3code), and so are the script that prepares a
+machine reached over SSH (`crates/perihelion-engine/src/devices/ssh_host.cjs`) and the
+one that starts an agent's device command
+(`crates/perihelion-engine/src/devices/agent_launcher.mjs`). Perihelion is not
+affiliated with or endorsed by T3 Tools Inc.
 
 ```text
 MIT License

@@ -41,7 +41,7 @@ perihelion-terminal.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-resvg = { version = "0.49.0", default-features = false }
+resvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.21.2"
 # Already pinned through GPUI Kit; projected to native inert text for HTML files.
 html5ever = "0.27"

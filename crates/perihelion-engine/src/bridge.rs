@@ -27,6 +27,8 @@ use crate::mcp_gateway::Route;
 pub(crate) const SOCKET_ENV: &str = "PERIHELION_BRIDGE_SOCKET";
 /// Environment of the MCP server that carries the session's token.
 pub(crate) const TOKEN_ENV: &str = "PERIHELION_BRIDGE_TOKEN";
+/// Environment of the MCP server that lists what the token opens, by comma.
+pub(crate) const TOOLS_ENV: &str = "PERIHELION_BRIDGE_TOOLS";
 
 /// Largest request the app reads.
 const MAX_REQUEST: u64 = 256 * 1024;
@@ -40,6 +42,8 @@ const MAX_CONNECTIONS: usize = 32;
 const MAX_RELAYS: usize = 32;
 /// The longest a request may wait for its answer.
 const MAX_WAIT: Duration = Duration::from_secs(75);
+/// Opening a device may install tools and boot it.
+pub(crate) const DEVICE_WAIT: Duration = Duration::from_secs(600);
 /// The longest a client may take to send its request.
 const READ_LIMIT: Duration = Duration::from_secs(5);
 /// Bytes a socket's path may have, the shortest of the systems'.
@@ -75,11 +79,21 @@ impl BridgeCall {
     }
 }
 
+/// The longest the answer to `tool` may take.
+fn limit(tool: &str) -> Duration {
+    match tool {
+        "device_open" => DEVICE_WAIT,
+        _ => MAX_WAIT,
+    }
+}
+
 /// What one session's token opens.
 struct Grant {
     chat: ThreadId,
     /// The browser tools; a token given for the gateway alone has none.
     browser: bool,
+    /// The device tools.
+    devices: bool,
     /// The command servers the gateway runs for this session, by name.
     routes: HashMap<String, Route>,
     /// The open gateway connections, closed with the session.
@@ -220,6 +234,13 @@ impl BridgeSession {
         }
     }
 
+    /// Adds the device tools to what the session's token opens.
+    pub(crate) fn allow_devices(&self) {
+        if let Some(grant) = lock(&self.registry).tokens.get_mut(&self.token) {
+            grant.devices = true;
+        }
+    }
+
     /// Adds the browser tools to what the session's token opens.
     pub(crate) fn allow_browser(&self) {
         if let Some(grant) = lock(&self.registry).tokens.get_mut(&self.token) {
@@ -230,6 +251,7 @@ impl BridgeSession {
 
 impl Bridge {
     /// A token for one agent session of `chat`.
+    #[cfg(test)]
     pub(crate) fn session(&self, chat: &ThreadId) -> BridgeSession {
         let session = self.gateway_session(chat);
         session.allow_browser();
@@ -254,6 +276,7 @@ impl Bridge {
             Grant {
                 chat: chat.clone(),
                 browser: false,
+                devices: false,
                 routes: HashMap::new(),
                 #[cfg(unix)]
                 relays: Vec::new(),
@@ -471,21 +494,21 @@ fn handle(line: &[u8], registry: &Shared) -> BridgeReply {
         .get("timeout_ms")
         .and_then(Value::as_u64)
         .map_or(MAX_WAIT, Duration::from_millis)
-        .min(MAX_WAIT);
+        .min(limit(&tool));
     let token = text("token").to_owned();
     let stopped = Arc::new(AtomicBool::new(false));
     let (reply, answer) = sync_channel(1);
     {
         let mut registry = lock(registry);
-        if !registry
-            .tokens
-            .get(&token)
-            .is_some_and(|grant| grant.browser && grant.chat == chat)
-        {
-            return Err(
-                "This agent session may not use the browser. Start a new session of this chat."
-                    .into(),
-            );
+        let device = tool.starts_with("device_");
+        if !registry.tokens.get(&token).is_some_and(|grant| {
+            let allowed = if device { grant.devices } else { grant.browser };
+            allowed && grant.chat == chat
+        }) {
+            let what = if device { "devices" } else { "the browser" };
+            return Err(format!(
+                "This agent session may not use {what}. Start a new session of this chat."
+            ));
         }
         let open = registry.open.entry(chat.clone()).or_default();
         if open.len() >= MAX_OPEN_PER_CHAT {
@@ -542,7 +565,7 @@ pub(crate) fn call(
     }
     line.push('\n');
     // The app's own limit answers first.
-    let _ = stream.set_read_timeout(Some(wait.min(MAX_WAIT) + READ_LIMIT));
+    let _ = stream.set_read_timeout(Some(wait.min(limit(tool)) + READ_LIMIT));
     let _ = stream.set_write_timeout(Some(READ_LIMIT));
     stream.write_all(line.as_bytes()).map_err(|_| gone())?;
     let mut answer = Vec::new();

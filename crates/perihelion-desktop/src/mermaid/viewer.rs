@@ -6,7 +6,7 @@ use gpui_kit::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, Styled as _, Window,
     base::TestSupportExt as _,
-    component::{Disableable as _, WindowExt as _, h_flex, v_flex},
+    component::{Disableable as _, h_flex, v_flex},
     div, px,
 };
 use std::sync::Arc;
@@ -23,11 +23,7 @@ pub(super) fn open(scene: Arc<Scene>, window: &mut Window, cx: &mut App) {
         camera: Camera::default(),
         drag: None,
     });
-    crate::dialogs::form(window, cx, move |form, window, _| {
-        form.title("Mermaid diagram")
-            .width(px(dialog_width(window)))
-            .child(viewer.clone())
-    });
+    crate::workspace::open_diagram(viewer.into(), window, cx);
 }
 fn dialog_width(window: &Window) -> f32 {
     (f32::from(window.viewport_size().width) - 40.).clamp(100., 1250.)
@@ -170,12 +166,11 @@ impl Render for Viewer {
                     }),
             );
         }
-        pan = pan.child(
-            Button::new("mermaid-expanded-close")
-                .outline()
-                .label("Close")
-                .on_click(|_, w, cx| w.close_dialog(cx)),
-        );
-        v_flex().gap_2().child(bar).child(stage).child(pan)
+        v_flex()
+            .w(px(g.w))
+            .gap_2()
+            .child(bar)
+            .child(stage)
+            .child(pan)
     }
 }

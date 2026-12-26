@@ -451,14 +451,16 @@ impl Shared {
         let node = toolchain::check_node(env.program("node"))?;
         let path = host::tool_path(env, &host::android_sdk(env));
         let npm = AtomicU64::new(0);
-        let entry =
-            toolchain::ensure_agent_device(&self.setup.root, env.program("npm"), &path, &|pid| {
+        let entry = toolchain::ensure_agent_device(
+            &self.setup.root,
+            env.program("npm"),
+            &path,
+            &|pid| {
                 npm.store(u64::from(pid), Ordering::SeqCst);
                 lock(&self.running).push(pid);
-                if stopped() {
-                    process::signal_group(pid, "KILL");
-                }
-            });
+            },
+            stopped,
+        );
         self.ended(&npm);
         Ok((node, entry?))
     }

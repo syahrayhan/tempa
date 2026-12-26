@@ -13,6 +13,7 @@ enum ImageState {
 
 struct ImageView {
     item_id: ItemId,
+    workspace: WeakEntity<Workspace>,
     state: ImageState,
     outer_width: Pixels,
     outer_height: Pixels,
@@ -22,6 +23,7 @@ struct ImageView {
 impl ImageView {
     fn new(
         engine: Engine,
+        workspace: WeakEntity<Workspace>,
         owner: OwnedAssistantImage,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -59,6 +61,7 @@ impl ImageView {
         });
         Self {
             item_id,
+            workspace,
             state: ImageState::Loading,
             outer_width,
             outer_height,
@@ -70,16 +73,26 @@ impl ImageView {
 impl Render for ImageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.state {
-            ImageState::Ready(frame) => div()
-                .id(image_id("assistant-native-image", &self.item_id))
-                .test_support()
-                .size_full()
-                .child(
-                    img(frame.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
+            ImageState::Ready(frame) => {
+                let (workspace, item) = (self.workspace.clone(), self.item_id.clone());
+                div()
+                    .id(image_id("assistant-native-image", &self.item_id))
+                    .test_support()
+                    .size_full()
+                    .cursor_pointer()
+                    .role(gpui_kit::Role::Button)
+                    .aria_label("Preview assistant image")
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace
+                            .update(cx, |this, cx| this.open_reply_picture(&item, window, cx));
+                    })
+                    .child(
+                        img(frame.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .into_any_element()
+            }
             ImageState::Loading => div()
                 .id(image_id("assistant-image-loading", &self.item_id))
                 .test_support()
@@ -139,8 +152,9 @@ impl Workspace {
         };
         let key = SharedString::from(format!("assistant-image-{}", owner.item_id));
         let engine = self.engine.clone();
+        let workspace = cx.weak_entity();
         let entity = window.use_keyed_state(key, cx, move |window, cx| {
-            ImageView::new(engine, owner, window, cx)
+            ImageView::new(engine, workspace, owner, window, cx)
         });
         Some(entity.into_any_element())
     }
