@@ -198,29 +198,42 @@ impl Engine {
 
     /// Puts `id` back where [`AppSettings::placement`] saw it.
     pub fn restore_placement(&self, id: &str, place: Placement) -> Result<AppSettings> {
+        self.restore_placements(&[(id, place)])
+    }
+
+    /// [`Engine::restore_placement`] for each chat in turn, in one write.
+    pub fn restore_placements(&self, places: &[(&str, Placement)]) -> Result<AppSettings> {
         self.update_settings(|s| {
-            s.pinned_threads.retain(|other| other != id);
-            if let Some(ix) = place.pinned {
-                let ix = ix.min(s.pinned_threads.len());
-                s.pinned_threads.insert(ix, id.to_owned());
+            for (id, place) in places {
+                s.restore(id, *place);
             }
-            s.snoozed_threads.retain(|other| other != id);
-            if place.snoozed {
-                s.snoozed_threads.push(id.to_owned());
-            }
-            match place.snooze {
-                Some(mark) => s.snooze_marks.insert(id.to_owned(), mark),
-                None => s.snooze_marks.remove(id),
-            };
-            match place.settle {
-                Some(mark) => s.settle_marks.insert(id.to_owned(), mark),
-                None => s.settle_marks.remove(id),
-            };
-            match place.key {
-                Some(key) => s.thread_keys.insert(id.to_owned(), key),
-                None => s.thread_keys.remove(id),
-            };
         })
+    }
+}
+
+impl AppSettings {
+    fn restore(&mut self, id: &str, place: Placement) {
+        self.pinned_threads.retain(|other| other != id);
+        if let Some(ix) = place.pinned {
+            let ix = ix.min(self.pinned_threads.len());
+            self.pinned_threads.insert(ix, id.to_owned());
+        }
+        self.snoozed_threads.retain(|other| other != id);
+        if place.snoozed {
+            self.snoozed_threads.push(id.to_owned());
+        }
+        match place.snooze {
+            Some(mark) => self.snooze_marks.insert(id.to_owned(), mark),
+            None => self.snooze_marks.remove(id),
+        };
+        match place.settle {
+            Some(mark) => self.settle_marks.insert(id.to_owned(), mark),
+            None => self.settle_marks.remove(id),
+        };
+        match place.key {
+            Some(key) => self.thread_keys.insert(id.to_owned(), key),
+            None => self.thread_keys.remove(id),
+        };
     }
 }
 
