@@ -89,14 +89,15 @@ pub(super) fn to_set_up(main: &[WelcomeAgent]) -> Vec<&WelcomeAgent> {
 }
 
 impl OnboardingView {
-    /// Whether installs, "Set up all" or an import are still on the page, or an
-    /// install failed: leaving it then keeps it for the next opening.
+    /// Whether installs, "Set up all", a sign-in or an import are still on the page, or
+    /// an install failed: leaving it then keeps it for the next opening.
     pub(crate) fn has_work(&self) -> bool {
         let setup = &self.setup;
         setup.running.is_some()
             || !setup.queue.is_empty()
             || !setup.failed.is_empty()
             || setup.all
+            || setup.open.as_ref().is_some_and(|id| setup.begun.contains(id))
             || self.importing()
     }
 

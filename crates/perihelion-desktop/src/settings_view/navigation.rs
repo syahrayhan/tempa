@@ -324,7 +324,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
+                "browser pane agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external claude chrome extension",
             ),
             Self::Devices => (
                 SettingsTab::Devices,
