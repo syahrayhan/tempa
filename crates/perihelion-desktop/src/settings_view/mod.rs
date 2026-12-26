@@ -91,6 +91,7 @@ use perihelion_engine::{
     AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
 };
 
+use managed::{managed_block, managed_note};
 use navigation::{Found, Group};
 use pages::SettingsTab;
 type Sections = Vec<(Group, AnyElement)>;
@@ -1221,7 +1222,10 @@ impl SettingsView {
             .unwrap_or_default();
         let muted = cx.theme().muted_foreground;
         let view = cx.weak_entity();
-        Button::new(id)
+        let writes = managed::drop_down_writes(id);
+        debug_assert!(writes.is_some(), "say what {id} writes in managed.rs");
+        let locked = self.locked_by(writes.unwrap_or_default());
+        let button = Button::new(id)
             .outline()
             .small()
             .h(px(32.))
@@ -1239,7 +1243,12 @@ impl SettingsView {
                             .size(px(14.))
                             .text_color(muted),
                     ),
-            )
+            );
+        // A disabled button still opens a menu, so it gets none.
+        if locked.is_some() {
+            return managed_note(locked, button.disabled(true));
+        }
+        button
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 options.iter().fold(
                     menu.scrollable(true).min_w(px(160.)).max_h(px(320.)),
@@ -1277,15 +1286,7 @@ impl SettingsView {
                 let checked = *checked;
                 this.set(cx, |s| apply(s, checked));
             }));
-        let Some(by) = managed else {
-            return switch.into_any_element();
-        };
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().text_xs().child(format!("Managed by {by}")))
-            .child(switch)
-            .into_any_element()
+        managed_note(managed, switch)
     }
 
     /// A status saying something was started. Whoever starts it also ends it:

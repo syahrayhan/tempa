@@ -29,8 +29,8 @@ use perihelion_engine::{
 use super::theme_search::ThemeSearch;
 use super::theme_usage;
 use super::{
-    Group, Look, Sections, SettingsView, card, new_input, read_text, section_with_action,
-    setting_row,
+    Group, Look, Sections, SettingsView, card, managed_block, managed_note, new_input, read_text,
+    section_with_action, setting_row,
 };
 use crate::attachment_preview;
 use crate::motion::Button;
@@ -1133,6 +1133,8 @@ impl SettingsView {
             false => Some(cx.theme().is_dark()),
         };
         let status = [look.added, cx.theme().warning];
+        let locked = self.locked_by(&["follow_system_appearance", "dark_mode"]);
+        let fixed = locked.is_some();
         let tiles = [
             (
                 None,
@@ -1143,7 +1145,7 @@ impl SettingsView {
             (Some(false), "Light", "Use light mode", vec![pane(false)]),
             (Some(true), "Dark", "Use dark mode", vec![pane(true)]),
         ];
-        div()
+        let tiles = div()
             .grid()
             .grid_cols(3)
             .gap_3()
@@ -1155,6 +1157,7 @@ impl SettingsView {
                         let selected = mode == current;
                         Button::new(SharedString::from(format!("color-mode-{ix}")))
                             .outline()
+                            .disabled(fixed)
                             .accessibility_label(name)
                             .toggled(selected)
                             .h_auto()
@@ -1177,8 +1180,8 @@ impl SettingsView {
                                 this.choose_mode(mode, window, cx)
                             }))
                     }),
-            )
-            .into_any_element()
+            );
+        managed_block(locked, tiles)
     }
 
     fn render_theme_card(&self, theme: Listed, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -1193,6 +1196,8 @@ impl SettingsView {
         let picked = |dark| theme::theme_for(&self.settings, custom, dark) == id;
         let selected = (light && picked(false)) || (dark && picked(true));
         let own = id.strip_prefix(CUSTOM_PREFIX).map(str::to_owned);
+        let locked = self.locked_by(&["theme_preset", "theme_light", "theme_dark"]);
+        let fixed = locked.is_some();
 
         let action = |key: &str, icon, label: String| {
             Button::new(SharedString::from(format!("theme-{key}-{id}")))
@@ -1241,6 +1246,7 @@ impl SettingsView {
                         .label(label)
                         .accessibility_label(format!("{label}: {name}"))
                         .toggled(on)
+                        .disabled(fixed)
                         .when(on, |b| b.bg(look.active).text_color(look.fg))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_theme(&id, Some(dark), window, cx)
@@ -1256,6 +1262,7 @@ impl SettingsView {
                     .ghost()
                     .accessibility_label(name.clone())
                     .toggled(selected)
+                    .disabled(fixed)
                     .h_auto()
                     .p_0()
                     .child(framed(&panes, 128., look.border, status))
@@ -1272,6 +1279,7 @@ impl SettingsView {
             .rounded(look.radius)
             .border_1()
             .border_color(if selected { look.accent } else { look.border })
+            .children(locked.map(|by| div().text_xs().child(format!("Managed by {by}"))))
             .child(use_it)
             .child(
                 h_flex()
@@ -1524,9 +1532,11 @@ impl SettingsView {
             .filter(|(slot, _)| separate || matches!(slot, FontSlot::Interface | FontSlot::Code))
             .map(|(slot, select)| self.render_font_row(*slot, select, look, cx))
             .collect();
+        let locked = self.locked_by(&["word_wrap"]);
         let wrap = Switch::new("word-wrap")
             .accessibility_label("Word wrap")
             .checked(self.settings.word_wrap)
+            .disabled(locked.is_some())
             .on_click(cx.listener(|this, on: &bool, window, cx| {
                 let on = *on;
                 this.set(cx, |s| s.word_wrap = on);
@@ -1538,11 +1548,13 @@ impl SettingsView {
             "Word wrap",
             // Code blocks in messages always wrap: the library cannot scroll them.
             Some("Wrap long lines in diffs and file previews.".into()),
-            wrap,
+            managed_note(locked, wrap),
         ));
+        let locked = self.locked_by(&["separate_fonts"]);
         let separate_switch = Switch::new("separate-fonts")
             .accessibility_label("Separate fonts")
             .checked(separate)
+            .disabled(locked.is_some())
             .on_click(cx.listener(|this, on: &bool, _, cx| {
                 let on = *on;
                 this.set(cx, |s| s.separate_fonts = on);
@@ -1552,7 +1564,7 @@ impl SettingsView {
             look,
             "Separate fonts",
             Some("Set the prompt, code, and terminal fonts separately instead of one monospace font.".into()),
-            separate_switch,
+            managed_note(locked, separate_switch),
         ));
         rows
     }
@@ -1635,11 +1647,18 @@ impl SettingsView {
                 cx,
             ),
         };
+        let locked = self.locked_by(&[match slot {
+            FontSlot::Interface => "ui_font",
+            FontSlot::Prompt => "prompt_font",
+            FontSlot::Code => "code_font",
+            FontSlot::Terminal => "terminal_font",
+        }]);
         let control = h_flex()
             .gap_2()
             .child(
                 div().w(px(200.)).child(
                     Select::new(select)
+                        .disabled(locked.is_some())
                         .accessibility_label(slot.label())
                         .search_placeholder("Search fonts…")
                         .small()
@@ -1657,7 +1676,12 @@ impl SettingsView {
             FontSlot::Terminal => vec![terminal_sample(cx)],
         };
         v_flex()
-            .child(setting_row(look, title, Some(about.into()), control))
+            .child(setting_row(
+                look,
+                title,
+                Some(about.into()),
+                managed_note(locked, control),
+            ))
             .when(!samples.is_empty(), |row| {
                 row.child(v_flex().px_4().pb_3().gap_2().children(samples))
             })
@@ -1677,9 +1701,11 @@ impl SettingsView {
     }
 
     fn render_math_row(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let locked = self.locked_by(&["render_math"]);
         let math = Switch::new("render-math")
             .accessibility_label("Render math")
             .checked(self.settings.render_math)
+            .disabled(locked.is_some())
             .on_click(cx.listener(|this, on: &bool, window, cx| {
                 let on = *on;
                 this.set(cx, |s| s.render_math = on);
@@ -1690,12 +1716,13 @@ impl SettingsView {
             look,
             "Render math",
             Some("Typeset LaTeX in agent replies and Markdown previews.".into()),
-            math,
+            managed_note(locked, math),
         )
     }
 
     fn render_background(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let set = self.settings.background_image.is_some();
+        let locked = self.locked_by(&["background_image"]);
         let controls = h_flex()
             .gap_2()
             .child(
@@ -1703,6 +1730,7 @@ impl SettingsView {
                     .outline()
                     .small()
                     .label("Choose image…")
+                    .disabled(locked.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.pick_background(cx))),
             )
             .child(

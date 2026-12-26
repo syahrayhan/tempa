@@ -44,13 +44,14 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let ui = &self.browser_profiles;
+        let locked = self.locked_by(&["browser_profiles"]);
         let add = Button::new("browser-profile-add")
             .outline()
             .small()
             .icon(IconName::Plus)
             .label("Add profile")
             .toggled(ui.adding)
-            .disabled(ui.busy)
+            .disabled(ui.busy || locked.is_some())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_add_profile(cx)));
         let mut rows = vec![setting_row(
             look,

@@ -1,5 +1,6 @@
 //! An agent row's CLI version, and the buttons that update it. Independent of
 //! account and adapter discovery.
+use super::managed_note;
 use super::{Look, SettingsTab, SettingsView, setting_row};
 use crate::motion::Button;
 use crate::updates::{Run, VENDORS, provider_id, unused};
@@ -44,7 +45,8 @@ impl SettingsView {
     }
     pub(super) fn auto_release_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.settings.check_provider_releases;
-        Button::new("provider-auto-release-check")
+        let locked = self.locked_by(&["check_provider_releases"]);
+        let button = Button::new("provider-auto-release-check")
             .small()
             .ghost()
             .label(if enabled {
@@ -62,7 +64,8 @@ impl SettingsView {
                     }
                 }
             }))
-            .into_any_element()
+            .disabled(locked.is_some());
+        managed_note(locked, button)
     }
     pub(super) fn release_controls(
         &self,

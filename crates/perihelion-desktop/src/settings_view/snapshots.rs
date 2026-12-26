@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use perihelion_engine::SnapSound;
 
+use super::managed_note;
 use super::snapshot_recorder::{Recorded, ShortcutRecorder};
 use super::{Group, Look, Sections, SettingsView, setting_row};
 use crate::motion::Button;
@@ -112,10 +113,11 @@ impl SettingsView {
         } else {
             "Finish shortcut setup".into()
         };
+        let locked = self.locked_by(&["snap_shot.enabled"]);
         let switch = Switch::new("snapshots-enabled")
             .accessibility_label("Enable snapshots")
             .checked(enabled)
-            .disabled(!supported)
+            .disabled(!supported || locked.is_some())
             .on_click(cx.listener(|this, on: &bool, window, cx| {
                 let on = *on;
                 this.set_snapshots(on, cx);
@@ -193,7 +195,10 @@ impl SettingsView {
                 look,
                 "Capture shortcut",
                 Some("Capture the window you're using without switching apps.".into()),
-                self.snapshots.recorder.clone(),
+                managed_note(
+                    self.locked_by(&["snap_shot.shortcut"]),
+                    self.snapshots.recorder.clone(),
+                ),
             ),
             setting_row(
                 look,
