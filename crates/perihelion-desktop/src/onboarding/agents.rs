@@ -97,7 +97,10 @@ impl OnboardingView {
             || !setup.queue.is_empty()
             || !setup.failed.is_empty()
             || setup.all
-            || setup.open.as_ref().is_some_and(|id| setup.begun.contains(id))
+            || setup
+                .open
+                .as_ref()
+                .is_some_and(|id| setup.begun.contains(id))
             || self.importing()
     }
 
