@@ -57,6 +57,14 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 const COMPACT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Muse accepted a session whose events it will not send.
 const NO_VIEW: &str = "Muse cannot stream this session because its live view is unavailable";
+/// Refusals of an answer that only say Muse no longer waits for it.
+const SETTLED: [&str; 5] = [
+    "approvalAlreadyResolved",
+    "approvalNotFound",
+    "approvalRequirementStale",
+    "userInputAlreadySettled",
+    "userInputNotFound",
+];
 
 /// What the adapter wants done, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,7 +167,9 @@ enum Then {
     Model(String),
     Turn,
     Compact,
-    /// A decision, an answer or an interrupt; nothing waits on it.
+    /// A decision or an answer; Muse waits for it.
+    Answer,
+    /// An interrupt, which has its own deadline.
     Ignore,
 }
 
@@ -729,8 +739,22 @@ impl Adapter {
             let said = failure(code, &format!("Muse refused {}: {text}", call.method));
             return match call.then {
                 Then::Ignore => {}
-                // Nothing may go on looser than asked.
-                Then::Stricter | Then::Initialize => self.fail_host(&said),
+                Then::Answer
+                    if kind.is_some_and(|kind| SETTLED.contains(&kind))
+                        || self.turn.as_ref().is_some_and(|t| t.cancel_by.is_some()) => {}
+                // The answer to an earlier start was lost and Muse has the
+                // session: the next step resumes it.
+                Then::Start(_)
+                    if error.pointer("/data/reason").and_then(Value::as_str)
+                        == Some("session_id_conflict") =>
+                {
+                    if let Some(session) = self.session.as_mut() {
+                        session.exists = true;
+                    }
+                }
+                // Nothing may go on looser than asked, and a refused answer
+                // leaves Muse waiting with no card to answer it.
+                Then::Stricter | Then::Initialize | Then::Answer => self.fail_host(&said),
                 Then::Turn | Then::Compact => self.fail_turn(code, &said),
                 Then::Models
                 | Then::Start(_)
@@ -817,7 +841,7 @@ impl Adapter {
                     self.finish_turn("end_turn");
                 }
             }
-            Then::Stricter | Then::Ignore => {}
+            Then::Stricter | Then::Answer | Then::Ignore => {}
         }
     }
 

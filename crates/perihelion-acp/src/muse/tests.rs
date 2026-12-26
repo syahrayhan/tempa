@@ -471,7 +471,7 @@ fn questions_become_a_form_and_their_answers_go_back() {
     let schema = &asked["params"]["requestedSchema"];
     assert_eq!(schema["properties"]["one"]["oneOf"][0]["const"], "A");
     assert_eq!(schema["properties"]["many"]["type"], "array");
-    assert_eq!(schema["required"], json!(["one"]));
+    assert_eq!(schema["required"], json!(["one", "many"]));
     rig.send(
         json!({"id": asked["id"], "result": {"action": "accept", "content": {
             "one": "my own", "many": ["B"], "many__other": "and C",
@@ -910,4 +910,165 @@ fn every_form_of_the_adapter_command_stays_out_of_the_app() {
         Some(&args(&["muse", "-v"])[..])
     );
     assert_eq!(super::run(&none), 2);
+}
+
+/// The last request of `method` is refused.
+fn refuse(rig: &mut Rig, method: &str, data: Value) {
+    let id = rig
+        .muse
+        .iter()
+        .rev()
+        .find(|m| m["method"] == method)
+        .unwrap()["id"]
+        .clone();
+    let message = json!({"jsonrpc": "2.0", "id": id,
+        "error": {"code": -32057, "message": "no thanks", "data": data}});
+    let effects = rig.adapter.muse_line(&message.to_string(), rig.now);
+    rig.run(effects);
+}
+
+#[test]
+fn a_question_that_needs_an_answer_is_never_sent_in_part() {
+    let (mut rig, _) = Rig::turn();
+    let questions = json!([
+        {"id": "one", "header": "H", "question": "Which?", "options": [{"label": "A"}]},
+        {"id": "many", "header": "M", "question": "Which ones?",
+         "selection": {"mode": "multiple", "minSelections": 1},
+         "options": [{"label": "B"}]},
+    ]);
+    rig.notify(
+        "userInput/requested",
+        json!({"userInputId": "u", "questions": questions}),
+    );
+    let asked = rig.asked("elicitation/create");
+    // The card cannot go without it; words alone in "Other" are enough.
+    let form =
+        crate::elicitation::parse_form("Which?", Some(&asked["params"]["requestedSchema"]), None)
+            .unwrap();
+    let answer = |chosen: &[&str], text: Option<&str>| crate::elicitation::Answer {
+        chosen: chosen.iter().map(|c| (*c).to_owned()).collect(),
+        text: text.map(str::to_owned),
+    };
+    let mut answers = crate::elicitation::Answers::new();
+    answers.insert("one".into(), answer(&["A"], None));
+    assert!(form.content(&answers).is_none());
+    answers.insert("many".into(), answer(&[], Some("mine")));
+    let content = form.content(&answers).unwrap();
+    assert_eq!(content["many__other"], "mine");
+    rig.send(json!({"id": asked["id"], "result": {"action": "accept", "content": {"one": "A"}}}));
+    assert_eq!(rig.sent("userInput/answer"), Value::Null);
+    assert_eq!(rig.sent("userInput/cancel")["userInputId"], "u");
+    // Nothing to show is no reason to leave Muse waiting.
+    rig.notify(
+        "userInput/requested",
+        json!({"userInputId": "empty", "questions": []}),
+    );
+    assert_eq!(rig.sent("userInput/cancel")["userInputId"], "empty");
+}
+
+#[test]
+fn a_refused_answer_ends_the_turn_with_muses_message() {
+    let (mut rig, _) = Rig::turn();
+    rig.silent = vec!["approval/decide"];
+    rig.notify("approval/requested", approval(0));
+    rig.send(
+        json!({"id": "muse-1", "result": {"outcome": {"outcome": "selected", "optionId": "yes"}}}),
+    );
+    refuse(
+        &mut rig,
+        "approval/decide",
+        json!({"kind": "approvalChoiceInvalid"}),
+    );
+    let said = rig.reply(3)["error"]["message"].clone();
+    assert!(said.as_str().unwrap().contains("no thanks"), "{said}");
+    assert_eq!(rig.kills, 1);
+
+    let (mut rig, _) = Rig::turn();
+    rig.silent = vec!["userInput/cancel"];
+    rig.notify(
+        "userInput/requested",
+        json!({"userInputId": "u", "questions": [{"id": "q", "question": "?"}]}),
+    );
+    let asked = rig.asked("elicitation/create");
+    rig.send(json!({"id": asked["id"], "result": {"action": "decline"}}));
+    refuse(&mut rig, "userInput/cancel", json!({"kind": "internal"}));
+    assert!(rig.reply(3)["error"].is_object());
+
+    // Muse settled it first: nothing waits, so the turn goes on.
+    let (mut rig, turn) = Rig::turn();
+    rig.silent = vec!["approval/decide"];
+    rig.notify("approval/requested", approval(0));
+    rig.send(
+        json!({"id": "muse-1", "result": {"outcome": {"outcome": "selected", "optionId": "yes"}}}),
+    );
+    refuse(
+        &mut rig,
+        "approval/decide",
+        json!({"kind": "approvalAlreadyResolved"}),
+    );
+    rig.complete(&turn);
+    assert_eq!(rig.reply(3)["result"]["stopReason"], "end_turn");
+}
+
+#[test]
+fn a_lost_start_answer_resumes_the_session() {
+    let mut rig = Rig::open();
+    rig.silent = vec!["session/start"];
+    rig.prompt(3, "hello");
+    rig.tick(REQUEST_TIMEOUT);
+    assert!(rig.reply(3)["error"].is_object());
+    rig.prompt(4, "again");
+    refuse(
+        &mut rig,
+        "session/start",
+        json!({"kind": "commandRejected", "reason": "session_id_conflict"}),
+    );
+    assert_eq!(rig.sent("session/resume")["sessionId"], rig.session);
+    let turn = rig.sent("turn/start")["commandId"].clone();
+    rig.complete(turn.as_str().unwrap());
+    assert_eq!(rig.reply(4)["result"]["stopReason"], "end_turn");
+}
+
+#[test]
+fn a_late_update_of_a_settled_approval_asks_nothing() {
+    let (mut rig, _) = Rig::turn();
+    rig.notify("approval/updated", approval(0));
+    assert_eq!(rig.asked("session/request_permission"), Value::Null);
+    rig.notify("approval/requested", approval(0));
+    rig.notify("approval/resolved", json!({"approvalId": "a"}));
+    rig.notify("approval/updated", approval(1));
+    assert_eq!(rig.asked("session/request_permission")["id"], "muse-1");
+}
+
+#[test]
+fn a_turn_started_while_compacting_is_held_for_the_next_prompt() {
+    let (mut rig, _) = compacting();
+    rig.notify("turn/started", json!({"turnId": "bg"}));
+    rig.notify(
+        "item/completed",
+        item(
+            "m",
+            1,
+            "agentMessage",
+            json!({"turnId": "bg", "status": "completed", "text": "from behind"}),
+        ),
+    );
+    rig.notify("item/completed", compaction("completed", "compacted"));
+    assert_eq!(rig.reply(3)["result"]["stopReason"], "end_turn");
+    assert_eq!(rig.texts("agent_message_chunk"), "");
+    rig.prompt(4, "next");
+    assert_eq!(rig.texts("agent_message_chunk"), "from behind");
+}
+
+#[test]
+fn a_mode_picked_during_a_turn_holds_from_the_next_one() {
+    let mut rig = Rig::open();
+    rig.request(4, "session/set_mode", json!({"modeId": "auto"}));
+    let turn = rig.prompt(3, "hello");
+    rig.request(5, "session/set_mode", json!({"modeId": "supervised"}));
+    assert_eq!(rig.kills, 0);
+    rig.complete(&turn);
+    rig.prompt(6, "again");
+    assert_eq!(rig.kills, 1);
+    assert_eq!(rig.sent("session/resume")["permissionProfile"], ":ask-me");
 }

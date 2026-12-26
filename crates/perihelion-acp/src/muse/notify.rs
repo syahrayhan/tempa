@@ -88,7 +88,15 @@ impl Adapter {
                 self.item(&params["item"], method == "item/completed")
             }
             "item/delta" => self.delta(params, now),
-            "approval/request" | "approval/requested" | "approval/updated" => self.approval(params),
+            "approval/request" | "approval/requested" => self.approval(params),
+            // A late update of a settled approval must not open a new card.
+            "approval/updated" => {
+                if text_of(params, "approvalId")
+                    .is_some_and(|id| self.feed.approvals.contains_key(id))
+                {
+                    self.approval(params);
+                }
+            }
             "approval/resolved" => {
                 if let Some(id) = text_of(params, "approvalId") {
                     self.feed.approvals.remove(id);
@@ -98,7 +106,7 @@ impl Adapter {
                     );
                 }
             }
-            "userInput/request" | "userInput/requested" => self.question(params),
+            "userInput/request" | "userInput/requested" => self.question(params, now),
             "userInput/settled" => self.settled(params),
             "session/todoListChanged" => {
                 let entries: Vec<Value> = params["items"]
@@ -143,7 +151,11 @@ impl Adapter {
     /// once: Muse waits for them.
     fn hold(&mut self, method: &str, params: &Value) -> bool {
         let turn = text_of(params, "turnId").or_else(|| text_of(&params["item"], "turnId"));
-        let waiting = self.turn.as_ref().is_some_and(|t| t.sent);
+        // A compaction runs no turn of its own, so another one is held too.
+        let waiting = self
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.sent && (!t.compact || turn == Some(t.id.as_str())));
         if method == "turn/started" && !waiting {
             if let Some(turn) = turn {
                 let wake = self.feed.wake.get_or_insert_default();
@@ -668,7 +680,7 @@ impl Adapter {
         }
     }
 
-    fn question(&mut self, params: &Value) {
+    fn question(&mut self, params: &Value, now: Instant) {
         let Some(id) = text_of(params, "userInputId") else {
             return;
         };
@@ -714,10 +726,17 @@ impl Adapter {
                         field[to] = limit.into();
                     }
                 }
+                // The form demands a pick or typed words only of a required
+                // field with a `minItems`; the note marker makes "Other"
+                // part of this question, so words alone count.
+                required.push(key.to_owned());
                 properties.insert(key.to_owned(), field);
                 properties.insert(
                     format!("{key}__other"),
-                    json!({"type": "string", "title": "Other"}),
+                    json!({
+                        "type": "string", "title": "Other",
+                        "_meta": {"codex": {"questionId": key, "role": "user_note"}},
+                    }),
                 );
                 continue;
             }
@@ -729,6 +748,11 @@ impl Adapter {
             properties.insert(key.to_owned(), field);
         }
         if properties.is_empty() {
+            let session = self.session.as_ref().map(|s| s.id.clone());
+            let params = json!({
+                "sessionId": session, "commandId": io::uuid_v7(), "userInputId": id,
+            });
+            self.call("userInput/cancel", params, Then::Answer, now);
             return;
         }
         let request = json!({
@@ -807,23 +831,25 @@ impl Adapter {
                     "sessionId": session, "commandId": io::uuid_v7(), "approvalId": approval_id,
                     "requirementId": requirement, "choiceId": choice,
                 });
-                self.call("approval/decide", params, Then::Ignore, now);
+                self.call("approval/decide", params, Then::Answer, now);
             }
             Ask::Question(input) => {
                 let mut params = json!({
                     "sessionId": session, "commandId": io::uuid_v7(),
                     "userInputId": input["userInputId"],
                 });
+                // Muse refuses answers that leave a question out.
+                let asked = input["questions"].as_array().map_or(0, Vec::len);
                 let answers = (result["action"] == "accept")
                     .then(|| answers(&input, &result["content"]))
-                    .filter(|answers| !answers.is_empty());
+                    .filter(|answers| answers.len() == asked);
                 match answers {
                     Some(answers) => {
                         params["answers"] = answers.into();
-                        self.call("userInput/answer", params, Then::Ignore, now);
+                        self.call("userInput/answer", params, Then::Answer, now);
                     }
                     None => {
-                        self.call("userInput/cancel", params, Then::Ignore, now);
+                        self.call("userInput/cancel", params, Then::Answer, now);
                     }
                 }
             }
