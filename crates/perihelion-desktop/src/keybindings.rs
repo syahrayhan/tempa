@@ -1250,7 +1250,6 @@ pub(crate) fn rejected(rule: &KeyRule) -> Option<String> {
         ));
     }
     // Only editing and system keys are refused, and not where they are the command's own.
-    // A component's own key wins where it has the focus.
     let own = is_off(rule) || chord == item.default || item.also.contains(&chord);
     (!own && system_key(chord)).then(|| {
         format!(
@@ -1290,12 +1289,23 @@ pub(crate) struct Bound<'a> {
     pub rule: Option<&'a KeyRule>,
     /// One of the further keys of a default.
     pub extra: bool,
+    /// A default whose key one of the user's rules takes: Settings shows the
+    /// command without it, and it still acts where that rule's condition fails.
+    pub shadowed: bool,
 }
 
 /// The keys in force, weakest first: of two that fit, the later wins. A command the user has
 /// rules for loses its defaults, and a default gives way to a rule that takes its key, so a
 /// shortcut added by an update never takes a chosen one.
 pub(crate) fn resolve(rules: &[KeyRule]) -> Vec<Bound<'_>> {
+    let mut keys = every_key(rules);
+    keys.retain(|bound| !bound.shadowed);
+    keys
+}
+
+/// [`resolve`] with the defaults the user's rules take the key of, which are bound too:
+/// T3 finds the last rule of the whole list whose condition holds.
+fn every_key(rules: &[KeyRule]) -> Vec<Bound<'_>> {
     let user: Vec<(Shortcut, &KeyRule)> = rules
         .iter()
         .filter(|rule| rejected(rule).is_none())
@@ -1315,13 +1325,13 @@ pub(crate) fn resolve(rules: &[KeyRule]) -> Vec<Bound<'_>> {
         .iter()
         .filter(|item| !mentioned.contains(item.id))
         .filter_map(|item| Some((*item, item.default_chord()?)))
-        .filter(|(item, chord)| !taken(item, chord))
         .collect();
     let default = |item, chord: &str, extra| Bound {
         item,
         chord: chord.to_owned(),
         rule: None,
         extra,
+        shadowed: taken(&item, item.default),
     };
     // Among bindings equally deep the later one wins, so the extra keys go first.
     let extras = (defaults.iter())
@@ -1335,6 +1345,7 @@ pub(crate) fn resolve(rules: &[KeyRule]) -> Vec<Bound<'_>> {
             chord: rule.chord.clone(),
             rule: Some(rule),
             extra: false,
+            shadowed: false,
         });
     extras.chain(mains).chain(chosen).collect()
 }
@@ -1441,10 +1452,15 @@ pub(crate) fn install_for(rules: &[KeyRule], send: SendShortcut, cx: &mut App) {
         .filter(|binding| !owned(binding))
         .cloned()
         .collect();
-    let mut bounds = resolve(rules);
-    // The send keys go last: they win over "send first queued" and pass the key
-    // on when they do not apply. A default send key stays below the user's rules.
-    bounds.sort_by_key(|bound| (bound.rule.is_some(), bound.item.sends()));
+    let mut bounds = every_key(rules);
+    // Defaults first, the send keys last among them: they win over "send first queued"
+    // and pass the key on when they do not apply. The user's rules follow, as in the file.
+    bounds.sort_by_key(|bound| {
+        (
+            bound.rule.is_some(),
+            bound.rule.is_none() && bound.item.sends(),
+        )
+    });
     for bound in bounds {
         let item = bound.item;
         let sent = as_sent(item, &bound.chord, send);
@@ -1455,19 +1471,7 @@ pub(crate) fn install_for(rules: &[KeyRule], send: SendShortcut, cx: &mut App) {
         let custom = bound.chord != item.default;
         // A shifted key can arrive as the symbol it types.
         for chord in std::iter::once(sent.to_owned()).chain(shifted(sent)) {
-            let in_window = match &rule.when {
-                _ if is_default_when(item, rule) => {
-                    bind(item, &chord, custom, &mut bindings, cx);
-                    item.place.contexts() == [KEY_CONTEXT]
-                }
-                when => bind_when(item, &chord, when.as_ref(), &mut bindings, cx),
-            };
-            // A key that types keeps typing in a field and a terminal.
-            if in_window && types(&chord) {
-                for context in ["Input", "Textarea", TERMINAL_CONTEXT, BROWSER_CONTEXT] {
-                    bindings.extend(guard(item, &chord, context, cx));
-                }
-            }
+            bind_rule(item, &chord, rule.when.as_ref(), custom, &mut bindings, cx);
         }
     }
     cx.clear_key_bindings();
@@ -1545,7 +1549,13 @@ fn predicate(when: &When) -> KeyBindingContextPredicate {
         When::Is(name) => match name.as_str() {
             "terminalFocus" => present(TERMINAL_CONTEXT),
             "previewFocus" => present(BROWSER_CONTEXT),
-            "composerFocus" => present("PerihelionComposer"),
+            // The model picker's search inside the composer is not the message box.
+            "composerFocus" => P::And(
+                Box::new(present("PerihelionComposer")),
+                Box::new(P::Not(Box::new(P::Identifier(
+                    "PerihelionModelPicker".into(),
+                )))),
+            ),
             "modelPickerOpen" => present("PerihelionModelPicker"),
             "usagePageOpen" => present(USAGE_CONTEXT),
             "editableFocus" => P::Or(Box::new(present("Input")), Box::new(present("Textarea"))),
@@ -1558,46 +1568,97 @@ fn predicate(when: &When) -> KeyBindingContextPredicate {
     }
 }
 
-/// Binds a rule whose condition is the user's own, and says whether only the window has it.
-/// `None` holds everywhere.
-fn bind_when(
+/// The names that ask for the focus to be in a surface.
+const SURFACE_NAMES: &[&str] = &[
+    "composerFocus",
+    "editableFocus",
+    "modelPickerOpen",
+    "previewFocus",
+    "terminalFocus",
+    "usagePageOpen",
+];
+
+/// Binds a user rule so that it holds wherever its condition does, above every default and
+/// above the rules before it. A key that types, and Escape, stays with a field, a dialog or
+/// a menu unless the condition asks for a surface.
+fn bind_rule(
     item: Shortcut,
     chord: &str,
     when: Option<&When>,
+    custom: bool,
     bindings: &mut Vec<KeyBinding>,
     cx: &App,
-) -> bool {
-    let mut places: Vec<&str> = vec![KEY_CONTEXT];
-    let mut in_window = true;
-    for (name, holds) in when.map(When::names).unwrap_or_default() {
-        let inner: &[&str] = match name {
-            "terminalFocus" => &[TERMINAL_CONTEXT],
-            "previewFocus" => Place::Browser.contexts(),
-            "composerFocus" => &COMPOSER_CONTEXTS,
-            "modelPickerOpen" => Place::ModelPicker.contexts(),
-            "usagePageOpen" => &[USAGE_CONTEXT],
-            "editableFocus" => &["Input", "Textarea"],
-            _ => &[],
-        };
-        // Asked to hold there, so it must reach as deep as the focus does.
-        if holds && !inner.is_empty() {
-            places.extend(inner);
-            in_window = false;
+) {
+    use KeyBindingContextPredicate as P;
+    let and = |a, b| P::And(Box::new(a), Box::new(b));
+    let not = |a| P::Not(Box::new(a));
+    let is_default = when == item.default_when().as_ref();
+    let asks = when
+        .map(When::names)
+        .unwrap_or_default()
+        .iter()
+        .any(|(name, holds)| *holds && SURFACE_NAMES.contains(name));
+    // A predicate true anywhere on the focused path is as deep as the focus, so it beats
+    // what is bound there; one naming the window's context itself stays at the window.
+    let deep = asks || !(types(chord) || chord == "escape");
+    let mut cond = if deep {
+        present(KEY_CONTEXT)
+    } else {
+        P::Identifier(KEY_CONTEXT.into())
+    };
+    if let Some(when) = when {
+        cond = and(cond, predicate(when));
+    }
+    // What T3's default condition leaves to every text field but the message box.
+    let keeps_fields = matches!(
+        item.id,
+        "composer.decreaseEffort" | "composer.increaseEffort"
+    ) || (item.id == "thread.steerQueuedMessage" && item.also.contains(&chord));
+    if is_default && keeps_fields {
+        let editable = P::Or(Box::new(present("Input")), Box::new(present("Textarea")));
+        let composer = present("PerihelionComposer");
+        cond = and(cond, not(and(editable, not(composer))));
+    }
+    // As for a default: off macOS a shell keeps the keys it would otherwise lose.
+    if is_default
+        && item.place == Place::Anywhere
+        && cfg!(not(target_os = "macos"))
+        && (custom || SHELL_KEYS.contains(&chord))
+    {
+        cond = and(cond, not(present(TERMINAL_CONTEXT)));
+    }
+    // At the window, repeat it wherever one of ours has the key deeper.
+    let mut conds = vec![cond.clone()];
+    if !deep && let Some(key) = keystroke(chord, cx) {
+        let taken = (bindings.iter())
+            .filter(|binding| owned(binding))
+            .filter(|binding| {
+                binding
+                    .match_keystrokes(std::slice::from_ref(&key))
+                    .is_some()
+            })
+            .filter_map(|binding| binding.predicate());
+        conds.extend(taken.map(|there| and((*there).clone(), cond.clone())));
+    }
+    for when in conds {
+        bindings.extend(load_when(chord, item.action.boxed_clone(), when, cx));
+    }
+    // Find in the chat wins over a text field's own, and the PDF viewer finds with
+    // the browser's key.
+    if item.id == "chat.find" {
+        let there = and(present("PerihelionChat"), cond.clone());
+        bindings.extend(load_when(chord, Box::new(OpenThreadFind), there, cx));
+    }
+    if item.id == "preview.find" && is_default {
+        let there = and(present(KEY_CONTEXT), present("PerihelionPdf"));
+        bindings.extend(load_when(chord, item.action.boxed_clone(), there, cx));
+    }
+    // A key that types keeps typing in a field and a terminal.
+    if !deep && types(chord) {
+        for context in ["Input", "Textarea", TERMINAL_CONTEXT, BROWSER_CONTEXT] {
+            bindings.extend(guard(item, chord, context, cx));
         }
     }
-    let cond = when.map_or_else(|| present(KEY_CONTEXT), predicate);
-    for place in places {
-        let Ok(place) = KeyBindingContextPredicate::parse(place) else {
-            continue;
-        };
-        bindings.extend(load_when(
-            chord,
-            item.action.boxed_clone(),
-            KeyBindingContextPredicate::And(Box::new(place), Box::new(cond.clone())),
-            cx,
-        ));
-    }
-    in_window
 }
 
 fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding>, cx: &App) {
@@ -1830,6 +1891,156 @@ mod tests {
                 let contexts = ["Root", KEY_CONTEXT];
                 assert_eq!(resolved(chord, &contexts, app), Some(id.as_str()), "{id}");
             }
+        });
+    }
+
+    /// What a key finds over T3's cases and the user's rules, against T3's resolver: the
+    /// last match over the defaults of the commands the user left, then their rules.
+    #[gpui_kit::test]
+    fn the_last_rule_that_fits_wins_as_in_t3(cx: &mut TestAppContext) {
+        // T3's DEFAULT_KEYBINDINGS on these keys. Perihelion has no `terminal.split`.
+        const DEFAULTS: &[(&str, &str, &str)] = &[
+            (
+                "mod-enter",
+                "composer.sendAlternate",
+                "composerFocus && turnRunning",
+            ),
+            (
+                "mod-enter",
+                "composer.sendBackground",
+                "composerFocus && draftThreadRoute",
+            ),
+            (
+                "mod-enter",
+                "composer.sendAndNextThread",
+                "composerFocus && !draftThreadRoute && !turnRunning",
+            ),
+            ("mod-k", "app.commandPalette", "!terminalFocus"),
+            ("mod-d", "diff.toggle", "!terminalFocus"),
+            ("mod-n", "terminal.new", "terminalFocus"),
+            ("mod-n", "chat.new", "!terminalFocus"),
+        ];
+        type Rules = &'static [(&'static str, &'static str, &'static str)];
+        const SETS: &[Rules] = &[
+            &[],
+            &[("mod-enter", "thread.settle", "")],
+            &[("mod-enter", "thread.settle", "turnRunning")],
+            &[
+                ("mod-g", "diff.toggle", "terminalFocus"),
+                ("mod-g", "chat.new", ""),
+            ],
+            &[
+                ("mod-g", "composer.sendAlternate", "composerFocus"),
+                ("mod-g", "diff.toggle", "composerFocus"),
+            ],
+            &[
+                ("mod-g", "diff.toggle", "composerFocus"),
+                ("mod-g", "composer.sendAlternate", "composerFocus"),
+            ],
+            &[("mod-k", "chat.new", "composerFocus || previewFocus")],
+            &[("mod-n", "diff.toggle", "draftThreadRoute")],
+            &[(
+                "mod-k",
+                "composer.sendBackground",
+                "composerFocus && draftThreadRoute",
+            )],
+            // keybindings.test.ts: a later focused rule overrides a global one, and a
+            // command with a rule of its own loses its default.
+            &[
+                ("mod-n", "chat.new", ""),
+                ("mod-n", "terminal.new", "terminalFocus"),
+            ],
+            &[("mod-g", "diff.toggle", "")],
+        ];
+        const SURFACES: &[(&str, &[&str])] = &[
+            ("composer", &["PerihelionComposer", "Input"]),
+            ("terminal", &["PerihelionTerminal"]),
+            ("browser", &["PerihelionBrowser"]),
+            ("palette", &["Dialog", "Input"]),
+            ("dialog", &["Dialog"]),
+            ("nothing", &[]),
+        ];
+        fn holds(when: &When, names: &[&str]) -> bool {
+            match when {
+                When::Is(name) => names.contains(&name.as_str()),
+                When::Not(inner) => !holds(inner, names),
+                When::And(a, b) => holds(a, names) && holds(b, names),
+                When::Or(a, b) => holds(a, names) || holds(b, names),
+            }
+        }
+        cx.update(|app| {
+            gpui_kit::init(app);
+            let mut wrong = Vec::new();
+            for set in SETS {
+                let user: Vec<KeyRule> = set
+                    .iter()
+                    .map(|(chord, command, when)| KeyRule {
+                        command: command_name(command).to_owned(),
+                        chord: (*chord).to_owned(),
+                        when: When::parse(when),
+                    })
+                    .collect();
+                install(&user, app);
+                let mine = |id: &str| set.iter().any(|rule| rule.1 == id);
+                for (surface, inner) in SURFACES {
+                    for state in ["", "turnRunning", "draftThreadRoute"] {
+                        let mut names = vec![state];
+                        match *surface {
+                            "composer" => names.extend(["composerFocus", "editableFocus"]),
+                            "terminal" => names.push("terminalFocus"),
+                            "browser" => names.push("previewFocus"),
+                            "palette" => names.push("editableFocus"),
+                            _ => {}
+                        }
+                        let root = format!("{KEY_CONTEXT} {state}");
+                        let stack: Vec<KeyContext> = std::iter::once(root.as_str())
+                            .chain(inner.iter().copied())
+                            .map(|context| KeyContext::parse(context).unwrap())
+                            .collect();
+                        for chord in ["mod-enter", "mod-g", "mod-k", "mod-d", "mod-n"] {
+                            let expected = DEFAULTS
+                                .iter()
+                                .filter(|rule| !mine(rule.1))
+                                .chain(set.iter())
+                                .filter(|(key, _, when)| {
+                                    *key == chord
+                                        && When::parse(when).is_none_or(|w| holds(&w, &names))
+                                })
+                                .map(|rule| rule.1)
+                                .next_back();
+                            let key = keystroke(chord, app).unwrap();
+                            let keymap = app.key_bindings();
+                            let keymap = keymap.borrow();
+                            let (bindings, _) =
+                                keymap.bindings_for_input(std::slice::from_ref(&key), &stack);
+                            // A default send key passes the key on in the states it
+                            // is not for, as `Workspace::send_key` does.
+                            let found = bindings
+                                .iter()
+                                .map(|binding| {
+                                    SHORTCUTS
+                                        .iter()
+                                        .find(|item| item.action.name() == binding.action().name())
+                                })
+                                .find(|item| {
+                                    item.is_none_or(|item| {
+                                        !item.sends()
+                                            || mine(item.id)
+                                            || holds(&item.default_when().unwrap(), &names)
+                                    })
+                                })
+                                .flatten()
+                                .map(|item| item.id);
+                            if found != expected {
+                                wrong.push(format!(
+                                    "{set:?} {surface} {state} {chord}: {found:?}, not {expected:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         });
     }
 
