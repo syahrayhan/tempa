@@ -441,6 +441,8 @@ mod tests {
             url: "https://github.com/o/r/issues/12".into(),
             body: "x".repeat(ISSUE_BODY_BUDGET + 10),
             labels: vec!["bug".into()],
+            closed: false,
+            facts: Default::default(),
         };
         let prompt = issue_prompt(&issue);
         assert!(

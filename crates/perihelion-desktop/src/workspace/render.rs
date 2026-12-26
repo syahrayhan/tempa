@@ -996,59 +996,6 @@ impl Workspace {
             .children(self.render_thread_find(open, cx))
     }
 
-    /// The dismissible banner for `self.notice`, shown over every panel.
-    fn render_notice(
-        &self,
-        notice: SharedString,
-        frame: &crate::motion::SurfaceFrame,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        h_flex()
-            .relative()
-            .opacity(frame.opacity())
-            .flex_none()
-            .mx_4()
-            .mt_2()
-            .px_3p5()
-            .py_2()
-            .gap_2p5()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(palette.inset)
-            .text_xs()
-            .text_color(palette.text_secondary)
-            .child(
-                div()
-                    .id("notice-brand")
-                    .test_support()
-                    .flex_none()
-                    .child(img(theme::logo_image(20.)).size(px(20.))),
-            )
-            .child(div().flex_1().min_w_0().child(notice.clone()))
-            .children(crate::working_copy::notice_button(&notice, cx))
-            .children(self.stop_submodules_button(&notice, cx))
-            .child(
-                Button::new("dismiss-notice")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .accessibility_label("Dismiss")
-                    .on_click(
-                        cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
-                            this.notice = None;
-                            if matches!(event, gpui_kit::ClickEvent::Keyboard(_)) {
-                                this.focus_content(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .child(frame.capture())
-            .into_any_element()
-    }
-
     pub(super) fn render_memory(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
@@ -1430,6 +1377,7 @@ impl Render for Workspace {
         self.settle_right_panel(window, cx);
         self.settle_visuals(window, cx);
         self.note_popups(window, cx);
+        self.sync_toasts(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
@@ -1451,6 +1399,7 @@ impl Render for Workspace {
         // Chat-to-chat navigation changes the destination too. Streaming edits
         // and selection changes behind other panels must not replay the fade.
         let page = self.page();
+        self.stop_hidden_pages(cx);
         let chat_id = if page == Panel::Chat {
             self.open.as_ref().map(|open| open.thread.id.clone())
         } else {
@@ -1471,10 +1420,8 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
-            (_, Panel::Prs) => match &self.pr_view {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
+            (_, Panel::Prs) => self.render_list_page(PageKind::PullRequests, cx),
+            (_, Panel::Issues) => self.render_list_page(PageKind::Issues, cx),
             (_, Panel::Board) => self.render_board(cx),
             (_, Panel::Usage) => self.render_usage(cx),
             // The new chat of a project that is there opens in a moment.
@@ -1499,22 +1446,16 @@ impl Render for Workspace {
                 None => self.render_chat(open, cx),
             },
         };
-        let terminal = self
-            .terminal_open
+        let terminal = (self.terminal_open && self.page_panel().is_none())
             .then(|| self.render_terminal(cx))
             .flatten();
         // The panel is a column beside the chat, takes the chat's place, or
         // lies over it in a narrow window.
-        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
-        let mut notice = self
-            .notice
-            .clone()
-            .map(|notice| self.render_notice(notice, &notice_frame, cx));
-        let mut panel =
-            self.render_right_panel(notice.take_if(|_| self.chat_covered(window)), window, cx);
+        let mut panel = self.render_right_panel(window, cx);
         let maximized = panel.take_if(|_| self.right_panel_maximized());
+        let floats = self.right_panel_floats(window);
         let floating = panel
-            .take_if(|_| self.right_panel_floats(window))
+            .take_if(|_| floats)
             .map(|panel| self.render_floating_panel(panel, window, cx));
         let right_dock = panel;
         self.place_sidebar(right_dock.is_some(), window, cx);
@@ -1531,6 +1472,7 @@ impl Render for Workspace {
         let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
+        let dock_first_w = self.place_dock(right_dock.is_some(), dock_max_w, window, cx);
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
         let sidebar = v_flex()
             .size_full()
@@ -1609,7 +1551,6 @@ impl Render for Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .child(main_header)
-                .children(notice)
                 .child(
                     div().flex_1().min_h_0().child(
                         v_resizable("perihelion-terminal-split")
@@ -1688,7 +1629,9 @@ impl Render for Workspace {
                 this.surface_key(Surface::Browser, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
-                if this.idle_focus(window) && this.panel == Panel::Chat && this.palette.is_none() {
+                let page = this.shown_page().is_some() && this.panel != Panel::Settings;
+                let chat = this.panel == Panel::Chat && this.idle_focus(window);
+                if (page || chat) && this.palette.is_none() {
                     this.open_thread_find(window, cx);
                 } else {
                     cx.propagate();
@@ -1787,7 +1730,7 @@ impl Render for Workspace {
                                 columns.child(
                                     resizable_panel()
                                         .visible(right_dock.is_some())
-                                        .size(theme::layout::right_dock_w().min(dock_max_w))
+                                        .size(dock_first_w)
                                         .fixed()
                                         .size_range(theme::layout::right_dock_min_w()..dock_max_w)
                                         .children(right_dock.map(|body| {
@@ -1808,7 +1751,6 @@ impl Render for Workspace {
                     .children(leaving_dock)
                     .children(leaving_sidebar)
                     .children(split_frame.seam(Edge::Left, accent))
-                    .children(notice_frame.seam(Edge::Top, accent))
                     .children(model_frame.seam(Edge::Bottom, accent))
                     .children(floating)
                     .children(floating_device)
@@ -1821,7 +1763,9 @@ impl Render for Workspace {
                     .children(self.render_recent_switcher(window, cx))
                     .children(self.render_link_menu())
                     .children(self.render_full_visual(cx))
-                    .children(self.render_palette_overlay(palette_frame, window, cx)),
+                    .children(self.render_palette_overlay(palette_frame, window, cx))
+                    // Over everything but dialogs, left of a native page.
+                    .children(self.render_toasts(dock_w, window, cx)),
             )
     }
 }
@@ -2010,13 +1954,12 @@ mod motion_tests {
                 this.notice = Some("Motion notice fixture".into());
                 cx.notify();
             });
+            // Without motion it is in place in its first frame.
+            app.set_reduce_motion(true);
             window.render_frame(app);
-            let brand = window.find("notice-brand");
-            assert!(brand.visible());
-            assert_eq!(brand.bounds().size, size(px(20.), px(20.)));
-            window.click("dismiss-notice", app);
-            assert!(window.try_find("notice-brand").is_none());
-            assert!(window.try_find("dismiss-notice").is_none());
+            assert!(window.find("toast-1").visible());
+            window.click("toast-close-1", app);
+            app.set_reduce_motion(false);
             assert!(ws.read(app).notice.is_none());
 
             crate::dialogs::alert(window, app, |alert, _, _| {

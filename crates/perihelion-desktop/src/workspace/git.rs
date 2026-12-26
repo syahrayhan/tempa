@@ -92,7 +92,7 @@ impl Workspace {
             return;
         }
         let busy = self.git_busy.clone();
-        self.notice = Some(format!("Switching to {branch}…").into());
+        self.progress(format!("Switching to {branch}…"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -104,14 +104,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(branch) => {
-                        this.notice = Some(format!("Switched to {branch}.").into());
+                        this.succeed(format!("Switched to {branch}."));
                         if this.revision == revision {
                             this.reload_open_thread();
                             this.refresh_side_data(cx);
                         }
                         this.reload_projects();
                     }
-                    Err(error) => this.fail("Couldn't switch branch", error),
+                    Err(error) => this.fail_and_keep("Couldn't switch branch", error),
                 }
                 cx.notify();
             });
@@ -124,7 +124,7 @@ impl Workspace {
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
         let named = self.main_repository_prefix();
-        self.notice = Some("Pushing…".into());
+        self.progress("Pushing…");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -138,10 +138,10 @@ impl Workspace {
                             Some(line) => format!("Pushed. {}", line.trim()),
                             None => "Pushed.".into(),
                         };
-                        this.notice = Some(format!("{named}{told}").into());
+                        this.succeed(format!("{named}{told}"));
                         this.refresh_side_data(cx);
                     }
-                    Err(error) => this.fail(&format!("{named}Couldn't push"), error),
+                    Err(error) => this.fail_and_keep(&format!("{named}Couldn't push"), error),
                 }
                 cx.notify();
             });
@@ -171,7 +171,7 @@ impl Workspace {
         let thread_id = open.thread.id.clone();
         let revision = self.revision;
         self.branch_bar_open = false;
-        self.notice = Some(format!("Creating {name}…").into());
+        self.progress(format!("Creating {name}…"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -182,14 +182,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(name) => {
-                        this.notice = Some(format!("Created and switched to {name}.").into());
+                        this.succeed(format!("Created and switched to {name}."));
                         if this.revision == revision {
                             this.reload_open_thread();
                             this.refresh_side_data(cx);
                         }
                         this.reload_projects();
                     }
-                    Err(error) => this.fail("Couldn't create the branch", error),
+                    Err(error) => this.fail_and_keep("Couldn't create the branch", error),
                 }
                 cx.notify();
             });
@@ -202,7 +202,7 @@ impl Workspace {
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
         let revision = self.revision;
-        self.notice = Some("Fetching origin…".into());
+        self.progress("Fetching origin…");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -211,12 +211,12 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
-                        this.notice = Some("Fetched origin.".into());
+                        this.succeed("Fetched origin.");
                         if this.revision == revision {
                             this.refresh_side_data(cx);
                         }
                     }
-                    Err(error) => this.fail("Couldn't fetch", error),
+                    Err(error) => this.fail_and_keep("Couldn't fetch", error),
                 }
                 cx.notify();
             });
@@ -266,7 +266,7 @@ impl Workspace {
             cx.notify();
             busy.insert(open_workdir.clone())
         });
-        self.notice = Some("Publishing the branch…".into());
+        self.progress("Publishing the branch…");
         cx.notify();
         let saves = commit.then(|| save_pending(&open_workdir, cx));
         let (busy, claimed) = (self.git_busy.clone(), open_workdir);
@@ -292,16 +292,14 @@ impl Workspace {
                 this.publishing.remove(&thread_id);
                 match result {
                     Ok(Some(url)) => {
-                        this.notice =
-                            Some(format!("{repository}Pull request created: {url}").into());
+                        this.succeed(format!("{repository}Pull request created: {url}"));
                         if this.settings.open_pr_in_browser {
                             let _ = crate::links::open_url(&url, cx);
                         }
                     }
-                    Ok(None) => this.notice = Some(format!("{repository}Pushed.").into()),
-                    Err(error) => {
-                        this.fail(&format!("{repository}Couldn't finish the git step"), error)
-                    }
+                    Ok(None) => this.succeed(format!("{repository}Pushed.")),
+                    Err(error) => this
+                        .fail_and_keep(&format!("{repository}Couldn't finish the git step"), error),
                 }
                 // An earlier step may have worked even if a later one failed.
                 if this.revision == revision {

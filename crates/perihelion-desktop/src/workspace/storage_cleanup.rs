@@ -251,6 +251,12 @@ impl Workspace {
             .chain(threads)
             .chain(self.reviews.iter().map(|(dir, _)| dir.clone()))
             .chain(self.pull_requests.iter().map(|(dir, _)| dir.clone()))
+            .chain(self.list_pages.views().flat_map(|page| {
+                page.read(cx)
+                    .folders()
+                    .map(Path::to_path_buf)
+                    .collect::<Vec<_>>()
+            }))
             .chain(self.git_busy.read(cx).iter().cloned())
             .chain(files)
             .collect()

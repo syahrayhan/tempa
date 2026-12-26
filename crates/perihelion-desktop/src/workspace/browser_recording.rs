@@ -3,24 +3,34 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, Context, Global, SharedString};
+use gpui_kit::{App, Context, Global};
 use perihelion_core::ThreadId;
 
 use super::Workspace;
+use super::toasts::Kind;
 use super::util::attachment_label;
 
-/// Where a recording went whose window was gone when it was written, for the next one to say.
-struct LeftNotice(SharedString);
+/// What came of a recording whose window was gone when it was written, for the next one to say.
+struct LeftRecording(Result<PathBuf, String>);
 
-impl Global for LeftNotice {}
+impl Global for LeftRecording {}
 
-/// What the last window left to say.
-pub(super) fn left_notice(cx: &mut App) -> Option<SharedString> {
-    cx.has_global::<LeftNotice>()
-        .then(|| cx.remove_global::<LeftNotice>().0)
+/// The recording the last window left without a word.
+pub(super) fn left_recording(cx: &mut App) -> Option<Result<PathBuf, String>> {
+    cx.has_global::<LeftRecording>()
+        .then(|| cx.remove_global::<LeftRecording>().0)
 }
 
 impl Workspace {
+    /// Says what came of a recording that went into no draft.
+    pub(super) fn say_recording(&mut self, written: &Result<PathBuf, String>) {
+        match written {
+            Ok(path) => self.notice = Some(format!("Recording saved to {}", path.display()).into()),
+            // What was recorded is gone, and nothing else tells of it.
+            Err(reason) => self.keep_line(Kind::Error, reason.clone()),
+        }
+    }
+
     pub(super) fn recording_started(
         &mut self,
         written: async_channel::Receiver<Result<PathBuf, String>>,
@@ -35,11 +45,7 @@ impl Workspace {
             };
             let said = this.update(cx, |this, cx| this.recording_ended(&chat, &written, cx));
             if said.is_err() {
-                let notice = match written {
-                    Ok(path) => format!("Recording saved to {}", path.display()),
-                    Err(reason) => reason,
-                };
-                cx.update(|cx| cx.set_global(LeftNotice(notice.into())));
+                cx.update(|cx| cx.set_global(LeftRecording(written)));
             }
         })
         .detach();
@@ -51,33 +57,28 @@ impl Workspace {
         written: &Result<PathBuf, String>,
         cx: &mut Context<Self>,
     ) {
-        let said = match written {
-            Err(reason) => reason.clone(),
-            Ok(path) => match self.draft_workdir(chat) {
-                // The chat is gone, the file is not.
-                None => format!("Recording saved to {}", path.display()),
-                Some(workdir) => {
-                    let shown = attachment_label(path, &workdir);
-                    if self.open.as_ref().is_some_and(|o| &o.thread.id == chat) {
-                        self.attached_files.push(shown);
-                        self.schedule_composer_draft_save(cx);
-                        format!("Recording added to this draft: {}", path.display())
-                    } else {
-                        let draft = self.parked_draft(chat);
-                        draft.files.push(shown);
-                        let draft = draft.clone();
-                        self.persist_composer_draft(chat, &draft);
-                        format!(
-                            "Recording added to the draft of \u{201c}{}\u{201d}: {}",
-                            self.thread_title(chat),
-                            path.display()
-                        )
-                    }
-                }
-            },
+        cx.notify();
+        // Without its chat the file is still there.
+        let (Ok(path), Some(workdir)) = (written, self.draft_workdir(chat)) else {
+            return self.say_recording(written);
+        };
+        let shown = attachment_label(path, &workdir);
+        let said = if self.open.as_ref().is_some_and(|o| &o.thread.id == chat) {
+            self.attached_files.push(shown);
+            self.schedule_composer_draft_save(cx);
+            format!("Recording added to this draft: {}", path.display())
+        } else {
+            let draft = self.parked_draft(chat);
+            draft.files.push(shown);
+            let draft = draft.clone();
+            self.persist_composer_draft(chat, &draft);
+            format!(
+                "Recording added to the draft of \u{201c}{}\u{201d}: {}",
+                self.thread_title(chat),
+                path.display()
+            )
         };
         self.notice = Some(said.into());
-        cx.notify();
     }
 }
 
@@ -230,7 +231,7 @@ mod tests {
         cx.run_until_parked();
         done.try_send(Ok(data.path().join("kept.mp4"))).unwrap();
         cx.run_until_parked();
-        let said = cx.update(left_notice);
-        assert!(said.unwrap().starts_with("Recording saved to "));
+        let left = cx.update(left_recording).unwrap().unwrap();
+        assert!(left.ends_with("kept.mp4"));
     }
 }

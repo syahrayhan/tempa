@@ -34,6 +34,7 @@ mod pr_activity;
 mod pr_checkout;
 mod pr_detail;
 mod pr_diff;
+mod pr_list;
 mod pr_review;
 mod pr_stack;
 mod publish;
@@ -85,14 +86,14 @@ pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
 pub use issues::{
-    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFilter, IssueInfo,
-    IssueState, NewIssue, Person, change_issue, create_issue, issue_choices, issue_detail,
-    list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
-    parse_gitlab_issue_list,
+    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
+    IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,
+    issue_comment_counts, issue_detail, list_issues, list_issues_in, list_open_issues,
+    parse_github_issue_list, parse_gitlab_issue_list,
 };
 pub use items::{
-    ItemRef, alias_refusal, origin_alias_refusal, origin_repo, page_repo, parse_commit_url,
-    repo_of_remote,
+    ItemRef, alias_refusal, origin_alias_refusal, origin_repo, origin_unsupported, page_repo,
+    parse_commit_url, repo_of_remote,
 };
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff, find_commit};
 pub use patch::{
@@ -115,6 +116,7 @@ pub use pr_detail::{
     checks_state, pr_detail, pr_detail_in, primary_control,
 };
 pub use pr_diff::{OmittedPatch, PrDiff, pr_diff};
+pub use pr_list::{PrRow, list_pr_rows, viewer_login};
 pub use pr_review::{
     DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict,
     check_review_thread, line_draft, moved_drafts, pr_collaborators, pr_labels, reply_to_thread,

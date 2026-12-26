@@ -4,8 +4,9 @@
 use super::*;
 
 /// The optional links, by the key each is stored under.
-pub(crate) const NAVIGATION_ENTRIES: [(&str, &str, IconName); 2] = [
+pub(crate) const NAVIGATION_ENTRIES: [(&str, &str, IconName); 3] = [
     ("pullRequests", "Pull requests", IconName::GitPullRequest),
+    ("issues", "Issues", IconName::CircleDot),
     ("usage", "Usage", IconName::ChartNoAxesColumn),
 ];
 

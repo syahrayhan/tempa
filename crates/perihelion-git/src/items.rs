@@ -219,6 +219,18 @@ pub fn origin_alias_refusal(dir: &Path) -> Option<String> {
     alias_refusal(&out.text())
 }
 
+/// Whether `dir` has an `origin` that is not a GitHub or GitLab repository, so that nothing
+/// is read for it. `false` without an `origin`.
+pub fn origin_unsupported(dir: &Path) -> bool {
+    let Ok(dir) = absolute(dir) else { return false };
+    Git::new(&dir, ["remote", "get-url", "origin"])
+        .run()
+        .is_ok_and(|out| {
+            let url = out.text();
+            repo_of_remote(&url).is_none() && alias_refusal(&url).is_none()
+        })
+}
+
 /// The repository a page about `dir` shows: the one `gh` and `glab` pick when none is named,
 /// which is the parent of a fork clone. Every call of the page names it. `None` without a
 /// GitHub or GitLab `origin`, or without that host's CLI.

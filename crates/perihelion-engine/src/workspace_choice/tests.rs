@@ -629,7 +629,10 @@ fn a_moved_chat_takes_the_new_project_s_default() {
     engine.move_thread(&thread.id, Some(&other.id)).unwrap();
     assert_eq!(
         engine.workspace_choice(&thread.id).unwrap(),
-        new_worktree(Some("main"))
+        WorkspaceChoice::NewWorktree {
+            base: Some("main".into()),
+            from_origin: true,
+        }
     );
     assert!(!engine.pending(&thread.id).unwrap().unwrap().carry);
 }
