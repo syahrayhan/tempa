@@ -1385,7 +1385,9 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let confirm_delete = self.settings.confirm_delete;
         let (restore_id, delete_id) = (thread.id.clone(), thread.id.clone());
+        let (menu_owner, menu_id) = (owner.clone(), thread.id.clone());
         h_flex()
+            .id(SharedString::from(format!("archived-row-{}", thread.id)))
             .h(px(36.))
             .px_2p5()
             .gap_2p5()
@@ -1432,6 +1434,20 @@ impl Workspace {
                         )
                     }),
             )
+            .context_menu(move |menu, window, cx| {
+                let (restore, restore_id) = (menu_owner.clone(), menu_id.clone());
+                let (delete, delete_id) = (menu_owner.clone(), menu_id.clone());
+                let entries = menus::archived(
+                    move |_, cx| {
+                        let _ = restore.update(cx, |this, cx| this.restore_thread(&restore_id, cx));
+                    },
+                    move |window, cx| {
+                        let id = delete_id.clone();
+                        Self::ask_remove(&delete, id, true, confirm_delete, window, cx)
+                    },
+                );
+                menus::fill(menu, &entries, window, cx)
+            })
             .into_any_element()
     }
 

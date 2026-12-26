@@ -94,6 +94,17 @@ impl Entry {
     }
 }
 
+/// T3 Code's menu of an archived chat's row.
+pub(crate) fn archived(
+    unarchive: impl Fn(&mut Window, &mut App) + 'static,
+    delete: impl Fn(&mut Window, &mut App) + 'static,
+) -> Vec<Entry> {
+    vec![
+        Entry::new("Unarchive").run(unarchive),
+        Entry::new("Delete").danger().run(delete),
+    ]
+}
+
 /// Puts a line above each group after the first one that has rows.
 pub(crate) fn groups(groups: Vec<Vec<Entry>>) -> Vec<Entry> {
     let mut all: Vec<Entry> = Vec::new();
