@@ -151,29 +151,83 @@ pub(super) fn check_node(node: Option<PathBuf>) -> Result<PathBuf, String> {
     }
 }
 
-/// Installs the hub unless it is there, and returns its entry script. npm
-/// works in a staging folder that replaces the install only when complete.
+/// A pinned npm package and the script Node runs from it.
+struct Package {
+    name: &'static str,
+    version: &'static str,
+    entry: &'static str,
+}
+
+impl Package {
+    fn dir(&self, root: &Path) -> PathBuf {
+        root.join("tools").join(self.name).join(self.version)
+    }
+
+    fn entry_of(&self, dir: &Path) -> PathBuf {
+        dir.join("node_modules").join(self.name).join(self.entry)
+    }
+
+    /// As [`is_installed`].
+    fn installed(&self, dir: &Path) -> bool {
+        self.entry_of(dir).is_file()
+            && std::fs::read_to_string(dir.join(MARKER))
+                .is_ok_and(|marker| marker.trim() == self.version)
+    }
+}
+
+/// Installs the hub unless it is there, and returns its entry script.
 pub(super) fn ensure(
     root: &Path,
     npm: Option<PathBuf>,
     path: &std::ffi::OsStr,
     started: &dyn Fn(u32),
 ) -> Result<PathBuf, String> {
+    let hub = Package {
+        name: DEVICE_HUB_PACKAGE,
+        version: DEVICE_HUB_VERSION,
+        entry: "dist/server/cli.mjs",
+    };
+    ensure_package(root, &hub, npm, path, started)
+}
+
+/// Installs the CLI that leases from a device pool, at T3 Code's pin.
+pub(super) fn ensure_agent_device(
+    root: &Path,
+    npm: Option<PathBuf>,
+    path: &std::ffi::OsStr,
+    started: &dyn Fn(u32),
+) -> Result<PathBuf, String> {
+    let cli = Package {
+        name: "agent-device",
+        version: "0.22.0",
+        entry: "bin/agent-device.mjs",
+    };
+    ensure_package(root, &cli, npm, path, started)
+}
+
+/// npm works in a staging folder that replaces the install only when complete.
+fn ensure_package(
+    root: &Path,
+    package: &Package,
+    npm: Option<PathBuf>,
+    path: &std::ffi::OsStr,
+    started: &dyn Fn(u32),
+) -> Result<PathBuf, String> {
+    let (name, version) = (package.name, package.version);
     let _one = INSTALLING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(entry) = installed_entry(root) {
-        return Ok(entry);
+    let dir = package.dir(root);
+    if package.installed(&dir) {
+        return Ok(package.entry_of(&dir));
     }
     let npm = npm.ok_or(
         "Device support needs npm, which was not found. Install npm (it comes with Node.js from nodejs.org), restart Perihelion, then retry.",
     )?;
-    let dir = install_dir(root, DEVICE_HUB_VERSION);
     let parent = dir.parent().unwrap_or(root).to_owned();
     let staging = parent.join(format!(".staging-{}", std::process::id()));
-    let fail = |step: &str, e: std::io::Error| {
-        format!("Installing {DEVICE_HUB_PACKAGE} failed while {step}: {e}")
-    };
+    let fail =
+        |step: &str, e: std::io::Error| format!("Installing {name} failed while {step}: {e}");
     for old in [&dir, &staging] {
         match std::fs::remove_dir_all(old) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -190,29 +244,29 @@ pub(super) fn ensure(
             .arg("--prefix")
             .arg(&staging)
             .args(["--no-fund", "--no-audit"])
-            .arg(format!("{DEVICE_HUB_PACKAGE}@{DEVICE_HUB_VERSION}"))
+            .arg(format!("{name}@{version}"))
             .env("PATH", path);
         let out = process::run_tracked(command, None, INSTALL_TIMEOUT, started)?;
         if !out.status.success() {
             return Err(format!(
-                "Installing {DEVICE_HUB_PACKAGE} failed while running npm install ({}).",
+                "Installing {name} failed while running npm install ({}).",
                 out.status
             ));
         }
-        if !entry_path(&staging).is_file() {
+        if !package.entry_of(&staging).is_file() {
             return Err(format!(
-                "Installing {DEVICE_HUB_PACKAGE} failed while verifying the installed entry point."
+                "Installing {name} failed while verifying the installed entry point."
             ));
         }
-        std::fs::write(staging.join(MARKER), format!("{DEVICE_HUB_VERSION}\n"))
+        std::fs::write(staging.join(MARKER), format!("{version}\n"))
             .map_err(|e| fail("recording the completed install", e))?;
         if let Err(e) = std::fs::rename(&staging, &dir) {
             // Another Perihelion on this data folder may have published it first.
-            if !is_installed(&dir, DEVICE_HUB_VERSION) {
+            if !package.installed(&dir) {
                 return Err(fail("publishing the install", e));
             }
         }
-        Ok(entry_path(&dir))
+        Ok(package.entry_of(&dir))
     })();
     let _ = std::fs::remove_dir_all(&staging);
     installed

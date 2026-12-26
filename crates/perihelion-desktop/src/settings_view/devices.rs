@@ -22,6 +22,7 @@ pub(super) struct DevicePage {
     answer: Option<(SharedString, bool)>,
     checking: Task<()>,
     busy: bool,
+    pub(super) testing: super::device_sources::Testing,
 }
 
 impl DevicePage {
@@ -34,6 +35,7 @@ impl DevicePage {
             answer: None,
             checking: Task::ready(()),
             busy: false,
+            testing: Default::default(),
         }
     }
 }
@@ -242,6 +244,7 @@ impl SettingsView {
         }
         vec![
             self.section(&look, Group::Devices, rows),
+            self.render_device_sources(&look, cx),
             self.section(&look, Group::Wifi, wifi),
         ]
     }

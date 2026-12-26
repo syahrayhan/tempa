@@ -32,7 +32,7 @@ impl DeviceView {
         let Some(device) = self
             .device
             .clone()
-            .filter(|device| device.platform == Platform::Android)
+            .filter(|device| device.platform == Platform::Android && !self.pooled(device))
         else {
             return;
         };

@@ -2,17 +2,18 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, button::ButtonVariants as _, h_flex,
-    popover::Popover, spinner::Spinner, switch::Switch, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _, h_flex, popover::Popover, spinner::Spinner, switch::Switch,
+    v_flex,
 };
 use gpui_kit::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::fix_check_prompt;
 use perihelion_git::{
-    CheckStatus, ChecksState, DetailCheck, PrDetail, PrHost, check_summary, checks_state,
+    CheckStatus, ChecksState, DetailCheck, PrAction, PrDetail, PrHost, check_summary, checks_state,
 };
 
 use super::{Load, PrLayout, PrView, PrViewEvent};
@@ -200,6 +201,65 @@ impl PrView {
                 )
             })
             .into_any_element()
+    }
+
+    /// Asks before the pull request's code runs in the repository's workflows.
+    pub(super) fn ask_approve_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Load::Ready(detail) = &self.detail else {
+            return;
+        };
+        let (number, head) = (detail.info.number, detail.info.head_sha.clone());
+        let from = if detail.is_fork {
+            "from a fork"
+        } else {
+            "of this pull request"
+        };
+        let runs = match detail.workflows_waiting {
+            1 => "1 workflow run is".to_string(),
+            n => format!("{n} workflow runs are"),
+        };
+        let text = format!(
+            "{runs} waiting. Approving runs code {from} in {}'s workflows. Read the changes \
+             first.",
+            detail.repository.path
+        );
+        let owner = cx.entity().downgrade();
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            let (owner, head) = (owner.clone(), head.clone());
+            alert
+                .title("Approve workflows to run?")
+                .description(text.clone())
+                .confirm()
+                .ok_text("Approve workflows")
+                .on_ok(move |_, _, cx| {
+                    let head = head.clone();
+                    let _ = owner.update(cx, |this, cx| {
+                        // Another pull request may be shown by now.
+                        if this.shown_number() == Some(number) {
+                            this.run(PrAction::ApproveWorkflows { head }, cx);
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Offered on the section's head, so it is seen while the section is closed.
+    pub(super) fn approve_button(
+        &self,
+        detail: &PrDetail,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        (detail.workflows_waiting > 0).then(|| {
+            Button::new("pr-approve-workflows")
+                .outline()
+                .xsmall()
+                .icon(IconName::Play)
+                .label("Approve workflows to run")
+                .disabled(self.busy(cx))
+                .on_click(cx.listener(|this, _, window, cx| this.ask_approve_workflows(window, cx)))
+                .into_any_element()
+        })
     }
 
     /// The "Checks" section of the summary, with auto-fix for the branch's pull request.

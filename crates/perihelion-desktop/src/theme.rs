@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{
-    App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, WindowAppearance, px, rgb, rgba,
+    App, Hsla, Image, ImageFormat, Pixels, Rgba, SharedString, Window, WindowAppearance, px, rgb,
+    rgba,
 };
 use perihelion_engine::{
     AppSettings, CustomTheme, Engine, ThemeColors, ThemeSyntax, default_theme_colors,
@@ -158,19 +159,107 @@ impl Look {
     }
 }
 
-/// The light and dark looks in use; `palette` reads them.
-static LOOKS: Mutex<Option<[Look; 2]>> = Mutex::new(None);
+/// The light and dark looks in use.
+struct Looks {
+    chosen: [Look; 2],
+    /// They at the "Contrast" setting; `palette` reads them many times in a frame.
+    shown: [Look; 2],
+    /// The setting, in percent.
+    contrast: u16,
+}
+
+static LOOKS: Mutex<Option<Looks>> = Mutex::new(None);
 
 fn current_look(dark: bool) -> Look {
     let looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
     match &*looks {
-        Some(looks) => looks[usize::from(dark)].clone(),
+        Some(looks) => looks.shown[usize::from(dark)].clone(),
         None => Look::plain(preset_scheme(ThemePreset::Perihelion, dark)),
     }
 }
 
-fn set_looks(looks: [Look; 2]) {
-    *LOOKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(looks);
+/// Shows these looks at this contrast; what is `None` stays as it was.
+fn set_looks(chosen: Option<[Look; 2]>, contrast: Option<u16>) {
+    let mut looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    let (before, at) = match looks.take() {
+        Some(looks) => (Some(looks.chosen), looks.contrast),
+        None => (None, 100),
+    };
+    let contrast = contrast.unwrap_or(at);
+    let chosen = chosen.or(before).unwrap_or_else(|| {
+        [false, true].map(|dark| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
+    });
+    let shown = chosen.clone().map(|look| Look {
+        scheme: contrasted(look.scheme, contrast),
+        ..look
+    });
+    *looks = Some(Looks {
+        chosen,
+        shown,
+        contrast,
+    });
+}
+
+/// `s` at `contrast` percent, mixed as T3 Code's CSS mixes it: below 100 text and
+/// lines fade into what they lie on, above it they move to black or white: away from
+/// what they lie on, also where a light theme has a dark sidebar.
+fn contrasted(s: Scheme, contrast: u16) -> Scheme {
+    let contrast = contrast.clamp(50, 200);
+    if contrast == 100 {
+        return s;
+    }
+    let base = f64::from(contrast.min(100)) / 100.;
+    let boost = f64::from(contrast.saturating_sub(100)) / 100.;
+    let text = |color: u32, surface: u32| {
+        let faded = perihelion_engine::mix_oklab(surface, color, base);
+        let light =
+            perihelion_engine::luminance_of(color) > perihelion_engine::luminance_of(surface);
+        let target = if light { 0xffffff } else { 0 };
+        perihelion_engine::mix_oklab(faded, target, boost)
+    };
+    // Lines and row washes: `color-mix(in srgb, ...)` with alpha, then a quarter
+    // of the boost towards the text colour.
+    let line = |color: u32, text: u32| {
+        let (color, alpha) = match color {
+            0..=0xff_ffff => (color, 0xff),
+            color => (color >> 8, color & 0xff),
+        };
+        let faded = f64::from(alpha) / 255. * base;
+        let toward = boost / 4.;
+        let alpha = faded * (1. - toward) + toward;
+        let channel = |shift: u32| {
+            let of = |color: u32| f64::from((color >> shift) & 0xff);
+            let mixed = of(color) * faded * (1. - toward) + of(text) * toward;
+            (mixed / alpha).round() as u32
+        };
+        let mixed = (channel(16) << 16) | (channel(8) << 8) | channel(0);
+        encode_wash(mixed, (alpha * 255.).round() as u8)
+    };
+    Scheme {
+        foreground: text(s.foreground, s.background),
+        sidebar_foreground: text(s.sidebar_foreground, s.sidebar),
+        sidebar_secondary: text(s.sidebar_secondary, s.sidebar),
+        sidebar_muted: text(s.sidebar_muted, s.sidebar),
+        muted_foreground: text(s.muted_foreground, s.background),
+        text_secondary: text(s.text_secondary, s.background),
+        text_faint: text(s.text_faint, s.background),
+        border: line(s.border, s.foreground),
+        input: line(s.input, s.foreground),
+        outline: line(s.outline, s.foreground),
+        list_hover: line(s.list_hover, s.foreground),
+        list_active: line(s.list_active, s.foreground),
+        row_hover: line(s.row_hover, s.sidebar_foreground),
+        row_active: line(s.row_active, s.sidebar_foreground),
+        ..s
+    }
+}
+
+/// Puts the "Contrast" setting on screen.
+pub fn apply_contrast(contrast: u16, window: &mut Window, cx: &mut App) {
+    set_looks(None, Some(contrast));
+    let mode = cx.theme().mode;
+    set_mode(mode, Some(window), cx);
+    window.refresh();
 }
 
 /// The look of theme `id` in one mode; `None` when the theme has none for it.
@@ -264,6 +353,9 @@ struct Fonts {
     code: String,
     prompt: String,
     terminal: String,
+    /// Sizes of their own, only with "Separate fonts".
+    prompt_size: Option<u16>,
+    terminal_size: Option<u16>,
 }
 
 static FONTS: Mutex<Option<Fonts>> = Mutex::new(None);
@@ -294,6 +386,12 @@ pub fn apply_fonts(settings: &AppSettings, cx: &mut App) {
         code: settings.code_font.clone(),
         prompt: separate(&settings.prompt_font),
         terminal: separate(&settings.terminal_font),
+        prompt_size: settings
+            .separate_fonts
+            .then(|| settings.prompt_font_size.clamp(12, 20)),
+        terminal_size: settings
+            .separate_fonts
+            .then(|| settings.terminal_font_size.clamp(8, 20)),
     });
     WORD_WRAP.store(settings.word_wrap, Ordering::Relaxed);
     crate::math::set_enabled(settings.render_math, cx);
@@ -330,6 +428,18 @@ pub fn prompt_font(cx: &App) -> SharedString {
     }
 }
 
+/// The composer's text size; `None` leaves it to the interface.
+pub fn prompt_font_size() -> Option<Pixels> {
+    fonts().prompt_size.map(|size| px(f32::from(size)))
+}
+
+/// The terminal's text size: the code's, unless it has one of its own.
+pub fn terminal_font_size(cx: &App) -> Pixels {
+    fonts()
+        .terminal_size
+        .map_or(cx.theme().mono_font_size, |size| px(f32::from(size)))
+}
+
 /// The terminal's family.
 pub fn terminal_font(cx: &App) -> SharedString {
     match fonts().terminal {
@@ -351,7 +461,7 @@ pub fn preview(theme: &CustomTheme, dark: bool, window: &mut Window, cx: &mut Ap
         look(&id, custom, dark)
             .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
     };
-    set_looks([of(false), of(true)]);
+    set_looks(Some([of(false), of(true)]), None);
     let mode = if dark {
         ThemeMode::Dark
     } else {
@@ -407,6 +517,7 @@ pub fn preset_colors(preset: ThemePreset, dark: bool) -> ThemeColors {
         (&["text"], s.foreground),
         (&["sidebar"], s.sidebar),
         (&["sidebarForeground"], s.sidebar_foreground),
+        (&["sidebarMutedForeground"], s.sidebar_muted),
         (&["toolbar"], s.title_bar),
         (&["border", "toolbarBorder", "sidebarBorder"], s.border),
         (&["input"], s.input),
@@ -581,6 +692,9 @@ struct Scheme {
     foreground: u32,
     sidebar: u32,
     sidebar_foreground: u32,
+    /// Quieter text of the sidebar; 0 is that of the page.
+    sidebar_secondary: u32,
+    sidebar_muted: u32,
     title_bar: u32,
     border: u32,
     input: u32,
@@ -629,6 +743,8 @@ const DERIVED: Scheme = Scheme {
     foreground: 0,
     sidebar: 0,
     sidebar_foreground: 0,
+    sidebar_secondary: 0,
+    sidebar_muted: 0,
     title_bar: 0,
     border: 0,
     input: 0,
@@ -997,6 +1113,8 @@ fn preset_scheme(preset: ThemePreset, dark: bool) -> Scheme {
     };
     let or = |own: u32, other: u32| if own == 0 { other } else { own };
     Scheme {
+        sidebar_secondary: s.text_secondary,
+        sidebar_muted: s.muted_foreground,
         row_hover: or(s.row_hover, s.list_hover),
         row_active: or(s.row_active, s.list_active),
         surface: s.popover,
@@ -1112,12 +1230,21 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
     let wash =
         |role: &str, fallback: u32| raw(role).map_or(fallback, |(color, a)| encode_wash(color, a));
     let terminal = flat("terminalBackground", canvas);
+    let sidebar = flat("sidebar", canvas);
+    let text_secondary = flat("secondaryLabel", base.text_secondary);
+    // Without one of its own the sidebar has the page's.
+    let sidebar_muted = match colors.contains_key("sidebarMutedForeground") {
+        true => "sidebarMutedForeground",
+        false => "mutedForeground",
+    };
     let scheme = Scheme {
         dark,
         background: canvas,
         foreground: flat("text", base.foreground),
-        sidebar: flat("sidebar", canvas),
+        sidebar,
         sidebar_foreground: flat("sidebarForeground", base.sidebar_foreground),
+        sidebar_secondary: readable(text_secondary, sidebar),
+        sidebar_muted: flat(sidebar_muted, base.sidebar_muted),
         title_bar: flat("toolbar", canvas),
         border: wash("border", base.border),
         input: wash("input", base.input),
@@ -1143,7 +1270,7 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
         primary: flat("messageAction", base.primary),
         primary_hover: flat("messageActionHover", base.primary_hover),
         primary_foreground: flat("messageActionForeground", base.primary_foreground),
-        text_secondary: flat("secondaryLabel", base.text_secondary),
+        text_secondary,
         text_faint: flat("placeholder", base.text_faint),
         added: flat("diffAdded", base.added),
         removed: flat("diffRemoved", base.removed),
@@ -1191,7 +1318,7 @@ pub fn apply_preset(
         let dark = if preset.has_both_modes() { dark } else { own };
         Look::plain(preset_scheme(preset, dark))
     };
-    set_looks([of(false), of(true)]);
+    set_looks(Some([of(false), of(true)]), None);
     set_mode(mode, window, cx);
 }
 
@@ -1260,7 +1387,8 @@ pub fn apply_settings(
         look(theme_for(settings, custom, dark), custom, dark)
             .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
     };
-    set_looks([of(false), of(true)]);
+    let contrast = Some(settings.appearance_contrast);
+    set_looks(Some([of(false), of(true)]), contrast);
     apply_fonts(settings, cx);
     store_diff_colors(settings.diff_colors);
     set_mode(mode, window, cx);
@@ -1418,6 +1546,9 @@ pub struct Palette {
     pub text_secondary: Hsla,
     /// The faintest text: placeholders, line numbers.
     pub text_faint: Hsla,
+    /// `text_secondary` and `muted_foreground` on the sidebar, which can be dark in a light theme.
+    pub sidebar_secondary: Hsla,
+    pub sidebar_muted: Hsla,
     /// Highlight colour for buttons, active badges and selected cards.
     pub accent: Hsla,
     /// Translucent wash of `accent` for selected-card and badge backgrounds.
@@ -1480,6 +1611,8 @@ fn palette_of(s: &Scheme) -> Palette {
         info: solid(s.file),
         text_secondary: solid(s.text_secondary),
         text_faint: solid(s.text_faint),
+        sidebar_secondary: solid(s.sidebar_secondary),
+        sidebar_muted: solid(s.sidebar_muted),
         accent: solid(s.accent),
         accent_surface: hsla(rgba((s.accent << 8) | alpha)),
         added: solid(s.added),
@@ -1701,6 +1834,67 @@ pub mod layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contrast_fades_and_strengthens_but_never_hides_text() {
+        for preset in ThemePreset::all() {
+            for dark in [false, true] {
+                let s = preset_scheme(*preset, dark);
+                assert!(contrasted(s, 100) == s);
+                for contrast in [50, 200] {
+                    let c = contrasted(s, contrast);
+                    for (text, surface) in [
+                        (c.foreground, c.background),
+                        (c.muted_foreground, c.background),
+                        (c.text_secondary, c.background),
+                        (c.text_faint, c.background),
+                        (c.sidebar_foreground, c.sidebar),
+                        (c.sidebar_secondary, c.sidebar),
+                        (c.sidebar_muted, c.sidebar),
+                    ] {
+                        assert_ne!(text, surface, "{preset:?} {dark} {contrast}");
+                    }
+                }
+                let target = if s.dark { 0xffffff } else { 0 };
+                assert_eq!(contrasted(s, 200).foreground, target);
+                // A light theme can have a dark sidebar, and the other way round.
+                for (sidebar, sidebar_foreground) in [
+                    (0x000000, 0xcccccc),
+                    (0x3f0e40, 0xd0c0d0),
+                    (0x808080, 0xa0a0a0),
+                    (0xf0f0f0, 0x333333),
+                ] {
+                    let s = Scheme {
+                        sidebar,
+                        sidebar_foreground,
+                        sidebar_secondary: sidebar_foreground,
+                        sidebar_muted: sidebar_foreground,
+                        ..s
+                    };
+                    let of = perihelion_engine::luminance_of;
+                    let texts: [fn(Scheme) -> u32; 3] = [
+                        |s| s.sidebar_foreground,
+                        |s| s.sidebar_secondary,
+                        |s| s.sidebar_muted,
+                    ];
+                    for text in texts {
+                        let away =
+                            |contrast| (of(text(contrasted(s, contrast))) - of(sidebar)).abs();
+                        for contrast in (60..=200).step_by(10) {
+                            // Near the end it can be all black or white already.
+                            assert!(
+                                away(contrast) >= away(contrast - 10),
+                                "{sidebar:x} {contrast}"
+                            );
+                        }
+                        assert!(away(50) < away(100) && away(100) < away(150));
+                    }
+                }
+                assert_ne!(contrasted(s, 50).border, s.border);
+                assert_ne!(contrasted(s, 150).border, s.border);
+            }
+        }
+    }
 
     #[test]
     fn layout_tokens_follow_4px_grid_and_width_bounds() {

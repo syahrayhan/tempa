@@ -202,7 +202,7 @@ impl ChatRow {
                             .truncate()
                             .text_xs()
                             .font_medium()
-                            .text_color(theme::palette(cx).text_secondary)
+                            .text_color(theme::palette(cx).sidebar_secondary)
                             .child(self.project.clone()),
                     )
                     .children(corner),
@@ -237,7 +237,7 @@ impl ChatRow {
             .child(self.title(false, true, cx).text_color(if self.is_lit() {
                 cx.theme().sidebar_foreground
             } else {
-                theme::palette(cx).text_secondary
+                theme::palette(cx).sidebar_secondary
             }))
             .children(self.pin_mark(cx))
             .when(shows(RowItem::Terminals), |this| {
@@ -293,7 +293,7 @@ impl ChatRow {
     }
 
     fn item(&self, id: &SharedString, token: RowToken, layout: &RowLayout, cx: &App) -> AnyElement {
-        let quiet = theme::palette(cx).text_secondary;
+        let quiet = theme::palette(cx).sidebar_secondary;
         let text = |value: SharedString| {
             div()
                 .min_w_0()
@@ -354,7 +354,8 @@ impl ChatRow {
             }
             RowItem::Provider => {
                 let provider = self.provider.clone().unwrap_or_default();
-                let mark = identity::provider_mark(&provider, 14., cx.theme().muted_foreground);
+                let mark =
+                    identity::provider_mark(&provider, 14., theme::palette(cx).sidebar_muted);
                 let dimmed = div().opacity(0.6).child(mark).into_any_element();
                 identity::with_accent(dimmed, self.accent, cx.theme().sidebar)
             }
@@ -446,7 +447,7 @@ impl ChatRow {
         div()
             .flex_none()
             .text_xs()
-            .text_color(theme::palette(cx).text_secondary)
+            .text_color(theme::palette(cx).sidebar_secondary)
             .child(self.time.clone())
             .into_any_element()
     }
@@ -455,7 +456,7 @@ impl ChatRow {
 fn mark(icon: IconName, cx: &App) -> Icon {
     Icon::new(icon)
         .size(px(12.))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(theme::palette(cx).sidebar_muted)
 }
 
 fn status_label(status: &RowStatus) -> AnyElement {

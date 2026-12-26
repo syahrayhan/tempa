@@ -118,7 +118,6 @@ gpui_kit::actions!(
 pub(crate) const KEY_CONTEXT: &str = "Perihelion";
 pub(crate) const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
-const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
 const PINNED_SECTION: &str = "pinned";
 /// Label of the "show in file manager" project menu entry.
@@ -145,9 +144,6 @@ const TUNING_OPTIONS: [&str; 10] = [
     "provider",
 ];
 
-/// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
-const QUIT_CONFIRM: Duration = Duration::from_secs(2);
-
 /// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {
     init_with_settings(&AppSettings::default(), cx);
@@ -166,10 +162,12 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     app_menu::init(cx);
     #[cfg(target_os = "macos")]
     crate::browser_view::finish_recordings_on_quit(cx);
+    // Only so the menu shows the key: the window reads it itself, to tell a
+    // tap from a hold. No element has this context.
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
-        Some(KEY_CONTEXT),
+        Some("PerihelionMenuBar"),
     )]);
     // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
@@ -683,6 +681,8 @@ pub struct Workspace {
     voice: announcer::Voice,
     /// The preview of the sidebar chat being dragged, while it lasts.
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
+    /// A drag from a row's "Settle", "Bring back" or "Wake", while it lasts.
+    sweep: Option<WeakEntity<settle_sweep::Sweep>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -776,8 +776,8 @@ pub struct Workspace {
     compare_picks: Vec<String>,
     /// The best-of-N comparison the open thread is a candidate of.
     open_comparison: Option<perihelion_engine::Comparison>,
-    /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
-    last_quit_press: Option<std::time::Instant>,
+    /// The quit keys held or pressed once; see [`quit`].
+    quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
     /// A passage quoted into a chat's side chat and not asked yet.
@@ -846,6 +846,7 @@ mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
+mod settle_sweep;
 pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
@@ -902,6 +903,7 @@ mod publish_repository;
 mod pull_mentions;
 mod push_hooks;
 mod queue;
+mod quit;
 mod read_aloud;
 mod recent_threads;
 mod restart_session;
@@ -950,6 +952,7 @@ pub(crate) mod thread_row;
 mod threads;
 mod toasts;
 mod transcript;
+mod triage;
 mod turn;
 mod undo;
 #[cfg(test)]
@@ -1060,6 +1063,7 @@ impl Workspace {
             ),
         };
         theme::update_older_settings(&engine, &mut settings);
+        perihelion_engine::set_time_format(settings.time_format);
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
@@ -1375,6 +1379,7 @@ impl Workspace {
             window_title: String::new(),
             voice: Default::default(),
             dragged_row: None,
+            sweep: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
@@ -1433,7 +1438,7 @@ impl Workspace {
             compare_input,
             compare_picks: Vec::new(),
             open_comparison: None,
-            last_quit_press: None,
+            quit_keys: Default::default(),
             side_chats: HashMap::new(),
             side_quotes: HashMap::new(),
             side_sources: HashMap::new(),
@@ -1485,6 +1490,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();
+                read_system_clock();
                 open_in::find_installed();
             })
             .await;
