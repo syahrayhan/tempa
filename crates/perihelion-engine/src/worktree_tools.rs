@@ -24,6 +24,9 @@ struct Handoff {
     path: PathBuf,
     branch: String,
     setup: bool,
+    /// Stopped or cancelled since: the chat still moves, and does not carry on.
+    #[serde(default)]
+    stopped: bool,
 }
 
 /// A chat that just moved to its worktree.
@@ -188,6 +191,7 @@ impl Engine {
             path: path.clone(),
             branch: branch.to_owned(),
             setup: asked && allowed,
+            stopped: false,
         };
         let row = serde_json::to_string(&handoff).map_err(error)?;
         // Making the worktree took a while: Stop may have come since.
@@ -258,6 +262,20 @@ impl Engine {
         Ok(moved)
     }
 
+    /// The move of `chat`, when one waits, is followed by no message. Under the
+    /// stop lock.
+    pub(crate) fn stop_handoff_continuation(&self, chat: &ThreadId) -> crate::Result<()> {
+        let key = format!("{PREFIX}{chat}");
+        if let Some(row) = self.store().get_setting(&key)?
+            && let Ok(mut handoff) = serde_json::from_str::<Handoff>(&row)
+        {
+            handoff.stopped = true;
+            let row = serde_json::to_string(&handoff).unwrap_or(row);
+            self.store().set_setting(&key, &row)?;
+        }
+        Ok(())
+    }
+
     fn hand_over(&self, chat: &ThreadId, row: &str) -> Result<Handed, String> {
         let latest = self.store().latest_run(chat).map_err(error)?;
         if latest.as_ref().is_some_and(|run| run.finished_at.is_none()) {
@@ -287,7 +305,15 @@ impl Engine {
         let completed = latest.is_some_and(|run| {
             run.id.to_string() == handoff.run && run.status == RunStatus::Completed
         });
-        if completed {
+        // Read again with stops held off: one may have come since.
+        let _stops = stop_lock();
+        let stopped = self
+            .store()
+            .get_setting(&format!("{PREFIX}{chat}"))
+            .map_err(error)?
+            .and_then(|row| serde_json::from_str::<Handoff>(&row).ok())
+            .is_some_and(|handoff| handoff.stopped);
+        if completed && !stopped {
             let text = format!(
                 "This chat now works in the worktree {path} on the branch {}. Continue the task \
                  there.",

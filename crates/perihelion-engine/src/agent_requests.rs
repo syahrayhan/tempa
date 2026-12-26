@@ -241,6 +241,7 @@ impl Engine {
             // Whoever waits for a reply must not read it as queued for ever.
             self.agent_turn_failed(chat, "Stopped before this message started.");
         }
+        self.stop_handoff_continuation(chat)?;
         self.set_continuing(chat, false);
         self.forget_interrupted_turn(chat)?;
         self.inner.store.set_setting(&ended_key(chat), "1")?;

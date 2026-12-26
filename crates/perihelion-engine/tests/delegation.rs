@@ -1085,3 +1085,34 @@ fn a_stopped_turn_is_not_planned_to_carry_on() {
     engine.set_continuing(&setup.parent.id, true);
     assert!(carried_on(&setup, &setup.parent.id).is_err());
 }
+
+#[test]
+fn a_cancel_before_the_move_queues_no_continuation() {
+    for way in ["task_cancel", "stop on the chat"] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let (task, child) = setup.delegate("move and work");
+        let request = engine.pending_agent_requests().unwrap().remove(0);
+        engine.claim_agent_request(&request).unwrap();
+        engine
+            .begin_turn(&child, &setup.fx.a, &request.text, false)
+            .unwrap();
+        setup
+            .tool_as(&child, "worktree_handoff", json!({"branch": "feature/x"}))
+            .unwrap();
+        // The turn ended and the chat has not moved yet.
+        finish(&setup, &child);
+        if way == "task_cancel" {
+            setup.tool("task_cancel", json!({"taskId": task})).unwrap();
+        } else {
+            engine.stop_delegated_tasks(&child).unwrap();
+        }
+        assert_eq!(engine.apply_worktree_handoffs().unwrap().len(), 1, "{way}");
+        assert!(engine.pending_agent_requests().unwrap().is_empty(), "{way}");
+        assert!(!engine.worktree_handoff_pending(&child), "{way}");
+        // The user's own message later still works.
+        engine
+            .begin_turn(&child, &setup.fx.a, "hello", false)
+            .unwrap();
+    }
+}
