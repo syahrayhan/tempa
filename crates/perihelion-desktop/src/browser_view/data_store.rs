@@ -186,6 +186,7 @@ pub(crate) fn read_cookies(
 
 /// Keeps `store` for five more seconds. WebKit writes cookies out a moment after it says they
 /// are stored, and can lose those it has not written when the store's last handle goes.
+/// The time is measured, not promised by WebKit, and quitting cuts it short.
 fn hold(store: &WKWebsiteDataStore) {
     // SAFETY: on the main thread; the run loop keeps the receiver until it has asked it.
     unsafe {

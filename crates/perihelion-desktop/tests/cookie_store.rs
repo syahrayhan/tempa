@@ -72,9 +72,10 @@ fn main() {
         (50, 50, 0),
         "stored, sent, refused"
     );
-    // Once `hold` in the store's module has let the store go, only what WebKit wrote out is left.
+    // A new handle finds them at once after `hold` in the store's module has let the store go.
+    // Without `hold` that takes 2 to 14 seconds, or never happens.
     run_loop_for(Duration::from_secs(6));
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(2);
     loop {
         run_loop_for(Duration::from_millis(500));
         let (done, held) = channel();
