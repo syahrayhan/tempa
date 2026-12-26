@@ -574,6 +574,9 @@ pub struct Workspace {
     native_subagents: HashMap<ThreadId, usize>,
     /// What is known of the chat on screen when it is a subagent's.
     open_subagent: Option<perihelion_engine::Subagent>,
+    /// The chats shown in tabs of the panel, followed like a split pane.
+    tab_panes: HashMap<ThreadId, split::SplitPane>,
+    subagent_list: subagents_panel::SubagentList,
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
@@ -966,6 +969,7 @@ mod spotlight;
 mod stash;
 mod storage_cleanup;
 mod subagent_view;
+mod subagents_panel;
 mod suggestions;
 mod thread_find;
 mod thread_menu;
@@ -1335,6 +1339,8 @@ impl Workspace {
             working_since: HashMap::new(),
             native_subagents: HashMap::new(),
             open_subagent: None,
+            tab_panes: HashMap::new(),
+            subagent_list: Default::default(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),
@@ -1612,6 +1618,7 @@ impl Workspace {
         self.thread_providers = providers;
         self.working_since = working;
         self.native_subagents = self.engine.running_subagents().unwrap_or_default();
+        self.refresh_subagent_list();
         self.drop_working_order();
     }
 

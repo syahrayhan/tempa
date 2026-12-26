@@ -2,6 +2,7 @@
 
 use super::prompt_tests::Fake;
 use super::*;
+use crate::workspace::right_panel::Surface;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 
@@ -19,7 +20,7 @@ case "$line" in
 *'"method":"initialize"'*) reply "$id" '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
 *'"method":"session/prompt"'*) prompt=$id
-  for c in a b; do upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"$c\",\"title\":\"Agent $c\",\"state\":{\"state\":\"running\"}}"; done
+  for c in a b c d e f g h; do upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"$c\",\"title\":\"Agent $c\",\"state\":{\"state\":\"running\"}}"; done
   upd a '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Looking."}}'
   ask 101 a "run a"
   ask 102 b "run b" ;;
@@ -49,7 +50,7 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
     });
     assert!(fake.requests("initialize")[0].contains("\"subagents\""));
     fake.workspace.read_with(cx, |ws, _| {
-        assert_eq!(ws.native_subagents.get(&fake.thread), Some(&2));
+        assert_eq!(ws.native_subagents.get(&fake.thread), Some(&8));
     });
 
     fake.act(cx, |ws, _, cx| {
@@ -73,8 +74,16 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
 
     let engine = fake.workspace.read_with(cx, |ws, _| ws.engine.clone());
     let children = engine.subagents_of(&fake.thread).unwrap();
-    assert_eq!(children.len(), 2);
-    let child = children[0].thread_id.clone();
+    assert_eq!(children.len(), 8);
+    let named = |title: &str| {
+        let chats = children.iter().map(|child| child.thread_id.clone());
+        let mut named = chats.filter(|id| {
+            let chat = engine.store().get_thread(id).unwrap().unwrap();
+            chat.title == title
+        });
+        named.next().unwrap()
+    };
+    let child = named("Agent a");
     fake.act(cx, |ws, window, cx| ws.open_thread(&child, window, cx));
     fake.workspace.read_with(cx, |ws, _| {
         let open = ws.open.as_ref().unwrap();
@@ -93,4 +102,68 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
         assert_eq!(open.thread.id, fake.thread);
         assert!(!ws.viewing_subagent(open));
     });
+
+    // The tab lists them, six first, and a row opens in a tab of the panel.
+    fake.act(cx, |ws, window, cx| {
+        ws.open_surface(Surface::Subagents, window, cx)
+    });
+    let listed = |id: &ThreadId| SharedString::from(format!("subagent-listed-{id}"));
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(fake.frame, |_, window, app| {
+            window.render_frame(app);
+            children
+                .iter()
+                .filter(|child| window.try_find(listed(&child.thread_id)).is_some())
+                .count()
+        })
+        .unwrap()
+    };
+    assert_eq!(shown(cx), 6);
+    cx.update_window(fake.frame, |_, window, app| {
+        window.click("subagents-more", app)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(cx), 8);
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.click(listed(&child), app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, fake.thread);
+        assert_eq!(ws.surface(), Some(Surface::Thread(1)));
+        assert!(
+            ws.tab_panes[&child]
+                .items
+                .iter()
+                .any(|item| item.text == "Looking.")
+        );
+    });
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        assert!(window.find("thread-tab").visible());
+        window.click("thread-tab-main", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let open = |cx: &mut TestAppContext| fake.open_thread_id(cx);
+    assert_eq!(open(cx), child);
+
+    // With "Main view" chosen a click goes there, and the other way round.
+    for (main, other, opens_main) in [
+        (true, false, true),
+        (true, true, false),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        fake.act(cx, |ws, window, cx| {
+            ws.open_thread(&fake.thread, window, cx);
+            ws.settings.open_side_threads_in_main = main;
+            ws.open_helper(&child, other, window, cx);
+        });
+        let expected = if opens_main { &child } else { &fake.thread };
+        assert_eq!(&open(cx), expected, "setting {main}, other {other}");
+    }
 }

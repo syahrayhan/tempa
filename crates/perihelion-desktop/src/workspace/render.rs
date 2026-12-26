@@ -12,7 +12,7 @@ pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
 mod question_row;
-mod timeline;
+pub(super) mod timeline;
 mod tool_images;
 mod transcript_actions;
 
@@ -894,9 +894,10 @@ impl Workspace {
     }
 
     pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let child_threads = (self.surface() != Some(Surface::Subagents))
-            .then(|| self.render_child_threads(open, cx))
-            .flatten();
+        let child_threads = (self.surface() != Some(Surface::Subagents)
+            && !self.viewing_subagent(open))
+        .then(|| self.render_child_threads(open, cx))
+        .flatten();
         v_flex()
             .id("chat-drop")
             .key_context("PerihelionChat")

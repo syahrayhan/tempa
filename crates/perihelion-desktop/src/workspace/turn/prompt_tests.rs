@@ -193,6 +193,11 @@ impl Fake {
             .collect()
     }
 
+    pub(super) fn open_thread_id(&self, cx: &mut gpui_kit::TestAppContext) -> ThreadId {
+        self.workspace
+            .read_with(cx, |ws, _| ws.open.as_ref().unwrap().thread.id.clone())
+    }
+
     /// The logged lines that hold `part`.
     pub(super) fn requests_with(&self, part: &str) -> Vec<String> {
         let log = std::fs::read_to_string(&self.log).unwrap_or_default();

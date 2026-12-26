@@ -30,7 +30,146 @@ impl Workspace {
         }
         if matches!(event, AgentEvent::Subagent { .. }) {
             self.native_subagents = self.engine.running_subagents().unwrap_or_default();
+            self.refresh_subagent_list();
         }
+    }
+
+    /// Opens a subagent or helper chat where Settings says, or with `other`
+    /// (Cmd or Ctrl click, middle click) in the other place.
+    pub(super) fn open_helper(
+        &mut self,
+        id: &ThreadId,
+        other: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.open_side_threads_in_main != other {
+            self.open_thread(id, window, cx);
+            return;
+        }
+        let Some(tabs) = self.tabs_mut() else { return };
+        let surface = tabs.thread_tab(id);
+        self.open_surface(surface, window, cx);
+    }
+
+    /// The chat of the tab `slot`, if it is one of the open chat's.
+    fn tab_thread(&self, slot: u32) -> Option<&ThreadId> {
+        let open = self.open.as_ref()?;
+        self.right.tabs.get(&open.thread.id)?.threads.get(&slot)
+    }
+
+    pub(super) fn ensure_thread_tab(&mut self, slot: u32) {
+        let Some(id) = self.tab_thread(slot).cloned() else {
+            return;
+        };
+        if !self.tab_panes.contains_key(&id)
+            && let Ok(view) = self.engine.thread_view(&id)
+        {
+            self.tab_panes.insert(id, split::SplitPane::new(view));
+        }
+    }
+
+    pub(super) fn reload_thread_tabs(&mut self) {
+        for (id, pane) in &mut self.tab_panes {
+            if let Ok(view) = self.engine.thread_view(id) {
+                pane.thread = view.thread;
+                pane.items = view.items;
+                pane.scroll_to_bottom();
+            }
+        }
+    }
+
+    pub(super) fn thread_tab_title(&self, slot: u32) -> Option<SharedString> {
+        let pane = self.tab_panes.get(self.tab_thread(slot)?)?;
+        Some(pane.thread.title.clone().into())
+    }
+
+    /// A subagent's or helper's chat in the panel, followed and not typed into.
+    pub(super) fn render_thread_tab(
+        &self,
+        slot: u32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = self.tab_thread(slot)?.clone();
+        let pane = self.tab_panes.get(&id)?;
+        let palette = theme::palette(cx);
+        let (running, waiting) = self.split_state(&id);
+        let native = self.engine.subagent(&id).ok().flatten();
+        let running = running
+            || native
+                .as_ref()
+                .is_some_and(|subagent| subagent.status.is_live());
+        let model = native.as_ref().and_then(|subagent| subagent.model.clone());
+        let state = if waiting {
+            "Needs your answer"
+        } else if running {
+            "Working"
+        } else {
+            "Not working"
+        };
+        let main = id.clone();
+        let header = h_flex()
+            .flex_none()
+            .min_w_0()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_sm().child(pane.thread.title.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(match model {
+                                Some(model) => format!("{state} · {model}"),
+                                None => state.to_owned(),
+                            }),
+                    ),
+            )
+            .child(
+                Button::new("thread-tab-main")
+                    .outline()
+                    .xsmall()
+                    .flex_none()
+                    .label("Open in main view")
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_thread(&main, window, cx)),
+                    ),
+            );
+        let body = self.pane_body(pane, &pane.items, running, false, cx);
+        Some(
+            v_flex()
+                .id("thread-tab")
+                .test_support()
+                .size_full()
+                .min_w_0()
+                .child(header)
+                .child(body)
+                .children(self.pane_question(&id))
+                .when(native.is_some(), |tab| {
+                    tab.child(
+                        div()
+                            .flex_none()
+                            .px_3()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(
+                                "This subagent is read-only. Message the parent thread instead.",
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// Whether the chat on screen is a subagent's, which takes no message.
@@ -91,6 +230,7 @@ impl Workspace {
     ) -> AnyElement {
         let palette = theme::palette(cx);
         let title = item.text.clone();
+        let middle = child.clone();
         let state = match item.status {
             ItemStatus::InProgress => "Running",
             ItemStatus::Failed => "Failed",
@@ -126,7 +266,16 @@ impl Workspace {
                     .text_color(cx.theme().muted_foreground)
                     .child(report)
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&child, window, cx)))
+            .on_click(
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                    let other = event.modifiers().secondary(cx);
+                    this.open_helper(&child, other, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                gpui_kit::MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.open_helper(&middle, true, window, cx)),
+            )
             .into_any_element()
     }
 }

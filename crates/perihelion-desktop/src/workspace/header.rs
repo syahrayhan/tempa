@@ -167,7 +167,10 @@ impl Workspace {
         let is_fork = self
             .open
             .as_ref()
-            .is_some_and(|open| open.thread.parent_thread_id.is_some());
+            // A subagent's chat has nothing to merge back.
+            .is_some_and(|open| {
+                open.thread.parent_thread_id.is_some() && !self.viewing_subagent(open)
+            });
         let idle = !self.preparing_open()
             && self
                 .open

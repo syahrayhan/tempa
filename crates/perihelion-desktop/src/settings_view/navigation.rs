@@ -575,7 +575,7 @@ impl Group {
                 "Show skills in slash menu",
             ],
             Self::FollowUps => &["Follow-up behavior"],
-            Self::FileLinks => &["Open file links in"],
+            Self::FileLinks => &["Open file links in", "Open subagents and side chats in"],
             Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
@@ -976,7 +976,10 @@ impl Group {
                 show_skills_in_slash_menu => "Show skills in slash menu",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Follow-up behavior" },
-            Self::FileLinks => restore! { open_file_links_in_panel => "Open file links in" },
+            Self::FileLinks => restore! {
+                open_file_links_in_panel => "Open file links in",
+                open_side_threads_in_main => "Open subagents and side chats in",
+            },
             Self::OpeningThreads => restore! {
                 open_threads_at_last_message => "Open threads at your last message",
             },
