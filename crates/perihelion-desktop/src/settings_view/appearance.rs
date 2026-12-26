@@ -702,6 +702,25 @@ impl SettingsView {
         }
     }
 
+    pub(crate) fn theme_editor_open(&self) -> bool {
+        self.appearance.editor.is_some()
+    }
+
+    /// Opens Appearance with the editor: on the unsaved theme if one is kept,
+    /// else on the look in use.
+    pub(crate) fn open_theme_editor(
+        &mut self,
+        dark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_tab(super::SettingsTab::Appearance, window, cx);
+        if self.appearance.editor.is_none() {
+            let id = theme::theme_for(&self.settings, &self.appearance.themes, dark).to_owned();
+            self.edit_theme(&id, false, window, cx);
+        }
+    }
+
     fn recolor(
         &mut self,
         role: &'static str,

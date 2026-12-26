@@ -86,6 +86,7 @@ impl Workspace {
         root: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let root = root.on_action(cx.listener(Self::toggle_theme_editor));
         macro_rules! jumps {
             ($root:expr, $($action:ident => $ix:expr),*) => {
                 $root$(.on_action(cx.listener(|this, _: &$action, window, cx| {

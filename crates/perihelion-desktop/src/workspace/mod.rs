@@ -103,6 +103,7 @@ gpui_kit::actions!(
         CloseTab,
         QuitApp,
         ToggleSideChat,
+        ToggleThemeEditor,
         MinimizeWindow,
         ZoomWindow,
         CloseWindow,
@@ -871,6 +872,7 @@ mod next_prompt;
 mod onward;
 pub(crate) mod open_in;
 mod opened_pages;
+mod palette_extras;
 mod panels;
 mod plan;
 mod proactive;

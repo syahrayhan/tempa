@@ -170,7 +170,8 @@ pub use app_socket::{
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
-    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkWants, LinkedPrompt, new_chat_link,
+    parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;

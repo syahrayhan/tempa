@@ -807,6 +807,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     ),
     on(
         Place::Anywhere,
+        "themeEditor.toggle",
+        "Theme Editor: Toggle",
+        "mod-alt-shift-t",
+        &ToggleThemeEditor,
+    ),
+    on(
+        Place::Anywhere,
         "view.appearance",
         "Toggle Appearance",
         "",
