@@ -1,9 +1,11 @@
 //! The GitHub tokens and logins chosen in Settings, and what the Source control page says about
 //! which account is used. Which credential a `gh` call carries is decided in `perihelion-git`.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Arc, PoisonError};
 
+use perihelion_acp::AgentLaunch;
 use perihelion_git::{GhAccounts, GhLogin, HostLogins};
 
 use crate::engine::Engine;
@@ -212,6 +214,47 @@ impl Engine {
             .filter(|v| v.name == host)
             .collect();
         Ok(self.load_vars(SCOPE, &rows)?.pop().map(|(_, value)| value))
+    }
+
+    /// Adds the chosen login's token as `GH_TOKEN` to the agent `provider`, about to start in
+    /// `workdir`, unless it keeps its own sign-in. Returns what was chosen then; `None` when no
+    /// choice can reach this agent. Blocks.
+    pub(crate) fn hand_github_token(
+        &self,
+        provider: &str,
+        launch: &mut AgentLaunch,
+        workdir: &Path,
+    ) -> Result<Option<BTreeMap<String, HostLogins>>> {
+        let own = |(name, _): &(String, String)| name == "GH_TOKEN" || name == "GITHUB_TOKEN";
+        if provider == "cursor" || launch.env.iter().any(own) {
+            return Ok(None);
+        }
+        let chosen = perihelion_git::gh_agent_choices();
+        if let Some(token) = perihelion_git::gh_agent_token(workdir)? {
+            launch.env.push(("GH_TOKEN".to_owned(), token));
+        }
+        Ok(Some(chosen))
+    }
+
+    /// Records what the Claude with process id `pid` was started with.
+    pub(crate) fn note_claude_github(&self, pid: u32, chosen: BTreeMap<String, HostLogins>) {
+        self.inner
+            .claude_github
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(pid, chosen);
+    }
+
+    /// Whether the Claude with process id `pid` started before the GitHub accounts chosen now.
+    /// Claude takes a change on its next turn; other agents keep theirs until they are started
+    /// again.
+    pub fn github_login_changed(&self, pid: u32) -> bool {
+        self.inner
+            .claude_github
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&pid)
+            .is_some_and(|then| *then != perihelion_git::gh_agent_choices())
     }
 
     /// Hands the saved sign-in choices to the calls `perihelion-git` makes.
@@ -555,6 +598,124 @@ esac
                     .set_github_login("github.com", Repository("acme/app".into()), None)
                     .unwrap();
                 assert!(engine.settings().unwrap().github_logins.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn an_agent_gets_the_chosen_login_as_gh_token() {
+        with_fake_gh(
+            "an_agent_gets_the_chosen_login_as_gh_token",
+            |fake, engine| {
+                use LoginScope::{Host, Owner, Repository};
+                let checkout = |name: &str, url: &str| {
+                    let dir = fake.join(name);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    perihelion_git::init_repository(&dir).unwrap();
+                    let added = std::process::Command::new("git")
+                        .args(["remote", "add", "origin", url])
+                        .current_dir(&dir)
+                        .status()
+                        .unwrap();
+                    assert!(added.success());
+                    dir
+                };
+                let project = checkout("project", "https://github.com/Acme/App.git");
+                let server = checkout("server", "https://git.acme.test/acme/app.git");
+                let handed = |provider: &str, dir: &Path, own: &[(&str, &str)]| {
+                    let env = own
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                        .collect();
+                    let mut launch = AgentLaunch {
+                        env,
+                        ..AgentLaunch::default()
+                    };
+                    engine
+                        .hand_github_token(provider, &mut launch, dir)
+                        .map(|_| {
+                            launch
+                                .env
+                                .into_iter()
+                                .filter(|(name, _)| name == "GH_TOKEN")
+                                .map(|(_, value)| value)
+                                .collect::<Vec<_>>()
+                        })
+                };
+                let none = Vec::<String>::new();
+
+                // Nothing chosen: nothing is asked and nothing added.
+                assert_eq!(handed("claude-code", &project, &[]).unwrap(), none);
+                assert_eq!(calls(&fake), "");
+
+                engine
+                    .set_github_login("github.com", Owner("acme".into()), Some("work"))
+                    .unwrap();
+                engine
+                    .set_github_login("git.acme.test", Host, Some("work"))
+                    .unwrap();
+                for provider in ["claude-code", "codex", "opencode", "antigravity"] {
+                    assert_eq!(handed(provider, &project, &[]).unwrap(), ["work-token"]);
+                }
+                engine.note_claude_github(1, perihelion_git::gh_agent_choices());
+                assert!(!engine.github_login_changed(1));
+                assert_eq!(handed("cursor", &project, &[]).unwrap(), none);
+                assert_eq!(
+                    handed("claude-code", &project, &[("GITHUB_TOKEN", "own")]).unwrap(),
+                    none
+                );
+                assert_eq!(
+                    handed("claude-code", &project, &[("GH_TOKEN", "own")]).unwrap(),
+                    ["own"]
+                );
+                // An Enterprise Server keeps `gh`'s own login.
+                assert_eq!(handed("claude-code", &server, &[]).unwrap(), none);
+
+                engine
+                    .set_github_login("github.com", Repository("acme/app".into()), Some("bot"))
+                    .unwrap();
+                assert!(engine.github_login_changed(1));
+                assert_eq!(handed("claude-code", &project, &[]).unwrap(), ["bot-token"]);
+
+                // Never another account than the chosen one.
+                engine
+                    .set_github_login("github.com", Repository("acme/app".into()), Some("locked"))
+                    .unwrap();
+                assert!(handed("claude-code", &project, &[]).is_err());
+                engine
+                    .set_github_login("github.com", Repository("acme/app".into()), None)
+                    .unwrap();
+
+                // A chat's agent gets it as it starts; a model probe does not.
+                let agent = fake.join("agent");
+                std::fs::write(
+                    &agent,
+                    "#!/bin/sh\necho \"seen=$GH_TOKEN\" > \"${0%/*}/seen\"\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let mut choice = engine.agents().remove(0);
+                choice.launch.program = agent.to_str().unwrap().to_owned();
+                choice.launch.args = Vec::new();
+                choice.available = true;
+                let added = engine.add_project(&project).unwrap();
+                let thread = engine
+                    .create_thread(&added.id, "t", crate::Isolation::ProjectRoot)
+                    .unwrap();
+                let seen = || std::fs::read_to_string(fake.join("seen")).unwrap();
+                assert!(
+                    engine
+                        .connect_thread(&thread.id, &choice, &project)
+                        .is_err()
+                );
+                assert_eq!(seen(), "seen=work-token\n");
+                assert!(engine.connect(&choice, &project).is_err());
+                assert_eq!(seen(), "seen=\n");
+
+                // A saved token is never handed to an agent.
+                engine.set_github_token("github.com", "good-token").unwrap();
+                assert_eq!(handed("claude-code", &project, &[]).unwrap(), none);
+                assert!(engine.github_login_changed(1));
             },
         );
     }

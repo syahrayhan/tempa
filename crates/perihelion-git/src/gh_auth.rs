@@ -339,21 +339,62 @@ pub(crate) fn gh_env(dir: &Path, args: &[String]) -> Result<Vec<(&'static str, S
             })?;
         return Ok(signed_in(host, token));
     }
-    Ok(
-        match chosen_login(&accounts, host, target.repository.as_deref())? {
-            Some((_, token)) => signed_in(host, token),
-            None => Vec::new(),
-        },
-    )
+    let token = chosen_login(&accounts, host, target.repository.as_deref())?;
+    Ok(token.map_or_else(Vec::new, |token| signed_in(host, token)))
 }
 
-/// The login Settings choose for a repository and its token, when a choice applies: not when a
+/// What Settings choose that the `GH_TOKEN` of an agent depends on: the logins of github.com and
+/// GHE.com hosts without a saved token. Compare two to see whether a running agent is out of date.
+pub fn gh_agent_choices() -> BTreeMap<String, HostLogins> {
+    let Some(GhAccounts { hosts, saved, .. }) = accounts() else {
+        return BTreeMap::new();
+    };
+    hosts
+        .into_iter()
+        .filter(|(host, logins)| {
+            is_github_dot_com(host) && !saved.contains(host) && !logins.is_empty()
+        })
+        .collect()
+}
+
+/// The token an agent working in `dir` gets as `GH_TOKEN`, so that its own `gh` acts as the
+/// login chosen for that repository. A saved or environment token is never handed over, and an
+/// Enterprise Server keeps `gh`'s own login: `gh` sends `GH_TOKEN` to whatever github.com or
+/// GHE.com host a command names, but to no other.
+///
+/// # Errors
+/// When the chosen login's token cannot be read.
+pub fn gh_agent_token(dir: &Path) -> Result<Option<String>> {
+    let choices = gh_agent_choices();
+    if choices.is_empty() {
+        return Ok(None);
+    }
+    // An agent keeps `GH_REPO`, which `gh` takes over the remotes.
+    let named = std::env::var("GH_REPO").ok().and_then(|value| {
+        let (host, repository) = repository_argument(&value);
+        Some((
+            host.unwrap_or_else(default_host),
+            repository?.to_ascii_lowercase(),
+        ))
+    });
+    let Some((host, repository)) = named.or_else(|| gh_repository(dir)) else {
+        return Ok(None);
+    };
+    match accounts() {
+        Some(accounts) if choices.contains_key(&host) => {
+            chosen_login(&accounts, &host, Some(&repository))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The token of the login Settings choose for a repository, when a choice applies: not when a
 /// token variable of this process comes first, nor when `gh` holds none of the chosen logins.
 fn chosen_login(
     accounts: &GhAccounts,
     host: &str,
     repository: Option<&str>,
-) -> Result<Option<(String, String)>> {
+) -> Result<Option<String>> {
     let Some(logins) = accounts.hosts.get(host) else {
         return Ok(None);
     };
@@ -362,7 +403,7 @@ fn chosen_login(
     }
     for login in logins.chosen(repository) {
         if let Some(token) = login_token(host, login)? {
-            return Ok(Some((login.to_owned(), token)));
+            return Ok(Some(token));
         }
     }
     Ok(None)

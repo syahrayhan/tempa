@@ -64,10 +64,10 @@ impl Engine {
             .thread_of(thread_id)
             .and_then(|thread| self.worktree_env(&thread));
         match env {
-            Ok(env) => self.connect_with(&with_env(choice, env), workdir, options),
+            Ok(env) => self.connect_with(&with_env(choice, env), workdir, options, true),
             Err(error) => {
                 log::warn!("starting the side chat without PERIHELION_* variables: {error}");
-                self.connect_with(choice, workdir, options)
+                self.connect_with(choice, workdir, options, true)
             }
         }
     }
