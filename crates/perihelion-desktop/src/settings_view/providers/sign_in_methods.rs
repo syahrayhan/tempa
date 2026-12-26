@@ -18,7 +18,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        crate::dialogs::form(window, cx, move |form, _, _| {
             let body = v_flex()
                 .gap_2()
                 .child(div().text_sm().child(
@@ -60,9 +60,9 @@ impl SettingsView {
                         .text_xs()
                         .child("The Anthropic Console bills for API use."),
                 );
-            dialog.title("Connect Claude Code").child(body).footer(
+            form.title("Connect Claude Code").child(body).footer(
                 Button::new("guided-claude-cancel")
-                    .ghost()
+                    .outline()
                     .label("Cancel")
                     .on_click(|_, window, app| window.close_dialog(app)),
             )
@@ -108,13 +108,13 @@ impl SettingsView {
             })
             .detach();
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        crate::dialogs::form(window, cx, move |dialog, _, _| {
             dialog
                 .title("Connect Antigravity")
                 .child(form.clone())
                 .footer(
                     Button::new("guided-antigravity-cancel")
-                        .ghost()
+                        .outline()
                         .label("Cancel")
                         .on_click(|_, window, app| window.close_dialog(app)),
                 )

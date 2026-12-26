@@ -283,6 +283,24 @@ fn tool_content(items: &[Value]) -> (Option<String>, Option<ToolDiff>) {
     (text, diff)
 }
 
+/// The pictures among a tool call's content. Only the bytes it carries are
+/// read; a `uri` or a resource link beside them is left alone.
+fn tool_images(session_id: &str, tool_call_id: &str, items: &[Value]) -> Option<AgentEvent> {
+    use perihelion_core::assistant_image::{TOOL_IMAGES, tool_image};
+    let images: Vec<_> = items
+        .iter()
+        .filter_map(|item| item.get("content"))
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|block| tool_image(block.get("data")?.as_str()?))
+        .take(TOOL_IMAGES)
+        .collect();
+    (!images.is_empty()).then(|| AgentEvent::ToolImages {
+        session_id: session_id.to_owned(),
+        tool_call_id: tool_call_id.to_owned(),
+        images,
+    })
+}
+
 /// A path that resolves here the way the agent will resolve it.
 fn checkable_path(value: &Value) -> Option<String> {
     let path = value.as_str()?;
@@ -817,6 +835,7 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
                     raw_input: t.raw_input,
                     locations,
                 }];
+                let images = tool_images(&session_id, &t.tool_call_id, &t.content);
                 // The ToolCall event has no content fields; surface initial
                 // content as an update so diffs and output are not lost.
                 if content_text.is_some() || diff.is_some() {
@@ -829,20 +848,26 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
                         diff,
                     });
                 }
+                events.extend(images);
                 events
             }),
         "tool_call_update" => serde_json::from_value::<ToolCallUpdateWire>(update)
             .ok()
             .map(|t| {
                 let (content_text, diff) = t.content.as_deref().map_or((None, None), tool_content);
-                vec![AgentEvent::ToolCallUpdate {
+                let images = t
+                    .content
+                    .as_deref()
+                    .and_then(|content| tool_images(&session_id, &t.tool_call_id, content));
+                let update = AgentEvent::ToolCallUpdate {
                     session_id,
                     tool_call_id: t.tool_call_id,
                     status: t.status,
                     title: t.title,
                     content_text,
                     diff,
-                }]
+                };
+                std::iter::once(update).chain(images).collect()
             }),
         "plan" => serde_json::from_value::<PlanWire>(update).ok().map(|p| {
             let entries = p
@@ -1168,6 +1193,31 @@ mod tests {
                 .is_empty()
         );
         assert!(session_update_events(&json!("garbage")).is_empty());
+    }
+
+    #[test]
+    fn a_tool_calls_pictures_come_from_its_bytes_alone() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        let block = |content: Value| json!({"type": "content", "content": content});
+        let got = events(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+            "content": [
+                block(json!({"type": "image", "mimeType": "text/plain", "data": PNG,
+                             "uri": "/etc/passwd"})),
+                block(json!({"type": "resource_link", "uri": "/tmp/x.png", "name": "x"})),
+                block(json!({"type": "image", "mimeType": "image/png", "data": "bm90IGFuIGltYWdl"})),
+            ],
+        }));
+        let [
+            AgentEvent::ToolCallUpdate { .. },
+            AgentEvent::ToolImages { images, .. },
+        ] = &got[..]
+        else {
+            panic!("{got:?}");
+        };
+        assert_eq!(images.len(), 1);
+        // Typed by its bytes, whatever the agent called it.
+        assert_eq!(images[0].mime, "image/png");
     }
 
     #[test]

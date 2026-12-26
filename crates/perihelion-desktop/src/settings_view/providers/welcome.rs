@@ -93,7 +93,10 @@ impl SettingsView {
     /// Reads installed CLIs and their logins again, after an install.
     pub(crate) fn welcome_recheck(&mut self, cx: &mut Context<Self>) {
         self.refresh_agents();
-        self.probe_all_auth(cx);
+        // Tests answer for the probes: they would run this computer's CLIs.
+        if !cfg!(test) {
+            self.probe_all_auth(cx);
+        }
         cx.notify();
     }
 
@@ -169,5 +172,44 @@ impl SettingsView {
     /// The last thing the panel said, such as why a sign-in did not start.
     pub(crate) fn welcome_message(&self) -> Option<SharedString> {
         self.notice.clone().or_else(|| self.status.clone())
+    }
+}
+
+#[cfg(test)]
+impl SettingsView {
+    /// The sign-in panel as it is made, with no probe of this computer.
+    pub(crate) fn test_sign_in_panel(
+        engine: perihelion_engine::Engine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            sign_in_only: true,
+            ..Self::new_unprobed(engine, None, window, cx)
+        };
+        view.refresh_agents();
+        view
+    }
+
+    /// Answers as the probe of an installed, signed-out `id` would, `cli`
+    /// standing in for the vendor's program.
+    pub(crate) fn test_probed_signed_out(
+        &mut self,
+        id: &str,
+        cli: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        for agent in self.agents.iter_mut().filter(|agent| agent.id == id) {
+            agent.available = true;
+        }
+        let status = AuthStatus::SignedOut;
+        let cli = Some(cli);
+        self.auth.insert(id.to_owned(), AuthProbe { cli, status });
+        cx.notify();
+    }
+
+    /// Whether a sign-in terminal is open or on its way.
+    pub(crate) fn test_signing_in(&self) -> bool {
+        self.auth_terminal.is_some() || self.auth_terminal_target.is_some()
     }
 }

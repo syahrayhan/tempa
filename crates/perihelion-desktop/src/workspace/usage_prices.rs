@@ -88,7 +88,7 @@ impl Workspace {
                 .update(cx, |state, cx| state.set_value(model, window, cx));
         }
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::dialogs::form(window, cx, move |dialog, window, cx| {
             let Some(workspace) = owner.upgrade() else {
                 return dialog.title("Model prices");
             };
@@ -194,18 +194,18 @@ impl Workspace {
             };
             dialog
                 .title("Model prices")
-                .w((max.width - px(40.)).clamp(px(260.), px(520.)))
+                .description(
+                    "US dollars per million tokens. A price replaces the built-in rate; Map to \
+                     counts a model as another one.",
+                )
+                .width(px(576.))
                 .child(
                     v_flex()
                         .id("usage-prices-body")
-                        .max_h((max.height - px(200.)).max(px(120.)))
+                        .max_h((max.height - px(260.)).max(px(120.)))
                         .overflow_y_scroll()
                         .gap_2()
                         .text_sm()
-                        .child(div().text_color(cx.theme().muted_foreground).child(
-                            "US dollars per million tokens. A price replaces the built-in rate; \
-                             Map to counts a model as another one.",
-                        ))
                         .child(list)
                         .child(field("Model ID", &form.model))
                         .child(field("Map to", &form.map_to))
@@ -224,18 +224,15 @@ impl Workspace {
                 .footer(
                     h_flex()
                         .gap_2()
-                        .justify_end()
                         .child(
                             Button::new("usage-price-close")
-                                .ghost()
-                                .small()
+                                .outline()
                                 .label("Close")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("usage-price-save")
                                 .primary()
-                                .small()
                                 .label("Save")
                                 .on_click(save),
                         ),

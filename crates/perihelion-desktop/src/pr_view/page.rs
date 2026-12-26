@@ -1376,7 +1376,7 @@ impl ListPage {
             "Close these pull requests?"
         };
         let description = format!("{} will be closed without merging.", names.join(", "));
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, targets) = (owner.clone(), targets.clone());
             alert
                 .title(title)

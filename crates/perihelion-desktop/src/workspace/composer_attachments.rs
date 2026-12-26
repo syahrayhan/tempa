@@ -531,13 +531,18 @@ impl Workspace {
             rich: RefCell::new(None),
         });
         let view = state.clone();
-        let id = window.open_dialog(cx, move |dialog, window, cx| {
+        let id = crate::dialogs::form(window, cx, move |form, window, cx| {
             let size = window.viewport_size();
             let width = (size.width - px(64.)).clamp(px(280.), px(860.));
-            let height = (size.height - px(188.)).clamp(px(122.), px(570.));
+            let height = (size.height - px(204.)).clamp(px(122.), px(570.));
             let content = if let Some(preview) = view.rich.borrow().as_ref() {
-                div().h(height).w_full().child(preview.clone()).into_any_element()
-            } else { match &*view.content.borrow() {
+                div()
+                    .h(height)
+                    .w_full()
+                    .child(preview.clone())
+                    .into_any_element()
+            } else {
+                match &*view.content.borrow() {
                 Some(Ok(SentPreview::Picture(picture))) => v_flex().gap_1()
                     .child(div().id("attachment-preview-image").test_support().bg(theme::palette(cx).inset)
                         .rounded(cx.theme().radius).w_full().h(height).child(
@@ -559,31 +564,38 @@ impl Workspace {
                 #[cfg(unix)]
                 Some(Ok(SentPreview::Rich(_))) => unreachable!("rich content is bound to its view before rendering"),
                 None => div().text_sm().child("Loading local preview…").into_any_element(),
-            }};
+            }
+            };
             let close = view.clone();
             let dismiss = view.clone();
-            dialog.title(name.clone()).w(width).child(content).on_close(move |_, window, cx| {
-                close.closed.set(true);
-                #[cfg(target_os = "macos")]
-                if let Some(view) = close.rich.borrow().as_ref() {
-                    view.update(cx, PreviewView::stop_attachment_audio);
-                }
-                #[cfg(not(target_os = "macos"))]
-                let _ = cx;
-                window.refresh();
-            }).footer(
-                Button::new("close-attachment-preview").outline().small().label("Close preview")
-                    .on_click(move |_, window, cx| {
-                        if !dismiss.closed.replace(true) {
-                            #[cfg(target_os = "macos")]
-                            if let Some(view) = dismiss.rich.borrow().as_ref() {
-                                view.update(cx, PreviewView::stop_attachment_audio);
+            form.title(name.clone())
+                .width(width)
+                .child(content)
+                .on_close(move |_, window, cx| {
+                    close.closed.set(true);
+                    #[cfg(target_os = "macos")]
+                    if let Some(view) = close.rich.borrow().as_ref() {
+                        view.update(cx, PreviewView::stop_attachment_audio);
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = cx;
+                    window.refresh();
+                })
+                .footer(
+                    Button::new("close-attachment-preview")
+                        .outline()
+                        .label("Close preview")
+                        .on_click(move |_, window, cx| {
+                            if !dismiss.closed.replace(true) {
+                                #[cfg(target_os = "macos")]
+                                if let Some(view) = dismiss.rich.borrow().as_ref() {
+                                    view.update(cx, PreviewView::stop_attachment_audio);
+                                }
+                                window.close_dialog(cx);
+                                window.refresh();
                             }
-                            window.close_dialog(cx);
-                            window.refresh();
-                        }
-                    })
-            )
+                        }),
+                )
         });
         let update = state.clone();
         let load = cx.spawn_in(window, async move |this, cx| {

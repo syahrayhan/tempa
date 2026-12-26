@@ -1,6 +1,7 @@
 //! Local, temporary Find within the open conversation. Never sends a prompt,
 //! queries another thread, or stores the user's query in project data.
 use super::*;
+use crate::find_bar::find_bar;
 use perihelion_core::ReplyContext;
 use perihelion_engine::ToolCallVisibility;
 use std::cell::RefCell;
@@ -212,6 +213,10 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn finds_in(&self, thread: &ThreadId) -> bool {
+        (self.thread_find.as_ref()).is_some_and(|find| find.thread == *thread)
+    }
+
     pub(super) fn is_find_selection(&self, thread: &ThreadId, id: &ItemId) -> bool {
         self.thread_find
             .as_ref()
@@ -230,14 +235,12 @@ impl Workspace {
         find.refresh(open);
         let cache = find.index.borrow();
         let n = cache.hits.len();
-        let label = if find.query.is_empty() {
+        let none = !find.query.is_empty() && n == 0;
+        let count = if find.query.is_empty() {
             String::new()
-        } else if let Some(i) = find.position(open, &cache.hits) {
-            format!("{} / {n}", i + 1)
-        } else if n == 1 {
-            "1 match".to_owned()
         } else {
-            format!("{n} matches")
+            let at = find.position(open, &cache.hits).map_or(0, |ix| ix + 1);
+            format!("{at}/{n}")
         };
         let step = |back, id: &'static str, icon, label: &'static str| {
             Button::new(id)
@@ -251,24 +254,38 @@ impl Workspace {
                     cx.listener(move |this, _, window, cx| this.step_thread_find(back, window, cx)),
                 )
         };
+        let buttons = [
+            step(
+                true,
+                "thread-find-prev",
+                IconName::ChevronUp,
+                "Previous match",
+            ),
+            step(
+                false,
+                "thread-find-next",
+                IconName::ChevronDown,
+                "Next match",
+            ),
+            Button::new("thread-find-close")
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .accessibility_label("Close find")
+                .tooltip("Close find")
+                .on_click(cx.listener(|this, _, window, cx| this.close_thread_find(window, cx))),
+        ];
         Some(
-            h_flex()
-                .id("thread-find-bar")
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
                 .key_context("PerihelionThreadFind")
-                .w_full()
-                .min_w_0()
-                .flex_none()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
                 .capture_key_down(cx.listener(
                     |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        // Do not consume activation keys from a focused button or an IME.
                         let mods = event.keystroke.modifiers;
-                        if !this.find_input.focus_handle(cx).is_focused(window)
-                            || this.find_input.read(cx).is_composing()
+                        if this.find_input.read(cx).is_composing()
                             || mods.control
                             || mods.platform
                             || mods.alt
@@ -276,53 +293,23 @@ impl Workspace {
                         {
                             return;
                         }
+                        let typing = this.find_input.focus_handle(cx).is_focused(window);
                         match event.keystroke.key.as_str() {
-                            "enter" => this.step_thread_find(mods.shift, window, cx),
+                            // On a button it presses that button.
+                            "enter" if typing => this.step_thread_find(mods.shift, window, cx),
                             "escape" => this.close_thread_find(window, cx),
                             _ => return,
                         }
                         cx.stop_propagation();
                     },
                 ))
-                .child(
-                    div().min_w_0().flex_1().child(
-                        Input::new(&self.find_input)
-                            .small()
-                            .id("thread-find-input")
-                            .accessibility_id("thread-find-input")
-                            .aria_label("Search messages in this thread"),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .flex_none()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .child(step(
-                    true,
-                    "thread-find-prev",
-                    IconName::ChevronUp,
-                    "Previous matching message",
+                .child(find_bar(
+                    "Find in thread",
+                    &self.find_input,
+                    (count.into(), none),
+                    buttons,
+                    cx,
                 ))
-                .child(step(
-                    false,
-                    "thread-find-next",
-                    IconName::ChevronDown,
-                    "Next matching message",
-                ))
-                .child(
-                    Button::new("thread-find-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .accessibility_label("Close find")
-                        .tooltip("Close find")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.close_thread_find(window, cx)),
-                        ),
-                )
                 .into_any_element(),
         )
     }
@@ -534,7 +521,7 @@ mod tests {
             w.click("thread-find-next", app);
             w.render_frame(app);
             assert!(view.read(app).is_find_selection(&a.id, &expected[1]));
-            w.click("thread-find-input", app);
+            w.click("find-input", app);
             w.press("shift-enter", app);
             w.render_frame(app);
             assert!(view.read(app).is_find_selection(&a.id, &expected[0]));
@@ -554,6 +541,44 @@ mod tests {
             view.update(app, |ws, ctx| ws.open_thread(&b.id, w, ctx));
             w.render_frame(app);
             assert!(view.read(app).thread_find.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_stands_over_the_details_card_and_escape_closes_it_from_a_button(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (owner, window, _, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.simulate_window_resize(window, gpui_kit::size(px(1400.), px(780.)));
+        cx.update_window(window, |_, w, app| {
+            app.set_reduce_motion(true);
+            owner.update(app, |view, cx| {
+                view.settings.show_details = true;
+                cx.notify();
+            });
+            w.render_frame(app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let top = |w: &mut Window, app: &mut App| {
+            w.render_frame(app);
+            w.find("details-card").bounds().top()
+        };
+        cx.update_window(window, |_, w, app| {
+            let before = top(w, app);
+            owner.update(app, |view, cx| view.open_thread_find(w, cx));
+            let after = top(w, app);
+            let bar = w.find("find-bar").bounds();
+            assert_eq!(bar.top(), before);
+            assert_eq!(bar.right(), w.find("details-card").bounds().right());
+            assert!(bar.bottom() < after);
+            w.press("tab", app);
+            assert!(!owner.read(app).find_input.focus_handle(app).is_focused(w));
+            w.press("escape", app);
+            assert_eq!(top(w, app), before);
+            assert!(owner.read(app).thread_find.is_none());
         })
         .unwrap();
     }

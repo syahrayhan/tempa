@@ -23,11 +23,9 @@ pub(super) fn open(scene: Arc<Scene>, window: &mut Window, cx: &mut App) {
         camera: Camera::default(),
         drag: None,
     });
-    window.open_dialog(cx, move |dialog, window, _| {
-        dialog
-            .title("Mermaid diagram")
-            .centered()
-            .w(px(dialog_width(window)))
+    crate::dialogs::form(window, cx, move |form, window, _| {
+        form.title("Mermaid diagram")
+            .width(px(dialog_width(window)))
             .child(viewer.clone())
     });
 }

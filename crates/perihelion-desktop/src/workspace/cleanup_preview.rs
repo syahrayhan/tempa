@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::settings_view::format_bytes;
-use gpui_kit::component::dialog::DialogButtonProps;
 use perihelion_core::now_ms;
 use perihelion_engine::{CleanupPlan, CleanupScope};
 use std::collections::HashSet;
@@ -116,17 +115,14 @@ impl Workspace {
         let mut dirs = preview.dirs;
         dirs.extend(preview.files.0);
         let owner = cx.weak_entity();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (ok, cancel, dirs) = (owner.clone(), owner.clone(), dirs.clone());
             alert
                 .title(title.clone())
                 .description(text.clone())
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Delete")
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true),
-                )
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .confirm()
                 .on_ok(move |_, _, cx| {
                     let _ = ok.update(cx, |this, cx| {
                         this.run_cleanup(scope, Some(dirs.clone()), cx)

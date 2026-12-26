@@ -60,7 +60,7 @@ impl Workspace {
         let call = Rc::new(RefCell::new(Some(call)));
         self.asking_for_client = Rc::downgrade(&call);
         let scroll = gpui_kit::ScrollHandle::new();
-        crate::motion::alert(window, cx, move |alert, _, cx| {
+        crate::dialogs::alert(window, cx, move |alert, _, cx| {
             let decide = |allow: bool| {
                 let (owner, call) = (owner.clone(), call.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -72,10 +72,12 @@ impl Workspace {
                     true
                 }
             };
+            let alert = alert.title(title.clone()).description(what.clone());
+            let alert = match message.as_deref() {
+                Some(message) => alert.detail(message_box(message, &scroll, cx)),
+                None => alert,
+            };
             alert
-                .title(title.clone())
-                .description(what.clone())
-                .children((message.as_deref()).map(|message| message_box(message, &scroll, cx)))
                 .confirm()
                 .ok_text("Allow")
                 .cancel_text("Don't allow")

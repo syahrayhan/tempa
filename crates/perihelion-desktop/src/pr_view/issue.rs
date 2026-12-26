@@ -128,7 +128,7 @@ impl PrView {
             pane.number
         );
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             alert
                 .title("Close this issue?")

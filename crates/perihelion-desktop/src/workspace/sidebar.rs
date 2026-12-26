@@ -1600,7 +1600,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
             let alert = if delete {
@@ -1640,7 +1640,7 @@ impl Workspace {
         cx: &mut App,
     ) {
         let owner = owner.clone();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = project.id.clone();
             alert

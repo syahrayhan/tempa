@@ -44,28 +44,28 @@ impl Workspace {
         })
         .detach();
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::dialogs::form(window, cx, move |form, _, _| {
             let (owner, thread_id, value) = (owner.clone(), thread_id.clone(), input.clone());
-            dialog
-                .title("Link pull request or issue")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(440.)))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .child(Input::new(&input).id("link-item-input"))
+            form.title("Link pull request or issue")
+                .description("Paste a pull request or issue URL, or enter 123 / #123.")
+                .width(px(440.))
+                .child(Input::new(&input).id("link-item-input"))
+                .footer(
+                    h_flex()
+                        .gap_2()
                         .child(
-                            h_flex().justify_end().child(
-                                Button::new("link-item")
-                                    .primary()
-                                    .label("Link")
-                                    .accessibility_label("Link")
-                                    .on_click(move |_, window, cx| {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.link_typed(&thread_id, &value, window, cx)
-                                        });
-                                    }),
-                            ),
-                        ),
+                            Button::new("link-item-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("link-item").primary().label("Link").on_click(
+                            move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.link_typed(&thread_id, &value, window, cx)
+                                });
+                            },
+                        )),
                 )
         });
     }

@@ -25,7 +25,7 @@ pub(super) fn block_style(cx: &App) -> StyleRefinement {
         .px_3p5()
         .pt(BAR + px(4.))
         .pb_3()
-        .rounded(cx.theme().radius_lg)
+        .rounded(crate::theme::layout::radius_lg())
         .border_color(cx.theme().border.opacity(0.7))
 }
 
