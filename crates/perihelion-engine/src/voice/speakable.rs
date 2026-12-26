@@ -31,6 +31,53 @@ pub fn speakable(markdown: &str, code: bool) -> String {
     out.trim().to_owned()
 }
 
+/// The words of `text`, each with where it starts.
+fn words(text: &str) -> Vec<(usize, &str)> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+        .collect()
+}
+
+/// Words of a passage looked for, enough to tell it from the rest.
+const PASSAGE_WORDS: usize = 12;
+
+/// The first place in `text` that agrees with the most words from the start of `passage`.
+fn place_of(text: &[(usize, &str)], passage: &[(usize, &str)]) -> Option<usize> {
+    let passage = &passage[..passage.len().min(PASSAGE_WORDS)];
+    let agreeing = |at: usize| {
+        text[at..]
+            .iter()
+            .zip(passage)
+            .take_while(|(a, b)| a.1 == b.1)
+            .count()
+    };
+    (0..text.len())
+        .map(|at| (agreeing(at), std::cmp::Reverse(at)))
+        .max()
+        .filter(|(count, _)| *count > 0)
+        .map(|(_, at)| at.0)
+}
+
+/// Where in the read `text` to go on from, in bytes: the start of `passage` as the screen shows
+/// it, or with a `word` the first such word in that passage.
+// shortcut: of two same words in one paragraph the first is read; hit-test the text once the
+// kit tells where a click landed.
+pub fn spoken_offset(text: &str, passage: &str, word: Option<&str>) -> Option<usize> {
+    let all = words(text);
+    let at = place_of(&all, &words(passage));
+    let Some(word) = word else {
+        return at.map(|at| all[at].0);
+    };
+    let word = words(word).first()?.1;
+    let from = at.unwrap_or(0);
+    all[from..]
+        .iter()
+        .chain(&all[..from])
+        .find(|(_, other)| *other == word)
+        .map(|(start, _)| *start)
+}
+
 /// `markdown` without parsing it: its marks dropped, and its fenced code too
 /// unless `code` asks for it.
 fn plain(markdown: &str, code: bool) -> String {

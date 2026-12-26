@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub use audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE, speech_only, wav};
 pub use cloud::base64_encode;
-pub use speakable::speakable;
+pub use speakable::{speakable, spoken_offset};
 pub use text::{CustomWord, MAX_WORDS, apply_words, merge_words, remove_fillers, spaced};
 
 use crate::engine::Engine;

@@ -1,18 +1,25 @@
 //! Read aloud, as in T3 Code: a reply spoken by the system voice, with a small
-//! player above the composer that shows the word being read.
+//! player above the composer that shows the word being read. A click on a word of the reply
+//! goes on from there.
 
 use std::ops::Range;
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::{HighlightStyle, StyledText};
-use perihelion_engine::speakable;
+use gpui_kit::base::TextSelection;
+use gpui_kit::{
+    HighlightStyle, ListOffset, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    PlatformInput, StyledText,
+};
+use perihelion_engine::{speakable, spoken_offset};
 
 use super::*;
 use crate::voice::{self, Sound};
 
 const POLL: Duration = Duration::from_millis(80);
 const SPEEDS: [u16; 4] = [75, 100, 125, 150];
+/// Where in the chat's view "Jump to current" puts the word.
+const JUMP_TO: f32 = 0.4;
 
 #[derive(Default)]
 pub(super) struct ReadAloud {
@@ -22,10 +29,23 @@ pub(super) struct ReadAloud {
     count: u64,
 }
 
+/// Where reading starts.
+pub(super) enum From {
+    Start,
+    /// The words selected in the reply.
+    Selection(String),
+    /// A clicked word, and the paragraph around it.
+    Word(String, String),
+}
+
 struct Reading {
     id: u64,
-    item: ItemId,
-    thread: ThreadId,
+    /// The reply and its chat; none for text read by "Start Speaking".
+    item: Option<ItemId>,
+    thread: Option<ThreadId>,
+    paused: bool,
+    /// The speed the voice was started with.
+    speed: u16,
     text: String,
     /// Where in `text` the voice was started.
     from: usize,
@@ -74,7 +94,7 @@ impl Workspace {
             return None;
         }
         let reading = self.read_aloud.reading.as_ref();
-        let on = reading.is_some_and(|r| r.item == item.id)
+        let on = reading.is_some_and(|r| r.item.as_ref() == Some(&item.id))
             || self.read_aloud.preparing.as_ref() == Some(&item.id);
         let (icon, label) = if on {
             (IconName::CircleStop, "Stop reading")
@@ -93,7 +113,7 @@ impl Workspace {
                     if on {
                         this.stop_reading(cx);
                     } else {
-                        this.read_reply(&item, cx);
+                        this.read_reply(&item, From::Start, cx);
                     }
                 }))
                 .into_any_element(),
@@ -109,16 +129,25 @@ impl Workspace {
         }
     }
 
-    fn read_reply(&mut self, item: &Item, cx: &mut Context<Self>) {
+    fn read_reply(&mut self, item: &Item, from: From, cx: &mut Context<Self>) {
         self.stop_reading(cx);
         let asked = self.read_aloud.count;
         let (id, thread) = (item.id.clone(), item.thread_id.clone());
         let (markdown, code) = (item.text.clone(), self.settings.voice.read_code);
         self.read_aloud.preparing = Some(id.clone());
+        cx.notify();
         // A hostile reply takes seconds to parse.
         cx.spawn(async move |this, cx| {
-            let text = cx
-                .background_spawn(async move { speakable(&markdown, code) })
+            let (text, at) = cx
+                .background_spawn(async move {
+                    let text = speakable(&markdown, code);
+                    let at = match &from {
+                        From::Start => None,
+                        From::Selection(words) => spoken_offset(&text, words, None),
+                        From::Word(word, paragraph) => spoken_offset(&text, paragraph, Some(word)),
+                    };
+                    (text, at.unwrap_or(0))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // Stopped meanwhile.
@@ -134,7 +163,7 @@ impl Workspace {
                     this.notice = Some("There is nothing to read in this reply.".into());
                     return cx.notify();
                 }
-                this.read_from(id, thread, text, 0, cx);
+                this.read_from(Some(id), Some(thread), text, at, cx);
             });
         })
         .detach();
@@ -142,24 +171,28 @@ impl Workspace {
 
     fn read_from(
         &mut self,
-        item: ItemId,
-        thread: ThreadId,
+        item: Option<ItemId>,
+        thread: Option<ThreadId>,
         text: String,
         from: usize,
         cx: &mut Context<Self>,
     ) {
         let voice = &self.settings.voice;
-        let speed = f32::from(voice.read_speed) / 100.;
-        let sound = match voice::devices(cx).speak(&text[from..], speed, &voice.language) {
-            Ok(sound) => sound,
-            Err(error) => return self.fail("Couldn't read the reply", error),
-        };
+        let speed = voice.read_speed;
+        let sound =
+            match voice::devices(cx).speak(&text[from..], f32::from(speed) / 100., &voice.language)
+            {
+                Ok(sound) => sound,
+                Err(error) => return self.fail("Couldn't read the reply", error),
+            };
         self.read_aloud.count += 1;
         let id = self.read_aloud.count;
         self.read_aloud.reading = Some(Reading {
             id,
             item,
             thread,
+            paused: false,
+            speed,
             text,
             from,
             word: from..from,
@@ -184,11 +217,10 @@ impl Workspace {
         let Some(reading) = self.read_aloud.reading.as_mut().filter(|r| r.id == id) else {
             return false;
         };
-        // Leaving the thread stops it.
-        let word = (shown && open.as_ref() == Some(&reading.thread))
-            .then(|| reading.sound.word())
-            .flatten();
-        let Some((start, length)) = word else {
+        // Leaving the thread stops the reading of its reply.
+        let here =
+            (reading.thread.as_ref()).is_none_or(|thread| shown && open.as_ref() == Some(thread));
+        let Some((start, length)) = here.then(|| reading.sound.word()).flatten() else {
             self.stop_reading(cx);
             return false;
         };
@@ -201,63 +233,314 @@ impl Workspace {
         true
     }
 
-    fn next_reading_speed(&mut self, cx: &mut Context<Self>) {
-        let now = self.settings.voice.read_speed;
-        let next = SPEEDS.into_iter().find(|&s| s > now).unwrap_or(SPEEDS[0]);
-        match self.engine.update_settings(|s| s.voice.read_speed = next) {
-            Ok(settings) => self.settings.voice = settings.voice,
-            Err(error) => return self.fail("Couldn't save the reading speed", error),
-        }
-        // The system voice takes a speed only at the start: go on from the word.
+    /// Goes on from the word being read with a new voice.
+    fn read_on(&mut self, cx: &mut Context<Self>) {
         if let Some(reading) = self.read_aloud.reading.take() {
             let from = reading.word.start.min(reading.text.len());
             self.read_from(reading.item, reading.thread, reading.text, from, cx);
         }
     }
 
-    pub(super) fn render_read_aloud(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn toggle_reading_pause(&mut self, cx: &mut Context<Self>) {
+        let speed = self.settings.voice.read_speed;
+        let Some(reading) = self.read_aloud.reading.as_mut() else {
+            return;
+        };
+        if reading.paused && reading.speed != speed {
+            return self.read_on(cx);
+        }
+        reading.paused = !reading.paused;
+        reading.sound.set_paused(reading.paused);
+        cx.notify();
+    }
+
+    fn set_reading_speed(&mut self, speed: u16, cx: &mut Context<Self>) {
+        match self.engine.update_settings(|s| s.voice.read_speed = speed) {
+            Ok(settings) => self.settings.voice = settings.voice,
+            Err(error) => return self.fail("Couldn't save the reading speed", error),
+        }
+        // The system voice takes a speed only at the start: go on from the word. A held one
+        // takes it when resumed.
+        if self.read_aloud.reading.as_ref().is_some_and(|r| !r.paused) {
+            self.read_on(cx);
+        }
+        cx.notify();
+    }
+
+    /// The row of the reply being read and how far down it the word is.
+    // shortcut: the place is the word's share of the text, not where it is laid out.
+    fn reading_place(&self) -> Option<(usize, f32)> {
         let reading = self.read_aloud.reading.as_ref()?;
-        let (line, word) = sentence(&reading.text, &reading.word);
+        let open = self.open.as_ref()?;
+        let item = reading.item.as_ref()?;
+        let ix = open.items.iter().position(|other| other.id == *item)?;
+        let rows = open.transcript.sync(open, &self.transcript_scroll);
+        let share = reading.word.start as f32 / reading.text.len().max(1) as f32;
+        Some((rows.row_for(ix), share))
+    }
+
+    /// Whether the word being read is scrolled away, and if so above (`true`) or below.
+    fn reading_away(&self) -> Option<bool> {
+        let (row, share) = self.reading_place()?;
+        let list = &self.transcript_scroll;
+        let view = list.viewport_bounds();
+        match list.bounds_for_item(row) {
+            Some(bounds) => {
+                let y = bounds.top() + bounds.size.height * share;
+                (y < view.top() || y > view.bottom()).then(|| y < view.top())
+            }
+            // Not drawn: it is before or after what is.
+            None if view.size.height > px(0.) => Some(row < list.logical_scroll_top().item_ix),
+            None => None,
+        }
+    }
+
+    fn jump_to_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((row, share)) = self.reading_place() else {
+            return;
+        };
+        self.scroll_anim = None;
+        let list = self.transcript_scroll.clone();
+        list.set_follow_mode(gpui_kit::FollowMode::Normal);
+        let into = move |list: &gpui_kit::ListState| {
+            list.bounds_for_item(row).map(|bounds| {
+                (bounds.size.height * share - list.viewport_bounds().size.height * JUMP_TO)
+                    .max(px(0.))
+            })
+        };
+        let offset_in_item = into(&list);
+        list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: offset_in_item.unwrap_or(px(0.)),
+        });
+        // A row not measured yet is placed once it was drawn.
+        if offset_in_item.is_none() {
+            cx.on_next_frame(window, move |_, _, cx| {
+                if let Some(offset_in_item) = into(&list) {
+                    list.scroll_to(ListOffset {
+                        item_ix: row,
+                        offset_in_item,
+                    });
+                }
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// The reply's text, which while it is read takes a click on a word as "go on from here".
+    pub(super) fn read_on_click(
+        &self,
+        item: &Item,
+        text: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let read = self
+            .read_aloud
+            .reading
+            .as_ref()
+            .is_some_and(|r| r.item.as_ref() == Some(&item.id));
+        if !read {
+            return text.into_any_element();
+        }
+        let item = item.clone();
+        div()
+            .id(SharedString::from(format!("read-from-word-{}", item.id)))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            // Links stop the click themselves; a drag selects.
+            .on_click(
+                cx.listener(move |_, event: &gpui_kit::ClickEvent, window, cx| {
+                    let gpui_kit::ClickEvent::Mouse(click) = event else {
+                        return;
+                    };
+                    let moved = click.up.position - click.down.position;
+                    if click.down.click_count != 1
+                        || click.down.modifiers.modified()
+                        || moved.x.abs() > px(3.)
+                        || moved.y.abs() > px(3.)
+                    {
+                        return;
+                    }
+                    let (at, item) = (click.up.position, item.clone());
+                    let this = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        let word = selection_of_clicks(at, 2, window, cx);
+                        let paragraph = selection_of_clicks(at, 3, window, cx);
+                        if !word.trim().is_empty() {
+                            this.update(cx, |this, cx| {
+                                this.read_reply(&item, From::Word(word, paragraph), cx);
+                            });
+                        }
+                    });
+                }),
+            )
+            .child(text)
+            .into_any_element()
+    }
+
+    /// "Read from here" for text selected in a reply.
+    pub(super) fn read_from_here_button(
+        &self,
+        item: &Item,
+        selected: &str,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        if !self.settings.voice.read_aloud || !voice::devices(cx).supported() {
+            return None;
+        }
+        let (item, selected) = (item.clone(), selected.to_owned());
+        Some(
+            Button::new(SharedString::from(format!("read-from-here-{}", item.id)))
+                .outline()
+                .xsmall()
+                .icon(IconName::Volume2)
+                .label("Read from here")
+                .accessibility_label("Read from here")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    TextSelection::clear(window, cx);
+                    this.read_reply(&item, From::Selection(selected.clone()), cx);
+                })),
+        )
+    }
+
+    pub(super) fn render_read_aloud(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let reading = self.read_aloud.reading.as_ref();
+        if reading.is_none() && self.read_aloud.preparing.is_none() {
+            return None;
+        }
+        let paused = reading.is_some_and(|r| r.paused);
+        let status = match reading {
+            None => "Preparing to read",
+            Some(_) if paused => "Paused",
+            Some(_) => "Reading aloud",
+        };
+        let line = reading.map(|reading| sentence(&reading.text, &reading.word));
         let mark = HighlightStyle {
             background_color: Some(cx.theme().selection),
             ..Default::default()
         };
-        let speed = format!("{}×", f32::from(self.settings.voice.read_speed) / 100.);
+        let (icon, toggle) = if paused {
+            (IconName::Play, "Resume reading")
+        } else {
+            (IconName::Pause, "Pause reading")
+        };
+        let now = self.settings.voice.read_speed;
+        let speed_label = |speed: u16| format!("{}×", f32::from(speed) / 100.);
+        let owner = cx.weak_entity();
         Some(
             h_flex()
                 .id("read-aloud-player")
                 .test_support()
                 .gap_2()
                 .items_center()
+                .when(reading.is_some(), |this| {
+                    this.child(
+                        Button::new("read-aloud-pause")
+                            .ghost()
+                            .xsmall()
+                            .icon(icon)
+                            .accessibility_label(toggle)
+                            .tooltip(toggle)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_reading_pause(cx))),
+                    )
+                })
+                .child(div().flex_none().text_xs().font_medium().child(status))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .text_sm()
                         .line_clamp(3)
-                        .child(StyledText::new(line).with_highlights([(word, mark)])),
+                        .text_color(theme::palette(cx).text_secondary)
+                        .when_some(line, |this, (line, word)| {
+                            this.child(StyledText::new(line).with_highlights([(word, mark)]))
+                        }),
                 )
+                .when_some(self.reading_away(), |this, above| {
+                    this.child(
+                        Button::new("read-aloud-jump")
+                            .outline()
+                            .xsmall()
+                            .icon(if above {
+                                IconName::ArrowUp
+                            } else {
+                                IconName::ArrowDown
+                            })
+                            .label("Jump to current")
+                            .accessibility_label("Jump to current")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.jump_to_reading(window, cx)),
+                            ),
+                    )
+                })
                 .child(
                     Button::new("read-aloud-speed")
                         .ghost()
                         .xsmall()
-                        .label(speed)
-                        .accessibility_label("Reading speed")
-                        .tooltip("Change the reading speed")
-                        .on_click(cx.listener(|this, _, _, cx| this.next_reading_speed(cx))),
+                        .label(speed_label(now))
+                        .accessibility_label("Read-aloud speed")
+                        .tooltip("Read-aloud speed")
+                        .dropdown_menu(move |menu, _, _| {
+                            SPEEDS.into_iter().fold(menu, |menu, speed| {
+                                let owner = owner.clone();
+                                menu.item(
+                                    PopupMenuItem::new(speed_label(speed))
+                                        .checked(speed == now)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.set_reading_speed(speed, cx)
+                                            });
+                                        }),
+                                )
+                            })
+                        }),
                 )
                 .child(
                     Button::new("read-aloud-stop")
-                        .outline()
+                        .ghost()
                         .xsmall()
-                        .icon(IconName::CircleStop)
-                        .label("Stop")
+                        .icon(IconName::Square)
                         .accessibility_label("Stop reading")
+                        .tooltip("Stop reading")
                         .on_click(cx.listener(|this, _, _, cx| this.stop_reading(cx))),
                 )
                 .into_any_element(),
         )
     }
+}
+
+/// What `count` clicks at `at` select, leaving nothing selected.
+fn selection_of_clicks(
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+    count: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> String {
+    TextSelection::clear(window, cx);
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: count,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: count,
+        }),
+        cx,
+    );
+    let selected = TextSelection::selected_text(window, cx);
+    TextSelection::clear(window, cx);
+    selected
 }
 
 #[cfg(test)]
@@ -300,7 +583,7 @@ mod tests {
             cx.update_window(window, |_, w, app| {
                 owner.update(app, |view, cx| {
                     view.open_thread(&ids[0], w, cx);
-                    view.read_reply(&reply, cx);
+                    view.read_reply(&reply, From::Start, cx);
                 });
                 w.render_frame(app);
             })
@@ -311,7 +594,7 @@ mod tests {
         cx.update_window(window, |_, w, app| {
             owner.update(app, |view, cx| {
                 view.open_thread(&ids[0], w, cx);
-                view.read_reply(&reply, cx);
+                view.read_reply(&reply, From::Start, cx);
                 assert!(fake.0.lock().unwrap().spoken.is_empty());
                 assert!(view.read_aloud.preparing.is_some(), "offers Stop");
                 view.stop_reading(cx);
@@ -324,9 +607,21 @@ mod tests {
         read(cx);
         assert_eq!(speaking(), 1);
         assert_eq!(fake.0.lock().unwrap().spoken, ["Done now."]);
+        let paused = || fake.0.lock().unwrap().paused;
         cx.update_window(window, |_, w, app| {
-            w.click("read-aloud-speed", app);
+            w.render_frame(app);
+            w.click("read-aloud-pause", app);
+            assert!(paused());
+            // A held voice takes a new speed when it goes on.
+            owner.update(app, |view, cx| view.set_reading_speed(125, cx));
+            assert_eq!(fake.0.lock().unwrap().spoken.len(), 1);
+            w.render_frame(app);
+            w.click("read-aloud-pause", app);
+            assert_eq!(fake.0.lock().unwrap().spoken.len(), 2);
             assert_eq!(owner.read(app).settings.voice.read_speed, 125);
+            // And while it reads, at once.
+            owner.update(app, |view, cx| view.set_reading_speed(150, cx));
+            assert_eq!(fake.0.lock().unwrap().spoken.len(), 3);
         })
         .unwrap();
         assert_eq!(speaking(), 1, "the old voice was dropped");
@@ -343,5 +638,80 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(speaking(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_word_and_read_from_here_go_on_from_there(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        let reply = Item {
+            id: ItemId::generate(),
+            thread_id: ids[0].clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: "Alpha bravo charlie delta echo foxtrot.".into(),
+            detail: None,
+            status: perihelion_core::ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        let spoken = || fake.0.lock().unwrap().spoken.clone();
+        let step = |cx: &mut TestAppContext, act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                act(w, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(cx, &|w, app| {
+            owner.update(app, |view, cx| {
+                view.settings.voice.read_aloud = true;
+                view.engine.store().insert_item(&reply).unwrap();
+                view.open_thread(&ids[0], w, cx);
+                view.read_reply(&reply, From::Start, cx);
+            });
+        });
+        let word = SharedString::from(format!("read-from-word-{}", reply.id));
+        step(cx, &|w, app| {
+            let height = w.find(word.clone()).bounds().size.height;
+            w.click_at(word.clone(), gpui_kit::point(px(110.), height / 2.), app);
+        });
+        step(cx, &|_, _| {});
+        let last = spoken().pop().unwrap();
+        assert_eq!(spoken().len(), 2, "{:?}", spoken());
+        assert!(
+            last.ends_with("foxtrot.") && !last.starts_with("Alpha"),
+            "{last}"
+        );
+        assert!(reply.text.contains(&last), "{last}");
+        // Selected text offers reading from there.
+        step(cx, &|w, app| {
+            let actions = w
+                .find(SharedString::from(format!("fork-from-{}", reply.id)))
+                .bounds();
+            let line = actions.top() - px(14.);
+            w.drag(
+                gpui_kit::point(actions.left() + px(90.), line),
+                gpui_kit::point(actions.left() + px(500.), line),
+                app,
+            );
+        });
+        step(cx, &|w, app| {
+            w.click(
+                SharedString::from(format!("read-from-here-{}", reply.id)),
+                app,
+            );
+        });
+        step(cx, &|_, _| {});
+        let last = spoken().pop().unwrap();
+        assert_eq!(spoken().len(), 3, "{:?}", spoken());
+        assert!(
+            last.ends_with("foxtrot.") && !last.starts_with("Alpha"),
+            "{last}"
+        );
     }
 }

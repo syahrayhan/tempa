@@ -13,6 +13,7 @@ pub(crate) struct State {
     pub recognized: usize,
     pub spoken: Vec<String>,
     pub speaking: usize,
+    pub paused: bool,
     pub deny_microphone: bool,
     /// The microphone delivers nothing.
     pub silent: bool,
@@ -52,6 +53,9 @@ struct Reading(Fake);
 impl Sound for Reading {
     fn word(&self) -> Option<(usize, usize)> {
         Some((0, 1))
+    }
+    fn set_paused(&self, paused: bool) {
+        self.0.0.lock().unwrap().paused = paused;
     }
 }
 

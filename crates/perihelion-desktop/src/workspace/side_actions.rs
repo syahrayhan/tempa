@@ -28,6 +28,7 @@ impl Workspace {
         }
         let too_long = selected.chars().count() > MAX_QUOTE_CHARS;
         let thread = item.thread_id.clone();
+        let read = self.read_from_here_button(item, &selected, cx);
         Some(
             div()
                 .flex()
@@ -50,6 +51,7 @@ impl Workspace {
                             this.ask_in_side_chat(&thread, &selected, window, cx);
                         })),
                 )
+                .children(read)
                 .into_any_element(),
         )
     }

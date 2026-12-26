@@ -384,3 +384,20 @@ fn other_marks_inside_a_fence_do_not_end_it() {
     assert!(!read.contains("rm -rf"), "{}", &read[..80]);
     assert!(read.starts_with("x before") && read.contains("After"));
 }
+
+#[test]
+fn the_screen_s_words_find_their_place_in_what_is_read() {
+    let text = "Ship the fix.\nThen rest, and ship the docs.";
+    let from = |passage, word| spoken_offset(text, passage, word).map(|at| &text[at..]);
+    assert_eq!(from("ship the docs.", None), Some("ship the docs."));
+    assert_eq!(
+        from("Then rest, and ship the docs.", Some("ship")),
+        Some("ship the docs.")
+    );
+    assert_eq!(
+        from("Ship the fix.", Some("fix")),
+        Some("fix.\nThen rest, and ship the docs.")
+    );
+    assert_eq!(from("nothing here", None), None);
+    assert_eq!(from("Then rest", Some("absent")), None);
+}
