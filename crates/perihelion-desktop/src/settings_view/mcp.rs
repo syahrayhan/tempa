@@ -1,7 +1,7 @@
 //! Settings → Integrations → MCP servers: the list, the add form and the
 //! servers found in the agents' own config files.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
@@ -41,6 +41,8 @@ pub(super) struct McpPanel {
     pub(super) headers: VarRows,
     found: Option<Vec<FoundMcpServer>>,
     looking: bool,
+    /// The agent whose found servers are shown; all of them when `None`.
+    agent_filter: Option<String>,
     /// The "OAuth client" of an HTTP server: ID, secret, issuer, token endpoint.
     oauth: [Entity<InputState>; 4],
     /// The ids of the servers Perihelion holds a sign-in for.
@@ -80,6 +82,7 @@ impl McpPanel {
             headers: VarRows::default(),
             found: None,
             looking: false,
+            agent_filter: None,
         }
     }
 }
@@ -367,7 +370,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn look_for_mcp_servers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_for_mcp_servers(&mut self, cx: &mut Context<Self>) {
         self.mcp.looking = true;
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -503,12 +506,56 @@ impl SettingsView {
     }
 
     fn render_found_mcp(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        // Each source reads "Agent · file".
+        let agent = |source: &str| {
+            source
+                .split_once(" · ")
+                .map_or(source, |(a, _)| a)
+                .to_owned()
+        };
+        let agents: BTreeSet<String> = self
+            .mcp
+            .found
+            .iter()
+            .flatten()
+            .flat_map(|found| found.sources.iter().map(|source| agent(source)))
+            .collect();
+        let shown = self
+            .mcp
+            .agent_filter
+            .clone()
+            .filter(|chosen| agents.contains(chosen));
+        let filter = (agents.len() > 1).then(|| {
+            let options = std::iter::once(("All agents".into(), None))
+                .chain(
+                    agents
+                        .into_iter()
+                        .map(|name| (name.clone().into(), Some(name))),
+                )
+                .collect();
+            self.pick(
+                "mcp-found-agent",
+                "Show servers from",
+                options,
+                shown.clone(),
+                |this, chosen, _, cx| {
+                    this.mcp.agent_filter = chosen;
+                    cx.notify();
+                },
+                cx,
+            )
+        });
         let rows: Vec<AnyElement> = self
             .mcp
             .found
             .iter()
             .flatten()
             .enumerate()
+            .filter(|(_, found)| {
+                shown
+                    .as_ref()
+                    .is_none_or(|chosen| found.sources.iter().any(|s| agent(s) == *chosen))
+            })
             .map(|(ix, found)| {
                 let server = found.server.clone();
                 // The same rule the save uses to replace a server.
@@ -543,6 +590,14 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().child(server.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(look.mono.clone())
+                                    .text_color(look.muted)
+                                    .truncate()
+                                    .child(summary(&server)),
+                            )
                             .child(div().text_xs().text_color(look.muted).child(about))
                             .children(changes.into_iter().map(|change| {
                                 div().text_xs().text_color(look.muted).child(change)
@@ -571,12 +626,16 @@ impl SettingsView {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child("Found in your agents. Perihelion never changes their files."),
+                            .min_w_0()
+                            .child(div().text_sm().child("Found in your agents"))
+                            .child(div().text_xs().text_color(look.muted).child(
+                                "Servers from your agents' own configs. Adding one copies it to \
+                                 Perihelion without changing their files.",
+                            )),
                     )
+                    .children(filter)
                     .child(
                         Button::new("mcp-look")
                             .ghost()
@@ -591,14 +650,20 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, _, cx| this.look_for_mcp_servers(cx))),
                     ),
             )
-            .when(!rows.is_empty(), |col| col.child(card(look, rows)))
-            .when(self.mcp.found.as_ref().is_some_and(Vec::is_empty), |col| {
+            .when(self.mcp.looking && self.mcp.found.is_none(), |col| {
                 col.child(
                     div()
                         .text_xs()
                         .text_color(look.muted)
-                        .child("No MCP servers found in your agents’ config files."),
+                        .child("Reading your agents' configs…"),
                 )
+            })
+            .when(!rows.is_empty(), |col| col.child(card(look, rows)))
+            .when(self.mcp.found.as_ref().is_some_and(Vec::is_empty), |col| {
+                col.child(div().text_xs().text_color(look.muted).child(
+                    "No MCP servers found. None of Claude Code, Codex, Cursor, OpenCode, \
+                             Kiro, Antigravity or fx names one in its config.",
+                ))
             })
             .into_any_element()
     }
