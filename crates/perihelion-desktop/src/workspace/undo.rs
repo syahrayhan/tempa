@@ -2,7 +2,7 @@
 //! archiving a chat.
 
 use super::*;
-use gpui_kit::TestSupportExt as _;
+use gpui_kit::{Hsla, TestSupportExt as _};
 use perihelion_engine::Placement;
 
 /// How long a change can be taken back.
@@ -135,6 +135,19 @@ impl Workspace {
 
     /// "Settled, ⌘Z to undo", in the free room of the sidebar's footer.
     pub(super) fn undo_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let colors = (
+            theme::palette(cx).sidebar_muted,
+            cx.theme().sidebar_foreground,
+        );
+        self.undo_text(colors, cx)
+    }
+
+    /// The notice in the quiet colour and that of its button, which differ with what it lies on.
+    fn undo_text(
+        &self,
+        (quiet, strong): (Hsla, Hsla),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.undo.pending() {
             return None;
         }
@@ -156,7 +169,7 @@ impl Workspace {
                 .justify_end()
                 .gap_1()
                 .text_size(px(11.))
-                .text_color(cx.theme().muted_foreground)
+                .text_color(quiet)
                 .child(div().min_w_0().truncate().child(self.undo.short()))
                 .child(
                     div()
@@ -167,7 +180,7 @@ impl Workspace {
                         .tab_index(0)
                         .role(gpui_kit::Role::Button)
                         .aria_label(format!("Undo: {}", self.undo.summary()))
-                        .text_color(cx.theme().foreground)
+                        .text_color(strong)
                         .hover(|style| style.underline())
                         .focus_visible(|style| style.underline())
                         .child(label)
@@ -179,7 +192,8 @@ impl Workspace {
 
     /// The notice for a window whose sidebar is hidden.
     pub(super) fn render_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notice = (!self.sidebar_open).then(|| self.undo_notice(cx))??;
+        let colors = (cx.theme().muted_foreground, cx.theme().foreground);
+        let notice = (!self.sidebar_open).then(|| self.undo_text(colors, cx))??;
         Some(
             div()
                 .absolute()

@@ -170,7 +170,7 @@ impl Workspace {
                         .px_2()
                         .py_1()
                         .text_xs()
-                        .text_color(palette.text_secondary)
+                        .text_color(palette.sidebar_secondary)
                         .child(format!("Asking {} for its sessions…", picker.agent.label)),
                 );
             }
@@ -187,7 +187,7 @@ impl Workspace {
                             .when(imported, |this| this.opacity(0.55))
                             .when(!imported, |this| {
                                 this.cursor_pointer()
-                                    .hover(|style| style.bg(cx.theme().list_hover))
+                                    .hover(|style| style.bg(palette.row_hover))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.import_one(ix, window, cx)
                                     }))
@@ -197,7 +197,7 @@ impl Workspace {
                                 div()
                                     .text_xs()
                                     .truncate()
-                                    .text_color(palette.text_secondary)
+                                    .text_color(palette.sidebar_secondary)
                                     .child(session_detail(session)),
                             ),
                     );
@@ -224,7 +224,7 @@ impl Workspace {
                                 .truncate()
                                 .text_xs()
                                 .font_medium()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(palette.sidebar_muted)
                                 .child(heading),
                         )
                         .child(

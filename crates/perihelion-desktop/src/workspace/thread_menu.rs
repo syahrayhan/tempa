@@ -136,7 +136,9 @@ impl Workspace {
             row("Pin thread", "Pin", IconName::Pin)
         }
         .detail(pin_key)
-        .run(on(owner, id, |this, id, _, cx| this.toggle_pin(id, cx)));
+        .run(on(owner, id, |this, id, window, cx| {
+            this.request_toggle_pin(id, window, cx)
+        }));
         let settle = if settled {
             row("Un-settle thread", "Un-settle", IconName::CircleCheck)
         } else {

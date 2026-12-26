@@ -7,6 +7,7 @@ pub(super) enum Group {
     System,
     Sidebar,
     Confirmations,
+    Display,
     Terminal,
     Transcription,
     SpeechServices,
@@ -16,6 +17,7 @@ pub(super) enum Group {
     Microphone,
     ReadAloud,
     Theme,
+    Interface,
     Motion,
     Type,
     Background,
@@ -95,7 +97,7 @@ impl Group {
             Self::System => (
                 SettingsTab::General,
                 "Notifications",
-                "desktop notification alert completed approval failed background focus sound",
+                "desktop notification alert completed approval failed sound toast in-app off",
             ),
             Self::Sidebar => (
                 SettingsTab::General,
@@ -105,7 +107,12 @@ impl Group {
             Self::Confirmations => (
                 SettingsTab::General,
                 "Confirmations",
-                "confirm archive delete quit shortcut ask",
+                "confirm unpin archive delete quit shortcut hold double press ask",
+            ),
+            Self::Display => (
+                SettingsTab::General,
+                "Display",
+                "show usage consumed used left limits time format clock 12-hour 24-hour am pm",
             ),
             Self::Terminal => (
                 SettingsTab::General,
@@ -152,6 +159,11 @@ impl Group {
                 "Themes",
                 "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code open vsx community search install",
             ),
+            Self::Interface => (
+                SettingsTab::Appearance,
+                "Interface",
+                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations",
+            ),
             Self::Motion => (
                 SettingsTab::Appearance,
                 "Accessibility",
@@ -160,7 +172,7 @@ impl Group {
             Self::Type => (
                 SettingsTab::Appearance,
                 "Typography",
-                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels composer context branch worktree",
+                "interface prompt terminal font family size monospace mono code text word wrap",
             ),
             Self::Background => (
                 SettingsTab::Appearance,
@@ -472,12 +484,9 @@ impl Group {
                 "Capture animations",
             ],
             Self::System => &[
-                "Desktop notifications",
-                "Completed",
-                "Approval needed",
-                "Failed",
-                "Only when Perihelion is in the background",
-                "Notification sound",
+                "Thread notifications",
+                "Only when a thread needs you",
+                "In-app notifications",
             ],
             Self::Sidebar => &[
                 "Navigation entries",
@@ -487,23 +496,33 @@ impl Group {
                 "Sidebar thread rows",
             ],
             Self::Confirmations => &[
+                "Unpin confirmation",
                 "Archive confirmation",
                 "Delete confirmation",
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
+            Self::Display => &["Show usage consumed", "Time format"],
             Self::Terminal => &["Terminal shell"],
-            Self::Motion => &["Reduced motion", "Panel animations"],
+            Self::Interface => &[
+                "Contrast",
+                "Shared panel width",
+                "Chat width",
+                "HTML preview width",
+                "Effort display",
+                "Render math",
+                "Panel animations",
+                "Composer context",
+            ],
+            Self::Motion => &["Reduced motion"],
             Self::Type => &[
                 "Interface font",
+                "Prompt font",
+                "Code font",
+                "Monospace font",
+                "Terminal font",
                 "Word wrap",
-                "Render math",
                 "Separate fonts",
-                "Interface font size (px)",
-                "Monospace font size (px)",
-                "Chat column width (px)",
-                "Composer context",
-                "Effort display",
             ],
             Self::Background => &["Background image"],
             Self::Transcription => &[
@@ -686,10 +705,13 @@ impl Group {
         match row {
             "Approval needed" => "needs approval",
             "perihelion command" => "cli terminal shell path install command line tool",
-            "Completed" => "task completed",
+            "Only when a thread needs you" => "task completed finished quiet",
             "Failed" => "task failed",
             "Group threads by project" => "group chats by project",
             "Separate fonts" => "prompt font code font terminal font",
+            "Interface font" | "Prompt font" | "Code font" | "Monospace font" | "Terminal font" => {
+                "font family size"
+            }
             "Show / menu" => "show slash command menu",
             "Default browser appearance" => "color scheme light dark",
             "Search engine" => "custom search url",
@@ -735,6 +757,7 @@ impl Group {
         Self::System,
         Self::Sidebar,
         Self::Confirmations,
+        Self::Display,
         Self::Terminal,
         Self::Transcription,
         Self::SpeechServices,
@@ -744,6 +767,7 @@ impl Group {
         Self::Microphone,
         Self::ReadAloud,
         Self::Theme,
+        Self::Interface,
         Self::Motion,
         Self::Type,
         Self::Background,
@@ -823,12 +847,13 @@ impl Group {
         }
         match self {
             Self::System => restore! {
-                desktop_notifications => "Desktop notifications",
-                notify_on_completed => "Completed",
+                desktop_notifications => "Thread notifications",
+                notification_sound => "Notification sound",
+                notify_on_completed => "Only when a thread needs you",
+                in_app_notifications => "In-app notifications",
                 notify_on_approval => "Approval needed",
                 notify_on_failed => "Failed",
                 notify_only_in_background => "Only when Perihelion is in the background",
-                notification_sound => "Notification sound",
             },
             Self::Sidebar => restore! {
                 hidden_navigation => "Navigation entries",
@@ -838,10 +863,15 @@ impl Group {
                 sidebar_row_layout => "Sidebar thread rows",
             },
             Self::Confirmations => restore! {
+                confirm_unpin => "Unpin confirmation",
                 confirm_archive => "Archive confirmation",
                 confirm_delete => "Delete confirmation",
                 confirm_terminal_close => "Terminal close confirmation",
                 quit_shortcut => "Quit shortcut",
+            },
+            Self::Display => restore! {
+                show_usage_consumed => "Show usage consumed",
+                time_format => "Time format",
             },
             Self::Terminal => restore! { terminal_shell => "Terminal shell" },
             Self::Theme => restore! {
@@ -850,23 +880,28 @@ impl Group {
                 theme_light => "Light theme",
                 theme_dark => "Dark theme",
             },
-            Self::Motion => restore! {
-                always_reduce_motion => "Reduced motion",
+            Self::Interface => restore! {
+                appearance_contrast => "Contrast",
+                shared_panel_width => "Shared panel width",
+                message_width => "Chat width",
+                html_preview_width => "HTML preview width",
+                effort_bars => "Effort display",
+                render_math => "Render math",
                 panel_animation_ms => "Panel animations",
+                composer_context => "Composer context",
             },
+            Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
             Self::Type => restore! {
                 ui_font => "Interface font",
                 prompt_font => "Prompt font",
                 code_font => "Code font",
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
+                prompt_font_size => "Prompt font size",
+                terminal_font_size => "Terminal font size",
                 word_wrap => "Word wrap",
-                render_math => "Render math",
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
-                chat_width => "Chat width",
-                composer_context => "Composer context",
-                effort_bars => "Effort display",
             },
             Self::Transcription => {
                 if current.voice.shortcut != default.voice.shortcut {
@@ -1117,10 +1152,7 @@ mod tests {
     #[test]
     fn search_finds_rows_first_and_sections_by_their_other_words() {
         assert_eq!(titles("  PERMISSION   deny "), ["Permission Rules"]);
-        assert_eq!(
-            titles("interface font"),
-            ["Interface font", "Interface font size (px)", "Typography"]
-        );
+        assert_eq!(titles("interface font"), ["Interface font", "Typography"]);
         assert_eq!(titles("reduce motion"), ["Reduced motion", "Accessibility"]);
         for query in [
             "ChatGPT",
@@ -1167,7 +1199,7 @@ mod tests {
         assert!(Group::restore_all(&mut settings).is_empty());
         settings.voice.cleanup_model = Some(perihelion_engine::TextModel::Off);
         settings.always_reduce_motion = true;
-        settings.chat_width = 920;
+        settings.message_width = perihelion_engine::ChatWidth::Wide;
         settings
             .keybindings
             .insert("chat.new".into(), Some("mod-n".into()));
@@ -1176,8 +1208,8 @@ mod tests {
             Group::restore_all(&mut settings),
             [
                 "Cleanup model",
-                "Reduced motion",
                 "Chat width",
+                "Reduced motion",
                 "Toggle File Explorer"
             ]
         );

@@ -93,9 +93,9 @@ impl Workspace {
                 }
             },
             SettleThread => |this, _window, cx| this.toggle_open_settled(cx),
-            PinThread => |this, _window, cx| {
+            PinThread => |this, window, cx| {
                 if let Some(id) = this.open_thread_id() {
-                    this.toggle_pin(&id, cx)
+                    this.request_toggle_pin(&id, window, cx)
                 }
             },
             ToggleRead => |this, _window, cx| {

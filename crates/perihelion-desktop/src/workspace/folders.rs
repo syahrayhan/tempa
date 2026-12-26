@@ -188,7 +188,7 @@ impl Workspace {
         let key = folder_key(&entry.project.id);
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
-        let muted = cx.theme().muted_foreground;
+        let muted = theme::palette(cx).sidebar_muted;
         let project = entry.project.clone();
         let ProjectMeta { pinned, .. } = entry.meta;
         let (toggle_id, new_id) = (project.id.clone(), project.id.clone());
