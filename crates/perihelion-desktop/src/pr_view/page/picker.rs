@@ -73,7 +73,7 @@ impl Which {
     fn same(self, a: &str, b: &str) -> bool {
         match self {
             Self::IssueLabels => a == b,
-            _ => a.eq_ignore_ascii_case(b),
+            _ => a.to_lowercase() == b.to_lowercase(),
         }
     }
 
