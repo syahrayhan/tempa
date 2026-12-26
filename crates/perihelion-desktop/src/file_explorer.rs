@@ -774,22 +774,11 @@ impl FileExplorerView {
 
     /// Saves a copy of `rel` where the user says.
     fn save_copy(&mut self, rel: &str, cx: &mut Context<Self>) {
-        let source = self.root.join(rel);
-        let name = rel.rsplit_once('/').map_or(rel, |(_, name)| name);
-        let folder = dirs_download().unwrap_or_else(|| self.root.clone());
-        let chosen = cx.prompt_for_new_path(&folder, Some(name));
+        let saved = crate::file_clipboard::save_copy(self.root.join(rel), &self.root, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(target))) = chosen.await else {
-                return;
-            };
-            let copied = cx
-                .background_spawn(
-                    async move { perihelion_engine::copy_file_over(&source, &target) },
-                )
-                .await;
-            if let Err(error) = copied {
+            if let Err(error) = saved.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.new_file_error = Some(format!("Can't save the file: {error}"));
+                    this.new_file_error = Some(error);
                     cx.notify();
                 });
             }
@@ -1074,12 +1063,6 @@ impl FileExplorerView {
 }
 
 /// The folder a saved copy is offered in.
-fn dirs_download() -> Option<PathBuf> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-    let downloads = Path::new(&home).join("Downloads");
-    downloads.is_dir().then_some(downloads)
-}
-
 fn centered(text: &str, palette: Palette) -> AnyElement {
     div()
         .p_4()
