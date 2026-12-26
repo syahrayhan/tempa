@@ -31,6 +31,7 @@ use crate::pr_detail::{
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
 use crate::pr_review::{Posted, ReviewResult, ReviewSubmission, Verdict};
+use crate::publish::NewRepository;
 use crate::reactions::{IssueReactions, Reactable, Reaction, ReactionCount};
 use crate::{Assignee, Error, NewIssue, Result};
 
@@ -1103,7 +1104,96 @@ fn filled(text: &str, what: &str) -> Result<()> {
     }
 }
 
+/// The `https` and `ssh` addresses in a repository Forgejo or Gitea made.
+fn made(v: &Value) -> NewRepository {
+    NewRepository {
+        web_url: opt_str(v, "html_url"),
+        https_url: opt_str(v, "clone_url"),
+        ssh_url: opt_str(v, "ssh_url"),
+    }
+}
+
+/// The repository `name` stands for: a full address names its server, `owner/name` goes to
+/// the only server signed in to, `fj`'s first, else `gt`'s default.
+fn target(logins: &[Login], fj: bool, default: &str, name: &str) -> Result<RepoId> {
+    let server = |url: &str| url.trim_end_matches('/').to_ascii_lowercase();
+    let (domain, path) = if name.contains("://") {
+        let (domain, path) = address(name);
+        (domain.to_owned(), path.trim_end_matches(".git").to_owned())
+    } else {
+        let by = |cli: Cli| -> Vec<&Login> { logins.iter().filter(|l| l.cli == cli).collect() };
+        let mut found = if fj { by(Cli::Fj) } else { Vec::new() };
+        if found.is_empty() {
+            found = by(Cli::Gt);
+            if found.iter().any(|l| server(&l.url) == server(default)) {
+                found.retain(|l| server(&l.url) == server(default));
+            }
+        }
+        let mut servers: Vec<String> = found.iter().map(|l| server(&l.url)).collect();
+        servers.sort();
+        servers.dedup();
+        if servers.len() != 1 {
+            return Err(unsupported(if servers.is_empty() {
+                "Sign in with `fj --host <server> auth add-token` or `gt auth login`."
+            } else {
+                "Several servers are signed in. Name the server, such as \
+                 https://your-server/owner/repo, or choose one with `gt config set \
+                 default_host <server-url>`."
+            }));
+        }
+        let (domain, mount) = address(&found[0].url);
+        let path = match mount {
+            "" => name.to_owned(),
+            mount => format!("{mount}/{name}"),
+        };
+        (domain.to_owned(), path)
+    };
+    Ok(RepoId {
+        host: PrHost::Forgejo,
+        domain,
+        path,
+    })
+}
+
 impl Forge for Forgejo {
+    fn create_repository(&self, dir: &Path, name: &str, private: bool) -> Result<NewRepository> {
+        let logins = logins();
+        let fj = logins.iter().any(|login| login.cli == Cli::Fj) && installed("fj");
+        let default = if name.contains("://") {
+            String::new()
+        } else {
+            let args = ["config", "get", "default_host"].map(str::to_owned);
+            run_cli(&std::env::temp_dir(), "gt", &args)
+                .ok()
+                .flatten()
+                .filter(|out| out.code == Some(0))
+                .map(|out| out.stdout)
+                .unwrap_or_default()
+        };
+        let repo = target(&logins, fj, &default, name)?;
+        let server = open(dir, &repo)?;
+        let (owner, name) = server
+            .repo
+            .strip_prefix("repos/")
+            .and_then(|path| path.split_once('/'))
+            .ok_or_else(|| unsupported("That is not a repository."))?;
+        let me = server.me()?;
+        let path = match owner.eq_ignore_ascii_case(&encode(&me)) {
+            true => "user/repos".to_owned(),
+            false => format!("orgs/{owner}/repos"),
+        };
+        let body = json!({
+            "name": crate::azure::decode(name),
+            "private": private,
+            "auto_init": false,
+        });
+        let reply = server.send("POST", &path, Some(&body))?;
+        let value = server
+            .value(&reply)
+            .map_err(|error| Error::Unsure(error.to_string()))?;
+        Ok(made(&value))
+    }
+
     fn default_branch(&self, dir: &Path, repo: &RepoId) -> Result<String> {
         let server = open(dir, repo)?;
         some(&server.get(&server.repo)?, "default_branch")

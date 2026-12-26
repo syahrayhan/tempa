@@ -21,6 +21,7 @@ use crate::pr_detail::{
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
 use crate::pr_review::{Posted, ReviewResult, ReviewSubmission};
+use crate::publish::NewRepository;
 use crate::reactions::IssueReactions;
 use crate::{Error, NewIssue, Result, git::Git, git::NETWORK_TIMEOUT};
 
@@ -640,6 +641,48 @@ pub(crate) fn sign_in() -> HostSignIn {
 }
 
 impl Forge for Azure {
+    /// The project's permissions decide who sees it; `az` has no visibility to pass.
+    fn create_repository(&self, dir: &Path, name: &str, _private: bool) -> Result<NewRepository> {
+        // A full address names the organization; else `az` takes its configured one.
+        let (organization, project, repository) = if name.contains("://") {
+            let rest = name.split_once("://").map_or(name, |(_, rest)| rest);
+            let (domain, path) = rest
+                .split_once('/')
+                .ok_or_else(|| unsupported("That is not an Azure DevOps repository."))?;
+            let domain = domain.rsplit_once('@').map_or(domain, |(_, domain)| domain);
+            let (domain, path) = address(domain, path.trim_matches('/'))
+                .ok_or_else(|| unsupported("That is not an Azure DevOps repository."))?;
+            let place = place(&RepoId {
+                host: PrHost::AzureDevOps,
+                domain,
+                path,
+            })?;
+            (Some(place.organization), place.project, place.repository)
+        } else {
+            let (project, repository) = name
+                .split_once('/')
+                .ok_or_else(|| unsupported("Use project/repository."))?;
+            (None, project.to_owned(), repository.to_owned())
+        };
+        plain(&project, "project name")?;
+        plain(&repository, "repository name")?;
+        // Joined, so no value is read as an option of its own.
+        let (name, project) = (
+            format!("--name={repository}"),
+            format!("--project={project}"),
+        );
+        let mut args = vec!["repos", "create", "--detect", "true", &name, &project];
+        if let Some(organization) = &organization {
+            args.extend(["--organization", organization]);
+        }
+        let v = az(dir, &args, true)?;
+        Ok(NewRepository {
+            web_url: opt_str(&v, "webUrl"),
+            https_url: opt_str(&v, "remoteUrl"),
+            ssh_url: opt_str(&v, "sshUrl"),
+        })
+    }
+
     fn default_branch(&self, dir: &Path, repo: &RepoId) -> Result<String> {
         let place = place(repo)?;
         let args = [

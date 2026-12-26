@@ -144,7 +144,10 @@ pub use pr_stack::{
     LayerState, PrStack, StackLayer, StackMerge, StackPlace, merge_stack, pr_stack,
     pr_stack_places, rebase_stack,
 };
-pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use publish::{
+    Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
+    publish_repository, scaffold_repository,
+};
 pub use push_hooks::{asks_to_push, pre_push_hook};
 pub use reactions::{
     IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions, pr_reactions,

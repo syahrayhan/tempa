@@ -317,8 +317,13 @@ pub(crate) fn run_cli_on_chosen_host(
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args)?;
-    if let Some(host) = std::env::var_os("GH_HOST") {
-        cmd.env("GH_HOST", host);
+    // Also `glab`'s own variable for its default server.
+    let var = match program {
+        "glab" => "GITLAB_HOST",
+        _ => "GH_HOST",
+    };
+    if let Some(host) = std::env::var_os(var) {
+        cmd.env(var, host);
     }
     cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }

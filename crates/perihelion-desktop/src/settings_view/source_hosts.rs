@@ -97,8 +97,8 @@ const BITBUCKET: [Group; 3] = [
     },
 ];
 
-/// The line under a host's name.
-fn state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
+/// The line under a host's name, and why publishing there needs a setup.
+pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
     let (program, sign_in_with) = match host {
         PrHost::Bitbucket => ("curl", "Add a token below"),
         PrHost::GitHub => ("gh", "gh auth login"),
@@ -134,6 +134,11 @@ impl SettingsView {
     ) {
         self.hosts.states = states;
         cx.notify();
+    }
+
+    /// Opens on the page these rows are on.
+    pub(crate) fn show_source_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(super::SettingsTab::SourceControl, window, cx);
     }
 
     /// Forgets the sign-ins found so far and asks each host's program again.
@@ -198,7 +203,7 @@ impl SettingsView {
             let on = !self.settings.source_hosts_off.contains(&host);
             let note = if on {
                 let found = self.hosts.states.iter().find(|(of, _)| *of == host);
-                state(host, found.map(|(_, sign_in)| sign_in))
+                host_state(host, found.map(|(_, sign_in)| sign_in))
             } else {
                 "Switched off.".to_owned()
             };
@@ -461,15 +466,15 @@ mod tests {
     fn each_state_says_what_to_do() {
         let signed_in = HostSignIn::SignedIn(vec!["ana on codeberg.org".into()]);
         assert_eq!(
-            state(PrHost::Forgejo, Some(&signed_in)),
+            host_state(PrHost::Forgejo, Some(&signed_in)),
             "Signed in: ana on codeberg.org."
         );
         assert_eq!(
-            state(PrHost::GitLab, Some(&HostSignIn::SignedOut)),
+            host_state(PrHost::GitLab, Some(&HostSignIn::SignedOut)),
             "Not signed in. Run glab auth login."
         );
         assert_eq!(
-            state(PrHost::GitHub, Some(&HostSignIn::Missing)),
+            host_state(PrHost::GitHub, Some(&HostSignIn::Missing)),
             "Not available: install gh."
         );
     }

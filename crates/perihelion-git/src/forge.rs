@@ -13,6 +13,7 @@ use crate::pr_detail::{PrDetail, PrLabel, RepoId};
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
 use crate::pr_review::{Posted, ReviewResult, ReviewSubmission};
+use crate::publish::NewRepository;
 use crate::reactions::IssueReactions;
 use crate::{Error, NewIssue, Result};
 
@@ -291,6 +292,11 @@ pub(crate) trait Forge: Sync {
     ) -> Result<()>;
     fn create_issue(&self, dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<IssueInfo>;
     fn issue_choices(&self, dir: &Path, repo: &RepoId) -> Result<IssueChoices>;
+    /// Creates `name`, written as [`PublishHost::path_hint`](crate::PublishHost::path_hint)
+    /// shows. Sent once.
+    fn create_repository(&self, _dir: &Path, _name: &str, _private: bool) -> Result<NewRepository> {
+        Err(unsupported("This host cannot create repositories."))
+    }
 }
 
 /// The driver of `host`; `None` for GitHub, GitLab and hosts Perihelion does not read.
