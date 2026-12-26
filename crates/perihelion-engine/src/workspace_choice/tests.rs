@@ -1062,3 +1062,20 @@ fn a_new_chat_that_cannot_be_made_leaves_none() {
             .is_err()
     );
 }
+
+#[test]
+fn a_chat_made_on_a_branch_works_in_that_worktree() {
+    let (tmp, engine, project) = demo();
+    let root = Path::new(&project.root_path);
+    let path = tmp.path().join("side");
+    git(
+        root,
+        &["worktree", "add", "-b", "side", path.to_str().unwrap()],
+    );
+    let path = path.canonicalize().unwrap().display().to_string();
+    let thread = engine
+        .create_thread_in_worktree(&project.id, "New chat", path.clone(), Some("side".into()))
+        .unwrap();
+    assert_eq!(thread.worktree_path, Some(path));
+    assert_eq!(thread.branch.as_deref(), Some("side"));
+}
