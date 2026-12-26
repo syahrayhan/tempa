@@ -1040,6 +1040,7 @@ impl SettingsView {
         ));
         vec![
             self.section(&look, Group::Git, tools),
+            self.section(&look, Group::Hosts, self.source_hosts_rows(&look, cx)),
             self.section(&look, Group::Github, self.github_section(&look, cx)),
             self.section(&look, Group::Repositories, repositories),
             self.section(&look, Group::Writing, writing),

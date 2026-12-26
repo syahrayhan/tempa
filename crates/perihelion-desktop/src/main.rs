@@ -223,6 +223,8 @@ fn main() {
             ))
         }
     };
+    // So that a link to a Forgejo or Gitea server is known before a project of it is opened.
+    std::thread::spawn(perihelion_git::refresh_sign_ins);
     // What an earlier run left: sign-in copies first, then the history of
     // agents refused since it was read.
     engine.sweep_sign_in_copies();

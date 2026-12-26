@@ -628,6 +628,7 @@ pub fn merge_settings(
             || key == "secret_provider"
             || key == "otlp"
             || key == "github_logins"
+            || key == "bitbucket"
         {
             continue;
         }
@@ -1025,6 +1026,11 @@ pub struct AppSettings {
     pub otlp: crate::diagnostics::OtlpExport,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
+    /// What Settings hold for Bitbucket, the tokens in the secret store; see
+    /// [`Engine::set_bitbucket`].
+    pub bitbucket: Vec<crate::EnvVar>,
+    /// Source hosts switched off in Settings; see [`Engine::apply_source_hosts`].
+    pub source_hosts_off: Vec<perihelion_git::PrHost>,
     /// Per provider scope; see [`Engine::set_instance`].
     pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
@@ -1221,6 +1227,8 @@ impl Default for AppSettings {
             managed_launch: false,
             otlp: Default::default(),
             github_logins: BTreeMap::new(),
+            bitbucket: Vec::new(),
+            source_hosts_off: Vec::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,

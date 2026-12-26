@@ -497,6 +497,11 @@ fn auth_command(args: &[&str]) -> Command {
 }
 
 fn run_auth(mut cmd: Command) -> Result<Option<std::process::Output>> {
+    if crate::forge::is_off(crate::PrHost::GitHub) {
+        return Err(Error::InvalidInput(
+            "GitHub is switched off in Settings \u{2192} Source control.".to_owned(),
+        ));
+    }
     match run_with_input(&mut cmd, None, AUTH_TIMEOUT, 1024 * 1024) {
         Ok(out) => Ok(Some(out)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
