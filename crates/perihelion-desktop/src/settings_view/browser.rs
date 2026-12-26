@@ -252,7 +252,10 @@ impl SettingsView {
                 managed_note(locked, url),
             ));
         }
-        rows.splice(0..0, self.browser_profile_rows(&look, cx));
+        // Profiles belong to the computer, not to a project.
+        if self.scoped().is_none() {
+            rows.splice(0..0, self.browser_profile_rows(&look, cx));
+        }
         vec![(
             Group::Browser,
             section_with_action(&look, Group::Browser.title(), None, card(&look, rows)),

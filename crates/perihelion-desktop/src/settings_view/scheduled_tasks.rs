@@ -124,12 +124,20 @@ impl SettingsView {
             .icon(IconName::Plus)
             .label("New task")
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_task_dialog(ScheduledTask::default(), window, cx)
+                let task = ScheduledTask {
+                    project_id: this.scoped().cloned(),
+                    ..ScheduledTask::default()
+                };
+                this.open_task_dialog(task, window, cx)
             }))
             .into_any_element();
         let muted = look.muted;
         let now = now_ms();
-        let rows: Vec<AnyElement> = match self.tasks.clone() {
+        let mut shown = self.tasks.clone();
+        if let (Some(tasks), Some(project)) = (&mut shown, self.scoped()) {
+            tasks.retain(|task| task.project_id.as_ref() == Some(project));
+        }
+        let rows: Vec<AnyElement> = match shown {
             // Not read yet: no examples that a saved task would replace.
             None => Vec::new(),
             Some(tasks) if tasks.is_empty() => self.empty_tasks(look, cx),

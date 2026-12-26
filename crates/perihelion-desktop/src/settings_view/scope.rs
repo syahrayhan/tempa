@@ -48,6 +48,8 @@ pub(super) struct Scope {
     /// The picked project; `None` for all projects. A removed one stays
     /// picked, so that nothing meant for it reaches the others.
     pub(super) project: Option<ProjectId>,
+    /// The layers icons of the page being drawn.
+    pub(super) marks: Option<Rc<scope_rows::Marks>>,
     menu: Entity<ComboboxState<SearchableVec<Pick>>>,
     listed: Vec<Pick>,
     _picked: Subscription,
@@ -72,6 +74,7 @@ impl Scope {
         );
         Self {
             project: None,
+            marks: None,
             menu,
             listed: Vec::new(),
             _picked: picked,
@@ -213,14 +216,18 @@ impl SettingsView {
         if self.scoped().is_none() {
             return sections;
         }
-        let why = if self.scope_name().is_none() {
+        let gone = self.scope_name().is_none();
+        let why = if gone {
             "This project is no longer available. Pick another one above."
         } else {
             "These settings are the same for all projects. Pick All projects above to change them."
         };
         sections
             .into_iter()
-            .map(|(group, _)| {
+            .map(|(group, body)| {
+                if !gone && rows_per_project(group) {
+                    return (group, body);
+                }
                 let notice = div()
                     .px_4()
                     .py_3()
@@ -236,6 +243,28 @@ impl SettingsView {
             })
             .collect()
     }
+}
+
+/// The sections made of rows, each of which says itself whether a project can
+/// change it, and the lists a picked project filters.
+fn rows_per_project(group: Group) -> bool {
+    matches!(
+        group,
+        Group::Threads
+            | Group::UsageLimits
+            | Group::Settle
+            | Group::Titles
+            | Group::NewWorktrees
+            | Group::Branches
+            | Group::Cleanup
+            | Group::Git
+            | Group::Repositories
+            | Group::Browser
+            | Group::Labs
+            | Group::OwnTools
+            | Group::ScheduledTasks
+            | Group::Archived
+    )
 }
 
 #[cfg(test)]
