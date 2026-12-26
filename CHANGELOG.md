@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
 - Drag from Settle, Bring back or Wake over other rows to act on several threads at once.
+- "Triage an issue" in the command palette opens a chat without a project, with a playbook attached, so your own agent can look into a Perihelion problem and help report it.
 - Pull requests have an Artifacts tab with the files their workflow runs made; pictures and HTML pages can be opened.
 - Approve the waiting workflows of a pull request from a fork, after a question that says whose code runs.
 - React to a pull request and its comments, and edit your own comments.

@@ -1145,6 +1145,7 @@ impl Workspace {
             PaletteEvent::NewChat => self.new_chat(window, cx),
             PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
+            PaletteEvent::TriageIssue => self.triage_issue(window, cx),
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)

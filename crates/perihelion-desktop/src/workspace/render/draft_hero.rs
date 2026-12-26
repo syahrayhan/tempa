@@ -388,7 +388,10 @@ impl Workspace {
             .gap_2()
             .map(|hero| {
                 let picker = div().min_w_0().max_w_full().child(picker);
-                if scratch {
+                if scratch && self.is_triage_draft() {
+                    hero.child(ask("What went wrong?"))
+                        .child(below(self.render_triage_line(cx)))
+                } else if scratch {
                     hero.child(ask("What should we work on?"))
                         .child(below(picker.into_any_element()))
                 } else if one_line {
