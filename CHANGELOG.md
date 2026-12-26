@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Browser profiles: separate cookies and logins, a default and an Incognito profile, and cookie import from Chromium browsers, Safari, Firefox and Zen.
+- Record the browser pane to a video, with optional key and mouse press overlays.
+- Resize the browser viewport by dragging its edges and corners.
 - New Claude chats start with Claude in Chrome on when its extension is installed.
 - On the Welcome page, an installed agent goes straight to its sign-in.
 - Pictures returned by tool calls show in the chat, open larger and can be saved.

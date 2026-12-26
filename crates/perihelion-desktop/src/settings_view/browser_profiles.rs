@@ -4,7 +4,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable as _, Sizable as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -411,12 +410,9 @@ impl SettingsView {
                     "Its cookies and logins are deleted. A page open in this profile moves to \
                      the default profile.",
                 )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Remove profile and data")
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true),
-                )
+                .confirm()
+                .ok_text("Remove profile and data")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.remove_profile(id.clone(), cx));
                     true
