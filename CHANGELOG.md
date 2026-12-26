@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Find in the terminal (`Cmd+F`, elsewhere `Ctrl+Shift+F`) and in PDF previews.
 - F6 reaches the toasts.
 - Browser profiles: separate cookies and logins, a default and an Incognito profile, and cookie import from Chromium browsers, Safari, Firefox and Zen.
 - Record the browser pane to a video, with optional key and mouse press overlays.
@@ -215,6 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Find in thread counts, marks and steps through every occurrence instead of messages.
 - Notices are now toasts at the top right. They stack, time out, pause under the pointer, and close with ×, Escape or a swipe.
 - Errors show a title and reason, with "Copy error" and "Show more". Failed git steps stay until dismissed.
 - Restore defaults now resets "Start from remote".
