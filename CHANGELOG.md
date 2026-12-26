@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approve the waiting workflows of a pull request from a fork, after a question that says whose code runs.
 - React to a pull request and its comments, and edit your own comments.
 - Rename a project in its settings.
+- Settings → Devices takes a machine over SSH as a source; its simulators, emulators and phones appear in the device panel.
+- Settings → Devices takes a Simlock pool; its devices can be leased and returned.
+- The device list shows each source's devices, and a source that fails does not hide the others.
 - Read aloud can pause, change speed, and start from a word or from selected text of a reply.
 - The Edit menu has Start Speaking and Stop Speaking (macOS).
 - A side chat links back to the message it was opened from.

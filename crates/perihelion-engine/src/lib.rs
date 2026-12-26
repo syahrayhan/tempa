@@ -271,9 +271,13 @@ pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
     AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
     Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
-    DeviceSettings, Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess, Listing,
-    Orientation as DeviceOrientation, Permission as DevicePermission, Platform, ScreenFrame,
-    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
+    DeviceSettings, DeviceSource, DeviceSourceKind, Devices, Env as DeviceEnv, Fold as DeviceFold,
+    HostReport, HubAccess, LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing,
+    MachineGateway as DeviceMachineGateway, Orientation as DeviceOrientation,
+    Permission as DevicePermission, Platform, PlatformAvailability, ScreenFrame,
+    SourceListing as DeviceSourceListing, SourceState as DeviceSourceState,
+    SourceStatus as DeviceSourceStatus, TextSize as DeviceTextSize, Toggle as DeviceToggle,
+    ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
