@@ -253,6 +253,12 @@ struct ActiveViewer {
     _load: Task<()>,
 }
 
+/// Whether `path` is a video the viewer can hand to the player.
+fn plays(path: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && crate::preview_view::detect_preview_kind(path) == crate::preview_view::PreviewKind::Video
+}
+
 pub(super) fn file_name(file: &str) -> String {
     Path::new(file)
         .file_name()
@@ -286,6 +292,11 @@ impl DraftAttachmentPreviews {
 
     pub(super) fn has_viewer(&self) -> bool {
         self.viewer.is_some() || self.media.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn media_viewer(&self) -> Option<Entity<MediaViewer>> {
+        self.media.as_ref().map(|(_, viewer)| viewer.clone())
     }
 
     pub(super) fn set_media(&mut self, media: (DialogId, Entity<MediaViewer>)) {
@@ -639,6 +650,14 @@ impl Workspace {
             return self.open_draft_pictures(file, window, cx);
         }
         let Some(open) = &self.open else { return };
+        // As for a sent one, only a file picked, dropped or pasted here is read.
+        if plays(Path::new(file))
+            && let Some(origin) = self.attachment_origins.get(file)
+            && let Some(locator) = record_attachment(origin, &open.workdir)
+        {
+            let (workdir, draft) = (open.workdir.clone(), Some(file.to_owned()));
+            return self.open_video(file_name(file), locator, workdir, None, draft, window, cx);
+        }
         let scope = ViewerScope {
             thread: open.thread.id.clone(),
             workdir: open.workdir.clone(),
@@ -691,6 +710,11 @@ impl Workspace {
         if image_format(Path::new(&locator.relative_path)).is_some() {
             return self.open_sent_pictures(item, created_at, ix, window, cx);
         }
+        if plays(Path::new(&locator.relative_path)) {
+            let (name, workdir) = (safe_label(&entry.name), open.workdir.clone());
+            let item = Some((item.clone(), created_at));
+            return self.open_video(name, locator, workdir, item, None, window, cx);
+        }
         let scope = ViewerScope {
             thread: thread.clone(),
             workdir: open.workdir.clone(),
@@ -716,6 +740,13 @@ impl Workspace {
             return self.open_answer_picture(item, created_at, path, window, cx);
         }
         let Some(open) = &self.open else { return };
+        let name = safe_label(&file_name(&path.to_string_lossy()));
+        if plays(&path)
+            && let Some((locator, folder)) = kept_file(&path)
+        {
+            let item = Some((item.clone(), created_at));
+            return self.open_video(name, locator, folder, item, None, window, cx);
+        }
         let scope = ViewerScope {
             thread: open.thread.id.clone(),
             workdir: open.workdir.clone(),
@@ -724,7 +755,6 @@ impl Workspace {
                 created_at,
             },
         };
-        let name = safe_label(&file_name(&path.to_string_lossy()));
         self.show_attachment_viewer(scope, name, ViewerLoad::Kept(path), window, cx);
     }
 

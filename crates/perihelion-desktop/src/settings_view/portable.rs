@@ -987,6 +987,7 @@ mod tests {
                 for chord in ["mod-f13", "mod-f14"] {
                     let edit = Edit::Add {
                         chord: chord.into(),
+                        when: item.default_when(),
                     };
                     keybindings_file::change(&engine, *item, edit, app).unwrap();
                 }

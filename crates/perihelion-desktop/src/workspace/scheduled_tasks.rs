@@ -205,9 +205,9 @@ impl Workspace {
             // What a new chat starts with, whatever the composer shows now.
             None => {
                 let off = self.engine.providers_off(&project).ok()?;
-                let agent = self
-                    .agents
-                    .get(default_agent_ix(&self.settings, &self.agents, &off))
+                let agents = self.agents_for(&project);
+                let agent = agents
+                    .get(default_agent_ix(&self.settings, &agents, &off))
                     .filter(|agent| agent.available && !agent.needs_account)
                     .filter(|agent| !off.contains(&agent.provider))?;
                 (agent.clone(), None)

@@ -43,19 +43,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let query = query.trim();
+        // The project need not be the open one.
+        let agents = self.agents_for(project_id);
+        let off = self.engine.providers_off(project_id).unwrap_or_default();
+        let on = |agent: &&AgentChoice| !off.contains(&agent.provider);
         let agent = if query.is_empty() {
             (self.agents.get(self.agent_ix))
-                .filter(|agent| !self.off_here(agent))
+                .map(AgentChoice::provider_scope)
+                .and_then(|scope| agents.iter().find(|a| a.provider_scope() == scope))
+                .filter(|agent| on(agent) && agent.enabled)
                 .cloned()
         } else {
-            let choices: Vec<(String, String)> = self
-                .agents
+            let choices: Vec<(String, String)> = agents
                 .iter()
-                .filter(|agent| can_compare(agent) && !self.off_here(agent))
+                .filter(|agent| can_compare(agent) && on(agent))
                 .map(|agent| (agent.id.clone(), agent.label.to_string()))
                 .collect();
             pick_by_name(&choices, query)
-                .and_then(|id| self.agents.iter().find(|agent| agent.id == id).cloned())
+                .and_then(|id| agents.iter().find(|agent| agent.id == id).cloned())
         };
         let Some(agent) = agent else {
             self.notice = Some(format!("No usable agent matches \"{query}\".").into());

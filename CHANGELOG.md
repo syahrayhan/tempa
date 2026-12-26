@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agents can hand tasks to other agents and are woken when those finish. A child agent never gets more permissions than its parent.
 - Agents can interrupt, configure, organize and rename chats, queue messages in them, and answer the questions other chats ask.
 - Agents can schedule tasks, move their chat to a new worktree, show you a message while they work, and return data.
+- Add to chat in the menu of a terminal puts the selected lines in the draft.
+- The Keybindings page can add a keybinding, build its condition and warn about clashes.
+- Dragging a selected thread to the composer attaches all selected threads.
+- A file preview has an Add to chat button.
+- A video sent or drafted in a chat opens in the media viewer and plays (macOS).
+- Settings can apply to all projects or to one, with where each value comes from and a reset.
+- A project can turn an agent, an MCP server or a skill off or on, and add its own MCP server.
 - Pull requests on Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: read, create, review and merge them as far as the host allows.
 - Issues on Forgejo and Gitea.
 - Settings → Source control has a row per host with its sign-in state and a switch; Bitbucket tokens are saved there in the Keychain.

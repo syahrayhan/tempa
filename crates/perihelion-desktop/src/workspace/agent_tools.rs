@@ -142,14 +142,25 @@ impl Workspace {
         for index in 0..self.agents.len() {
             self.load_kept_models(index);
         }
-        let agents = self
-            .agents
+        // As the target's project may use them, which need not be the open one.
+        let project = self.engine.store().get_thread(target).ok().flatten();
+        let (agents, off) = match project.map(|thread| thread.project_id) {
+            Some(project) => (
+                self.agents_for(&project),
+                self.engine.providers_off(&project).unwrap_or_default(),
+            ),
+            None => Default::default(),
+        };
+        let agents = agents
             .iter()
             .map(|choice| AgentEntry {
                 id: choice.provider_scope(),
                 provider: choice.provider.clone(),
                 label: choice.label.clone(),
-                available: choice.enabled && choice.available && !choice.needs_account,
+                available: choice.enabled
+                    && choice.available
+                    && !choice.needs_account
+                    && !off.contains(&choice.provider),
                 models: self.known_models(choice),
                 options: self
                     .kept_options(&catalog_scope(choice))
@@ -267,6 +278,18 @@ mod tests {
                 let catalog = this.agent_catalog(&ids[0], &ids[0]);
                 assert_eq!(catalog.agents.len(), this.agents.len());
                 assert!(catalog.agents.iter().all(|a| !a.id.is_empty()));
+                // One that the chat's project turns off is not offered there.
+                let project = this.open.as_ref().unwrap().project.id.clone();
+                this.agents[0].available = true;
+                let first = this.agents[0].clone();
+                let offered = |this: &mut super::Workspace| {
+                    this.agent_catalog(&ids[0], &ids[0]).agents[0].available
+                };
+                assert!(offered(this));
+                this.engine
+                    .set_project_agent(&project, &first.provider, false)
+                    .unwrap();
+                assert!(!offered(this));
             });
         })
         .unwrap();

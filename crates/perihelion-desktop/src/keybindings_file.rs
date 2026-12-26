@@ -226,6 +226,11 @@ pub(crate) enum Edit {
     },
     Add {
         chord: String,
+        when: Option<When>,
+    },
+    /// Takes the rule of the row out, so the default is back once none is left.
+    Remove {
+        old: KeyRule,
     },
     Unassign {
         old: Option<KeyRule>,
@@ -309,12 +314,15 @@ fn edit_entries(entries: &mut Vec<Value>, item: Shortcut, edit: Edit) -> Result<
             let ix = at(entries, &old)?;
             rewrite(&mut entries[ix], entry(&old.chord, when));
         }
-        Edit::Add { chord } => {
+        Edit::Add { chord, when } => {
             if !entries.iter().any(|entry| ours(entry).is_some()) {
                 entries.extend(defaults(&default_when));
             }
             entries.retain(|entry| !ours(entry).is_some_and(|rule| keybindings::is_off(&rule)));
-            entries.push(entry(&chord, default_when));
+            entries.push(entry(&chord, when));
+        }
+        Edit::Remove { old } => {
+            entries.remove(at(entries, &old)?);
         }
         Edit::Unassign { old } => {
             let others = (entries.iter())
@@ -573,8 +581,15 @@ mod tests {
             change(&engine, item("chat.new"), Edit::Reset, app).unwrap();
             assert_eq!(entries(&engine).len(), 1);
             let chord = "mod-shift-y".to_owned();
-            change(&engine, item("chat.new"), Edit::Add { chord }, app).unwrap();
+            let when = item("chat.new").default_when();
+            change(&engine, item("chat.new"), Edit::Add { chord, when }, app).unwrap();
             assert_eq!(keybindings::rules_of(item("chat.new"), rules(app)).len(), 3);
+            // Taking the rules out one by one brings the default back.
+            while let Some(old) = keybindings::rules_of(item("chat.new"), rules(app)).pop() {
+                let old = old.clone();
+                change(&engine, item("chat.new"), Edit::Remove { old }, app).unwrap();
+            }
+            assert!(keybindings::rules_of(item("chat.new"), rules(app)).is_empty());
         });
     }
 }
