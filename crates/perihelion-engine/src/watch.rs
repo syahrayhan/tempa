@@ -519,6 +519,7 @@ impl Engine {
                 continue;
             };
             let read = pr_detail_in(Path::new(&dir), Some(&item.repo), item.number).and_then(|d| {
+                self.note_pull(thread_id, &url, |seen| seen.take_detail(&d));
                 let activity = pr_activity(Path::new(&dir), &item.repo, item.number)?;
                 Ok(snapshot(&d, &activity))
             });

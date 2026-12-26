@@ -106,8 +106,20 @@ impl ReviewView {
         }
     }
 
-    fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        cx.emit(ReviewEvent::OpenFile(self.root.join(path)));
+    pub(super) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let path = match self.all_repositories {
+            // Its first folder names the repository.
+            true => path.split_once('/').and_then(|(name, rest)| {
+                let at = scope::folder_names(&self.repositories)
+                    .iter()
+                    .position(|folder| folder == name)?;
+                Some(self.repositories[at].1.join(rest))
+            }),
+            false => Some(self.root.join(path)),
+        };
+        if let Some(path) = path {
+            cx.emit(ReviewEvent::OpenFile(path));
+        }
     }
 
     fn toggle_file(&mut self, path: &str, cx: &mut Context<Self>) {

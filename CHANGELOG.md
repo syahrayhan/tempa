@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Linked items tab in the right panel: a chat's pull requests and issues, stacked by branch, with sort, watch, link and unlink.
+- A chat with several repositories shows the changes of a turn by repository, and the diff panel has an "All repositories" view.
 - An agent's own subagents show as read-only chats, and their approval requests appear in the parent with their name.
 - A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
 - Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.

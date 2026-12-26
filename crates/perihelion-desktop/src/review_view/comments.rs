@@ -170,6 +170,10 @@ impl ReviewView {
 
     /// `diff` with the comments of this scope under their lines.
     pub(super) fn with_comment_boxes(&self, diff: Diff, cx: &mut Context<Self>) -> Diff {
+        // A comment belongs to one repository, so it is made there.
+        if self.all_repositories {
+            return diff;
+        }
         let section = self.section().0;
         let saved: Rc<Vec<ReviewComment>> = Rc::new(
             self.comments

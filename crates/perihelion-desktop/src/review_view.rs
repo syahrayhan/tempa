@@ -242,6 +242,8 @@ pub struct ReviewView {
     /// The repositories of a multi-repo project, by name, with the checkout
     /// this chat uses in each. Empty for a single repository.
     repositories: Vec<(SharedString, PathBuf)>,
+    /// One turn of every repository at once, read only.
+    all_repositories: bool,
     phase: Phase,
     changes: Arc<Vec<FileChange>>,
     /// Path of the selected file, relative to the repository root.
@@ -405,6 +407,7 @@ impl ReviewView {
             refreshing: false,
             reverting: false,
             repositories: Vec::new(),
+            all_repositories: false,
             commit_message,
             writer: None,
             generating: None,
@@ -461,6 +464,7 @@ impl ReviewView {
         self.shown = Shown::nothing(self.scope.clone());
         self.reveal = None;
         self.closed_folders.clear();
+        self.all_repositories = false;
         self.clear_changes(cx);
         self.committing = false;
         self.commit_status = None;
@@ -489,6 +493,9 @@ impl ReviewView {
 
     /// The repository a git step acts on, named when the project has several.
     fn git_repository(&self) -> Option<&SharedString> {
+        if self.all_repositories {
+            return None;
+        }
         self.repositories
             .iter()
             .find(|(_, path)| *path == self.worktree)
@@ -506,7 +513,8 @@ impl ReviewView {
     /// Shows the changes of another repository of the project. Refused while
     /// an edit is unsaved, so nothing typed is lost.
     fn switch_repository(&mut self, worktree: PathBuf, cx: &mut Context<Self>) {
-        if worktree == self.worktree || self.unsaved_edit_blocks("switching repositories", cx) {
+        let same = worktree == self.worktree && !self.all_repositories;
+        if same || self.unsaved_edit_blocks("switching repositories", cx) {
             return;
         }
         if self.committing {
@@ -516,6 +524,43 @@ impl ReviewView {
             return;
         }
         self.set_worktree(worktree, cx);
+    }
+
+    /// Shows a turn of every repository at once: the one on show, or the latest.
+    pub(crate) fn show_all_repositories(&mut self, cx: &mut Context<Self>) {
+        if self.all_repositories
+            || self.repositories.len() < 2
+            || self.unsaved_edit_blocks("switching repositories", cx)
+        {
+            return;
+        }
+        if !self.scope.of_a_turn() {
+            self.scope = DiffScope::LatestTurn;
+        }
+        self.all_repositories = true;
+        self.reset_editor();
+        self.clear_changes(cx);
+        self.load_changes(cx);
+    }
+
+    /// Goes to `path` of the latest turn in the repository `worktree`.
+    pub(crate) fn show_turn_change(&mut self, worktree: &Path, path: &str, cx: &mut Context<Self>) {
+        self.switch_repository(worktree.to_path_buf(), cx);
+        if self.worktree != worktree || self.all_repositories {
+            return;
+        }
+        self.set_scope(DiffScope::LatestTurn, cx);
+        if self.scope != DiffScope::LatestTurn {
+            return;
+        }
+        if self.hide_tests && is_test_path(path) {
+            self.hide_tests = false;
+            self.install_files(cx);
+        }
+        self.reveal = Some(path.to_string());
+        if !self.refreshing {
+            self.load_changes(cx);
+        }
     }
 
     #[cfg(test)]
@@ -702,10 +747,17 @@ impl ReviewView {
         let (scope, thread) = (self.scope.clone(), self.thread.clone());
         let facts_thread = thread.clone();
         let ignore_whitespace = self.ignore_whitespace;
+        // Only turns are the same thing in every repository.
+        self.all_repositories &= self.scope.of_a_turn();
+        let all = self.all_repositories.then(|| self.repositories.clone());
         self._changes_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    scope::read_scope(&worktree, thread.as_deref(), &scope, ignore_whitespace)
+                    let thread = thread.as_deref();
+                    match all {
+                        Some(all) => scope::read_all(&all, thread, &scope, ignore_whitespace),
+                        None => scope::read_scope(&worktree, thread, &scope, ignore_whitespace),
+                    }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| this.install_changes(revision, result, cx));
@@ -756,6 +808,9 @@ impl ReviewView {
                 self.shown = read.shown;
                 self.root = read.root;
                 self.phase = Phase::Ready;
+                if !read.unread.is_empty() {
+                    self.action_error = Some(format!("Not shown: {}", read.unread).into());
+                }
                 match read.diff {
                     Ok(diff) => {
                         self.diff_error = None;
@@ -1208,6 +1263,9 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.all_repositories {
+            return;
+        }
         let owner = cx.entity().downgrade();
         let place = self
             .git_repository()
@@ -2809,6 +2867,109 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn all_repositories_shows_one_turn_of_each_and_only_reads(cx: &mut gpui_kit::TestAppContext) {
+        let (app, lib) = (feature_repo(), feature_repo());
+        for repo in [&app, &lib] {
+            perihelion_git::create_checkpoint(repo.path(), "run-1 t").unwrap();
+            std::fs::write(repo.path().join("a.txt"), "turn\n").unwrap();
+        }
+        let (window, view) = open_review(app.path(), cx);
+        cx.update_window(window, |_, _, app_cx| {
+            view.update(app_cx, |review, cx| {
+                review.set_thread("t", cx);
+                let repositories = vec![
+                    ("app".into(), app.path().to_path_buf()),
+                    ("lib".into(), lib.path().to_path_buf()),
+                ];
+                review.set_repositories(repositories, cx);
+                review.show_all_repositories(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        view.update(cx, |review, cx| {
+            let paths: Vec<_> = review.changes.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, ["app/a.txt", "lib/a.txt"]);
+            assert_eq!(review.files.len(), 2);
+            assert!(!review.can_edit(&review.changes[0]));
+            assert!(!review.shown.against_head());
+            // Another comparison is one repository's again.
+            review.set_scope(DiffScope::Uncommitted, cx);
+            assert!(!review.all_repositories);
+        });
+        cx.run_until_parked();
+        view.update(cx, |review, cx| {
+            assert_eq!(review.changes[0].path, "a.txt");
+            review.show_all_repositories(cx);
+            review.show_turn_change(lib.path(), "a.txt", cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |review, _| {
+            assert!(!review.all_repositories);
+            assert_eq!(review.worktree, lib.path());
+            assert_eq!(review.selected.as_deref(), Some("a.txt"));
+            assert_eq!(review.scope, DiffScope::LatestTurn);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn all_repositories_survives_a_missing_one_and_equal_names(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (app, lib) = (feature_repo(), feature_repo());
+        for repo in [&app, &lib] {
+            perihelion_git::create_checkpoint(repo.path(), "run-1 t").unwrap();
+            std::fs::write(repo.path().join("a.txt"), "turn\n").unwrap();
+        }
+        let gone = app.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let (window, view) = open_review(app.path(), cx);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        let _watch = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ReviewEvent, _| {
+                if let ReviewEvent::OpenFile(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+        });
+        cx.update_window(window, |_, _, app_cx| {
+            view.update(app_cx, |review, cx| {
+                review.set_thread("t", cx);
+                let repositories = vec![
+                    ("api".into(), app.path().to_path_buf()),
+                    ("api".into(), lib.path().to_path_buf()),
+                    ("gone".into(), gone),
+                ];
+                review.set_repositories(repositories, cx);
+                review.show_all_repositories(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app_cx| {
+            view.update(app_cx, |review, cx| {
+                let paths: Vec<_> = review.changes.iter().map(|c| c.path.as_str()).collect();
+                assert_eq!(paths, ["api/a.txt", "api-2/a.txt"]);
+                let error = review.action_error.clone().unwrap();
+                assert!(error.starts_with("Not shown: gone: "), "{error}");
+                review.open_file("api/a.txt", cx);
+                review.open_file("api-2/a.txt", cx);
+                // A restore would have to guess the repository.
+                let checkpoint = review.facts.checkpoints[0].clone();
+                review.confirm_restore_checkpoint(checkpoint, window, cx);
+            });
+            assert!(!window.has_active_dialog(app_cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            *opened.borrow(),
+            [app.path().join("a.txt"), lib.path().join("a.txt")]
+        );
     }
 
     #[gpui_kit::test]

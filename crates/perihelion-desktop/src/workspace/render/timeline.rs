@@ -4,6 +4,7 @@
 use super::*;
 use crate::change_tree::{Change, change_rows, diff_stat};
 use gpui_kit::component::{button::ButtonCustomVariant, shimmer::ShimmerText};
+use perihelion_engine::RepoTurnChanges;
 use transcript_actions::TraceLine;
 
 /// The widest a user's message bubble grows, as a share of the chat column.
@@ -640,7 +641,8 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// The files the chat changed, as a tree with a way into the diff.
+    /// The files the chat changed, as a tree with a way into the diff. A chat with
+    /// several repositories shows the latest turn's, under each repository's name.
     pub(super) fn render_changes_card(
         &self,
         open: &OpenThread,
@@ -648,19 +650,129 @@ impl Workspace {
     ) -> AnyElement {
         const SHOWN: usize = 40;
         let palette = theme::palette(cx);
-        let count = open.changes.len();
-        let changes: Vec<Change<'_>> = open
-            .changes
-            .iter()
-            .map(|change| (change.path.as_str(), change.additions, change.deletions))
-            .collect();
-        let (additions, deletions) = changes.iter().fold((0, 0), |(a, d), change| {
-            (a + u64::from(change.1), d + u64::from(change.2))
+        // Each group's repository, or none for a chat with one, and its files.
+        let groups: Vec<(Option<&RepoTurnChanges>, &[perihelion_git::FileChange])> =
+            match &open.repo_changes {
+                Some(repos) => repos
+                    .iter()
+                    .map(|repo| (Some(repo), repo.changes.as_slice()))
+                    .collect(),
+                None => vec![(None, open.changes.as_slice())],
+            };
+        let files = || groups.iter().flat_map(|(_, changes)| changes.iter());
+        let count = files().count();
+        let (additions, deletions) = files().fold((0, 0), |(a, d), change| {
+            (
+                a + u64::from(change.additions),
+                d + u64::from(change.deletions),
+            )
         });
         let all = open.changes_expanded;
-        let unfolded = |path: &str| all != open.change_folders.contains(path);
-        let rows = change_rows(&changes, &unfolded);
-        let hidden = rows.len().saturating_sub(SHOWN);
+        let mut lines: Vec<AnyElement> = Vec::new();
+        let mut hidden = 0;
+        for (group, (repo, changes)) in groups.iter().enumerate() {
+            let changes: Vec<Change<'_>> = changes
+                .iter()
+                .map(|change| (change.path.as_str(), change.additions, change.deletions))
+                .collect();
+            // Folders of one name in two repositories fold apart.
+            let key = |path: &str| match repo {
+                Some(repo) => format!("{}\n{path}", repo.root.display()),
+                None => path.to_owned(),
+            };
+            let unfolded = |path: &str| all != open.change_folders.contains(&key(path));
+            if let Some(repo) = repo {
+                let (a, d) = changes.iter().fold((0, 0), |(a, d), change| {
+                    (a + u64::from(change.1), d + u64::from(change.2))
+                });
+                lines.push(
+                    h_flex()
+                        .id(("change-repository", group))
+                        .test_support()
+                        .h(px(28.))
+                        .w_full()
+                        .px_2p5()
+                        .gap_2()
+                        .text_xs()
+                        .font_medium()
+                        .child(Icon::new(IconName::FolderGit2).size(px(14.)))
+                        .child(div().flex_1().min_w_0().truncate().child(repo.name.clone()))
+                        .child(diff_stat(a, d, cx))
+                        .into_any_element(),
+                );
+            }
+            let root = repo.map(|repo| repo.root.clone());
+            let rows = change_rows(&changes, &unfolded);
+            let room = SHOWN.saturating_sub(lines.len());
+            hidden += rows.len().saturating_sub(room);
+            lines.extend(rows.into_iter().take(room).map(|row| {
+                let opened = unfolded(&row.path);
+                let (path, folder, root) = (row.path.clone(), row.folder, root.clone());
+                let folded = key(&row.path);
+                Row::new(
+                    h_flex(),
+                    SharedString::from(format!("change-{folded}")),
+                    palette.surface.opacity(0.),
+                    cx.theme().accent,
+                )
+                .h(px(28.))
+                .w_full()
+                .pl(px(10. + 16. * row.depth as f32))
+                .pr_2p5()
+                .gap_2()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !folder {
+                        this.open_review(window, cx);
+                        if let (Some((review, _)), Some(open)) = (&this.review, &this.open) {
+                            review.update(cx, |view, cx| match &root {
+                                Some(root) => view.show_turn_change(root, &path, cx),
+                                None => view.show_change(&open.workdir, &path, cx),
+                            });
+                        }
+                        return;
+                    }
+                    if let Some(open) = &mut this.open {
+                        if !open.change_folders.remove(&folded) {
+                            open.change_folders.insert(folded.clone());
+                        }
+                        cx.notify();
+                    }
+                }))
+                .child(div().w(px(14.)).flex_none().when(folder, |cell| {
+                    cell.child(
+                        Icon::new(if opened {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(14.)),
+                    )
+                }))
+                .child(
+                    Icon::new(match (folder, opened) {
+                        (true, true) => IconName::FolderOpen,
+                        (true, false) => IconName::Folder,
+                        (false, _) => IconName::FileText,
+                    })
+                    .size(px(14.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(row.name),
+                )
+                .child(diff_stat(row.additions.into(), row.deletions.into(), cx))
+                .into_any_element()
+            }));
+        }
+        let by_repository = open.repo_changes.is_some();
         v_flex()
             .id("changes-card")
             .test_support()
@@ -706,73 +818,15 @@ impl Workspace {
                             .small()
                             .icon(IconName::FileDiff)
                             .label("Open diff")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_review(window, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_review(window, cx);
+                                if by_repository && let Some((review, _)) = &this.review {
+                                    review.update(cx, |view, cx| view.show_all_repositories(cx));
+                                }
+                            })),
                     ),
             )
-            .children(rows.into_iter().take(SHOWN).map(|row| {
-                let opened = unfolded(&row.path);
-                let (path, folder) = (row.path.clone(), row.folder);
-                Row::new(
-                    h_flex(),
-                    SharedString::from(format!("change-{}", row.path)),
-                    palette.surface.opacity(0.),
-                    cx.theme().accent,
-                )
-                .h(px(28.))
-                .w_full()
-                .pl(px(10. + 16. * row.depth as f32))
-                .pr_2p5()
-                .gap_2()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !folder {
-                        this.open_review(window, cx);
-                        if let (Some((review, _)), Some(open)) = (&this.review, &this.open) {
-                            review
-                                .update(cx, |view, cx| view.show_change(&open.workdir, &path, cx));
-                        }
-                        return;
-                    }
-                    if let Some(open) = &mut this.open {
-                        if !open.change_folders.remove(&path) {
-                            open.change_folders.insert(path.clone());
-                        }
-                        cx.notify();
-                    }
-                }))
-                .child(div().w(px(14.)).flex_none().when(folder, |cell| {
-                    cell.child(
-                        Icon::new(if opened {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(px(14.)),
-                    )
-                }))
-                .child(
-                    Icon::new(match (folder, opened) {
-                        (true, true) => IconName::FolderOpen,
-                        (true, false) => IconName::Folder,
-                        (false, _) => IconName::FileText,
-                    })
-                    .size(px(14.)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(row.name),
-                )
-                .child(diff_stat(row.additions.into(), row.deletions.into(), cx))
-            }))
+            .children(lines)
             .when(hidden > 0, |this| {
                 this.child(
                     div()
@@ -808,7 +862,55 @@ pub(super) fn thinking(cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::gpui::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::super::super::shortcuts::tests::window_with_chats;
     use super::*;
+
+    #[gpui_kit::gpui::test]
+    fn the_changes_card_groups_files_by_repository(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                let repo = |name: &str| RepoTurnChanges {
+                    name: name.into(),
+                    root: std::path::PathBuf::from(name),
+                    changes: vec![perihelion_git::FileChange {
+                        path: "README.md".into(),
+                        old_path: None,
+                        kind: perihelion_git::ChangeKind::Modified,
+                        additions: 1,
+                        deletions: 0,
+                        binary: false,
+                    }],
+                };
+                let open = view.open.as_mut().unwrap();
+                // The card closes a transcript, so there has to be one.
+                open.items = vec![Item {
+                    id: ItemId::generate(),
+                    thread_id: ids[0].clone(),
+                    run_id: None,
+                    run_ordinal: 1,
+                    session_id: None,
+                    kind: ItemKind::UserMessage,
+                    text: "Change both".into(),
+                    detail: None,
+                    status: ItemStatus::Completed,
+                    run_status: None,
+                    created_at: 0,
+                }];
+                open.repo_changes = Some(vec![repo("app"), repo("web")]);
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert!(window.try_find("changes-card").is_some());
+            assert!(window.try_find(("change-repository", 0_usize)).is_some());
+            assert!(window.try_find(("change-repository", 1_usize)).is_some());
+        })
+        .unwrap();
+    }
 
     #[test]
     fn durations_read_like_a_stopwatch() {
