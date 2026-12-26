@@ -16,7 +16,7 @@ use gpui_kit::{
     component::{WindowExt as _, dialog::DialogId},
 };
 use perihelion_core::{
-    SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
+    CapturedFrom, SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
 };
 use perihelion_engine::snapshots::SnapShotSource;
 use std::cell::{Cell, RefCell};
@@ -489,11 +489,7 @@ impl Workspace {
             });
             let tag = SharedString::from(format!("sent-attachment-{}-{ix}", item.id));
             if let Some(from) = &entry.captured {
-                let mut read = self.attachment_previews.sent.borrow_mut();
-                let source = (read.entry((item.id.clone(), ix)))
-                    .or_insert_with(|| Arc::new(sent_source(from)))
-                    .clone();
-                drop(read);
+                let source = self.sent_capture(&item.id, ix, from);
                 let key = format!("{}-{ix}", item.id);
                 let picture = match &entry.locator {
                     Some(locator) => {
@@ -597,6 +593,14 @@ impl Workspace {
         self.show_attachment_viewer(scope, file_name(file), load, snapshot, window, cx);
     }
 
+    /// The source of capture `ix` in the sent message `item`, read once.
+    fn sent_capture(&self, item: &ItemId, ix: usize, from: &CapturedFrom) -> Arc<SnapShotSource> {
+        (self.attachment_previews.sent.borrow_mut())
+            .entry((item.clone(), ix))
+            .or_insert_with(|| Arc::new(sent_source(from)))
+            .clone()
+    }
+
     fn open_sent_attachment(
         &mut self,
         thread: &ThreadId,
@@ -626,9 +630,9 @@ impl Workspace {
                 created_at,
             },
         };
-        let snapshot = entry.captured.as_ref().map(sent_source).map(|source| {
+        let snapshot = entry.captured.as_ref().map(|from| {
             let at = PictureAt::Sent(locator.clone(), scope.workdir.clone());
-            (Arc::new(source), at)
+            (self.sent_capture(item, ix, from), at)
         });
         let load = ViewerLoad::Sent(locator, scope.workdir.clone());
         let snapshot = snapshot.map(|(source, at)| self.snapshot_shown(source, Some(at), cx));
