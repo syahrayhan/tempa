@@ -253,8 +253,11 @@ pub use composer_text::{
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
-    AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
-    HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
+    AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
+    Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
+    DeviceSettings, Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess, Listing,
+    Orientation as DeviceOrientation, Permission as DevicePermission, Platform, ScreenFrame,
+    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
