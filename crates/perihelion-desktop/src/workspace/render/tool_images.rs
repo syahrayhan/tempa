@@ -3,14 +3,13 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{ObjectFit, StyledImage as _, Task, img};
 use image::ImageFormat;
 use perihelion_core::assistant_image::{TOOL_IMAGES, TOOL_IMAGES_KEY, ToolImage};
 
 use super::transcript_actions::TraceLine;
 use super::*;
-use crate::attachment_preview::{Picture, VIEW_EDGE, picture_of};
+use crate::attachment_preview::{Picture, picture_of};
 
 /// How tall a picture is in the chat, and the pixels it is decoded to.
 const ROW_HEIGHT: f32 = 256.;
@@ -91,75 +90,6 @@ fn named(item: &Item) -> Vec<&str> {
         .collect()
 }
 
-/// Saves the picture where the user says; `workspace` tells why it could not.
-fn save(image: ToolImage, workspace: WeakEntity<Workspace>, cx: &mut App) {
-    let extension = match image.mime.as_str() {
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        _ => "png",
-    };
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let downloads = home.map(|home| home.join("Downloads"));
-    let folder = downloads
-        .filter(|folder| folder.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
-    let chosen = cx.prompt_for_new_path(&folder, Some(&format!("image.{extension}")));
-    cx.spawn(async move |cx| {
-        let written = match chosen.await {
-            Ok(Ok(Some(target))) => cx
-                .background_spawn(async move { std::fs::write(target, &image.bytes) })
-                .await
-                .map_err(|error| error.to_string()),
-            Ok(Err(error)) => Err(error.to_string()),
-            _ => return,
-        };
-        if let Err(error) = written {
-            let _ = workspace.update(cx, |this, cx| {
-                this.fail("Couldn't save the image", error);
-                cx.notify();
-            });
-        }
-    })
-    .detach();
-}
-
-/// The picture at full view size, with the way to save it.
-fn open(
-    engine: Engine,
-    item: ItemId,
-    ix: usize,
-    workspace: WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let shown = cx.new(|cx| Shown::new(engine, item, ix, VIEW_EDGE, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let size = window.viewport_size();
-        let width = (size.width - px(64.)).clamp(px(280.), px(860.));
-        let height = (size.height - px(188.)).clamp(px(122.), px(570.));
-        let (save_from, workspace) = (shown.clone(), workspace.clone());
-        dialog
-            .title("Tool output image")
-            .w(width)
-            .child(div().h(height).w_full().child(shown.clone()))
-            .footer(
-                Button::new("save-tool-image")
-                    .outline()
-                    .small()
-                    .icon(IconName::Download)
-                    .label("Save image…")
-                    .on_click(move |_, _, cx| {
-                        let image = match &save_from.read(cx).picture {
-                            Some(Ok((_, image))) => image.clone(),
-                            _ => return,
-                        };
-                        save(image, workspace.clone(), cx);
-                    }),
-            )
-    });
-}
-
 impl Workspace {
     /// A tool step: one line, or one that opens onto the pictures it returned.
     pub(super) fn render_tool_step(
@@ -192,7 +122,7 @@ impl Workspace {
                 let shown = window.use_keyed_state(read, cx, move |window, cx| {
                     Shown::new(engine, id, ix, ROW_EDGE, window, cx)
                 });
-                let (engine, id) = (self.engine.clone(), item.id.clone());
+                let id = item.id.clone();
                 let workspace = cx.weak_entity();
                 Button::new(key)
                     .ghost()
@@ -205,8 +135,8 @@ impl Workspace {
                     .bg(theme::palette(cx).inset)
                     .child(shown)
                     .on_click(move |_, window, cx| {
-                        let (engine, id) = (engine.clone(), id.clone());
-                        open(engine, id, ix, workspace.clone(), window, cx)
+                        let _ = workspace
+                            .update(cx, |this, cx| this.open_tool_pictures(&id, ix, window, cx));
                     })
                     .into_any_element()
             })
