@@ -29,12 +29,15 @@ impl Workspace {
                     break;
                 };
                 cx.background_executor().timer(LOOK_EVERY).await;
+                let Ok(since) = this.update(cx, |_, cx| keybindings_file::generation(cx)) else {
+                    break;
+                };
                 let text = cx
                     .background_spawn(async move { perihelion_engine::keybindings_text(&path) })
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        keybindings_file::apply(&this.engine, text, cx)
+                        keybindings_file::apply_reading(&this.engine, since, text, cx)
                     })
                     .is_err()
                 {

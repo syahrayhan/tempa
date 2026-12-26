@@ -124,6 +124,14 @@ pub(crate) fn load(engine: &Engine, cx: &mut App) {
     }
 }
 
+/// [`apply`] for a reading started at `since`, a [`generation`]: one that a change has
+/// overtaken is older than the file, and the next reading has it right.
+pub(crate) fn apply_reading(engine: &Engine, since: u64, text: Text, cx: &mut App) {
+    if generation(cx) == since {
+        apply(engine, text, cx);
+    }
+}
+
 /// Takes `text` of the file if it is not the one in force.
 pub(crate) fn apply(engine: &Engine, mut text: Text, cx: &mut App) {
     if cx.try_global::<Loaded>().is_some_and(|it| it.text == text) {
@@ -371,6 +379,27 @@ mod tests {
         (keybindings::SHORTCUTS.iter())
             .find(|item| item.action.name() == name)
             .map(|item| item.id)
+    }
+
+    #[gpui_kit::test]
+    fn a_reading_older_than_a_change_is_dropped(cx: &mut TestAppContext) {
+        let (_dir, engine) = engine();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            write(&engine, "[]");
+            apply(&engine, keybindings_text(&path(&engine)), app);
+            // The poll has read, and Settings writes before the poll's text arrives.
+            let (since, old) = (generation(app), keybindings_text(&path(&engine)));
+            let item = keybindings::item_for("chat.new").unwrap();
+            let chord = "mod-shift-r".to_owned();
+            change(&engine, item, Edit::Key { old: None, chord }, app).unwrap();
+            apply_reading(&engine, since, old, app);
+            assert_eq!(rules(app).len(), 1);
+            // A reading with no change in between counts.
+            let since = generation(app);
+            apply_reading(&engine, since, Ok(Some("[]".into())), app);
+            assert!(rules(app).is_empty());
+        });
     }
 
     #[gpui_kit::test]
