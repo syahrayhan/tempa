@@ -574,7 +574,7 @@ impl ListPage {
             .chain(self.issues.iter().flat_map(|e| e.labels().iter().cloned()))
             .chain(filter.labels.iter().cloned())
             .collect();
-        labels.sort_by_key(|name| name.to_lowercase());
+        labels.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
         labels.dedup();
         let people: Vec<String> = self
             .choices

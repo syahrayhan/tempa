@@ -3,7 +3,7 @@
 //! as `t3 trace summary`, only reads the diagnostics files.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal as _, Read as _};
+use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ const USAGE: &str = "Usage:
   perihelion doctor [--fix]               Check the database; --fix reclaims space
   perihelion trace summary [--limit N]    Summarize local diagnostics: counts and latency
   perihelion mcp-server                   Serve MCP to an outside agent
+  perihelion --version                    Print the version
 
 MESSAGE - reads the message from standard input. With --wait the reply is printed:
 exit code 1 means the turn failed or was not run, 2 that it waits for you in the app.";
@@ -34,6 +35,7 @@ const WAIT_POLL: Duration = Duration::from_secs(1);
 #[derive(Debug, PartialEq)]
 enum Parsed {
     Help,
+    Version,
     Doctor {
         fix: bool,
     },
@@ -57,7 +59,16 @@ fn parse(
     let command = first.as_str();
     if !matches!(
         command,
-        "app" | "project" | "thread" | "doctor" | "trace" | "help" | "--help" | "-h"
+        "app"
+            | "project"
+            | "thread"
+            | "doctor"
+            | "trace"
+            | "help"
+            | "--help"
+            | "-h"
+            | "--version"
+            | "-V"
     ) {
         return None;
     }
@@ -123,6 +134,7 @@ fn parse_command(
     let id = |word: &str| word.to_owned();
     let command = match (command, words.as_slice()) {
         ("help" | "--help" | "-h", _) => return Ok(Parsed::Help),
+        ("--version" | "-V", _) => return Ok(Parsed::Version),
         ("doctor", []) => return Ok(Parsed::Doctor { fix }),
         ("trace", ["summary"]) => return Ok(Parsed::Trace { limit }),
         ("app", []) => AppCommand::App { path: folder(".")? },
@@ -191,10 +203,15 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
             println!("{USAGE}");
             Ok(Some(0))
         }
+        Parsed::Version => {
+            println!("perihelion {}", env!("CARGO_PKG_VERSION"));
+            Ok(Some(0))
+        }
         Parsed::Doctor { fix } => doctor(data_dir, fix).map(Some),
         Parsed::Trace { limit } => trace_summary(data_dir, limit)
             .map(|text| {
-                println!("{text}");
+                // A pager that closed early is no fault.
+                let _ = writeln!(std::io::stdout(), "{text}");
                 Some(0)
             })
             .map_err(|error| format!("Can't read the local diagnostics: {error}.")),
@@ -369,6 +386,7 @@ mod tests {
         let cwd = folder.path().canonicalize().unwrap();
         assert_eq!(parsed(&[], &cwd), None);
         assert_eq!(parsed(&["perihelion://new"], &cwd), None);
+        assert_eq!(parsed(&["--version"], &cwd), Some(Ok(Parsed::Version)));
         assert_eq!(
             parsed(
                 &["thread", "start", ".", "-", "--wait", "--provider", "codex"],

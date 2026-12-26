@@ -267,16 +267,22 @@ impl DiagnosticSummary {
 /// needs no running app.
 pub fn trace_summary(dir: &Path, limit: usize) -> io::Result<String> {
     let mut summary = DiagnosticSummary::default();
-    storage::Slots::new(dir.to_path_buf()).read_events(utc_day(), |event| summary.add(event))?;
-    Ok(if summary.has_samples() {
-        summary.table(limit)
-    } else {
-        format!(
+    let read =
+        storage::Slots::new(dir.to_path_buf()).read_events(utc_day(), |event| summary.add(event));
+    if !summary.has_samples() {
+        read?;
+        return Ok(format!(
             "No spans found in {}. Perihelion records them only while \
              \"Collect local operation diagnostics\" is on in Settings.",
             dir.join(storage::FOLDER).display()
-        )
-    })
+        ));
+    }
+    let mut text = summary.table(limit);
+    // One damaged file does not hide the others.
+    if let Err(error) = read {
+        text.push_str(&format!("\n\nNot every file could be read: {error}."));
+    }
+    Ok(text)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

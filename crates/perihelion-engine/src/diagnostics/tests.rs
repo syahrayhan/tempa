@@ -408,4 +408,11 @@ fn the_trace_summary_lists_the_busiest_spans_first_and_writes_nothing() {
     let one = trace_summary(&data, 1).unwrap();
     assert!(!one.contains("handshake"));
     assert!(one.ends_with("1 more span name. Use --limit to show more."));
+
+    let today = utc_day() % RETENTION_DAYS;
+    let other = format!("slot-{}.ndjson", (today + 1) % RETENTION_DAYS);
+    std::fs::create_dir(data.join(storage::FOLDER).join(other)).unwrap();
+    let rest = trace_summary(&data, 25).unwrap();
+    assert!(rest.starts_with(&all), "a damaged file hides no other");
+    assert!(rest.contains("Not every file could be read"));
 }

@@ -1026,7 +1026,7 @@ fn the_author_and_labels_rows_open_a_search_that_narrows_the_list(cx: &mut TestA
         let picker = page.picker.as_ref().expect("the author picker is open");
         assert_eq!(picker.which, picker::Which::Author);
     });
-    assert!(listed("Anyone", window, cx));
+    assert!(listed("Anyone, picked", window, cx));
     assert!(listed("ana", window, cx));
     cx.simulate_input(window.into(), "bo");
     cx.run_until_parked();
@@ -1055,10 +1055,36 @@ fn the_author_and_labels_rows_open_a_search_that_narrows_the_list(cx: &mut TestA
         assert_eq!(page.pr_filter.labels, ["label-0900"]);
         assert!(page.picker.is_some(), "several labels can be picked");
     });
+    draw(window, cx);
+    assert!(listed("label-0900, picked", window, cx));
     press("escape", window, cx);
     page.update(cx, |page, _| {
         assert!(page.picker.is_none());
         assert_eq!(page.pr_filter.labels, ["label-0900"]);
+        // As an older filter may have kept it.
+        page.pr_filter.labels = vec!["LABEL-0900".into()];
+    });
+
+    click("pr-filters", window, cx);
+    draw(window, cx);
+    press("down down down down enter", window, cx);
+    draw(window, cx);
+    cx.simulate_input(window.into(), "label-0900");
+    cx.run_until_parked();
+    draw(window, cx);
+    press("enter", window, cx);
+    page.update(cx, |page, _| {
+        assert!(page.pr_filter.labels.is_empty(), "case does not count");
+    });
+    // Only the window in front is told where the keys go.
+    cx.update_window(window.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    draw(window, cx);
+    press("tab", window, cx);
+    draw(window, cx);
+    page.update(cx, |page, _| {
+        assert!(page.picker.is_none(), "Tab leaves it")
     });
 }
 

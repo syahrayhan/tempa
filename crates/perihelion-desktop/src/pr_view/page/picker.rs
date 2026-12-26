@@ -10,12 +10,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, Task,
-    WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder as _,
+    px,
 };
 
 use super::ListPage;
-use super::filters::{said_value, toggle};
+use super::filters::said_value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Which {
@@ -64,6 +65,15 @@ impl Which {
             Self::Labels => Some(10),
             Self::IssueLabels => Some(20),
             Self::Author | Self::Assignee => None,
+        }
+    }
+
+    /// Whether two names are one pick. The pull requests are narrowed here, where case does
+    /// not count; the labels of issues go to the host, which may have both "Bug" and "bug".
+    fn same(self, a: &str, b: &str) -> bool {
+        match self {
+            Self::IssueLabels => a == b,
+            _ => a.eq_ignore_ascii_case(b),
         }
     }
 
@@ -118,7 +128,7 @@ impl Offers {
     }
 
     fn is_picked(&self, name: &str) -> bool {
-        self.picked.iter().any(|one| one.eq_ignore_ascii_case(name))
+        self.picked.iter().any(|one| self.which.same(one, name))
     }
 
     pub(super) fn search(&mut self, query: &str) {
@@ -149,9 +159,13 @@ impl ListDelegate for Offers {
     }
 
     fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
-        Some(match self.name_at(ix.row) {
-            Some(offered) => offered.name.clone().into(),
-            None => "Anyone".into(),
+        let (name, on) = match self.name_at(ix.row) {
+            Some(offered) => (offered.name.as_str(), self.is_picked(&offered.name)),
+            None => ("Anyone", self.picked.is_empty()),
+        };
+        Some(match on {
+            true => format!("{name}, picked").into(),
+            false => name.to_owned().into(),
         })
     }
 
@@ -231,10 +245,13 @@ impl ListDelegate for Offers {
                 let Some(name) = name.clone() else {
                     return;
                 };
-                if self.picked.len() >= most && !self.picked.contains(&name) {
+                if self.is_picked(&name) {
+                    self.picked.retain(|one| !which.same(one, &name));
+                } else if self.picked.len() < most {
+                    self.picked.push(name);
+                } else {
                     return;
                 }
-                toggle(&mut self.picked, name);
             }
         }
         let picked = self.picked.clone();
@@ -275,6 +292,9 @@ pub(super) struct FilterPicker {
     pub(super) list: Entity<ListState<Offers>>,
     /// Where the keys went before it opened.
     back: Option<FocusHandle>,
+    focus: FocusHandle,
+    /// Tab leaves the picker, which closes it.
+    _left: Subscription,
 }
 
 impl ListPage {
@@ -297,10 +317,21 @@ impl ListPage {
         };
         let list = cx.new(|cx| ListState::new(offers, window, cx).searchable(true));
         let back = window.focused(cx);
+        let focus = cx.focus_handle();
+        let left = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            // A window that goes behind another keeps its focus.
+            let left = this.picker.as_ref();
+            if left.is_some_and(|picker| !picker.focus.contains_focused(window, cx)) {
+                this.picker = None;
+                cx.notify();
+            }
+        });
         self.picker = Some(FilterPicker {
             which,
             list: list.clone(),
             back,
+            focus,
+            _left: left,
         });
         // After the menu that asked has closed and given the keys back.
         cx.defer_in(window, move |_, window, cx| {
@@ -338,16 +369,15 @@ impl ListPage {
                 .max_h(px(320.));
             div()
                 .id("page-picker")
+                .track_focus(&picker.focus)
                 .occlude()
                 .popover_style(cx)
                 .w(px(288.))
                 .mt_1()
                 .p_1()
                 .child(list)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.picker = None;
-                    cx.notify();
-                }))
+                // What is clicked takes the keys after this, if it wants them.
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
         });
         div()
             .relative()
