@@ -1136,11 +1136,17 @@ impl SettingsView {
         let saved = self.engine.update_settings(|current| {
             *current = perihelion_engine::merge_settings(base, ours, current);
         });
+        let asked = self.settings.clone();
         let saved = match saved {
             Ok(settings) => {
                 self.settings = settings.clone();
                 self.saved_settings = settings;
-                self.notice = None;
+                // A locked value stayed as it was.
+                self.notice = self
+                    .engine
+                    .managed_policy()
+                    .filter(|_| self.engine.policy_locks_change(&self.settings, &asked))
+                    .map(|p| format!("{} manages that setting.", p.organization()).into());
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),
                 )));
@@ -1245,14 +1251,23 @@ impl SettingsView {
         apply: fn(&mut AppSettings, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        Switch::new(id)
+        let managed = self.managed_by(on, apply);
+        let switch = Switch::new(id)
             .accessibility_label(label)
             .checked(on)
-            .disabled(self.managed_by(on, apply).is_some())
+            .disabled(managed.is_some())
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
                 this.set(cx, |s| apply(s, checked));
-            }))
+            }));
+        let Some(by) = managed else {
+            return switch.into_any_element();
+        };
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().text_xs().child(format!("Managed by {by}")))
+            .child(switch)
             .into_any_element()
     }
 

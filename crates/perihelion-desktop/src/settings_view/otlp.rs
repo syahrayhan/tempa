@@ -24,7 +24,7 @@ impl OtlpRows {
         value.update(cx, |state, cx| state.set_masked(true, window, cx));
         Self {
             endpoint: new_input(window, cx, "http://localhost:4318/v1/metrics", endpoint),
-            name: new_input(window, cx, "Header, such as Authorization", ""),
+            name: new_input(window, cx, "Authorization", ""),
             value,
             said: None,
             busy: false,

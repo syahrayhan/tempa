@@ -170,7 +170,7 @@ impl SettingsView {
                     })),
             );
         let body = v_flex().gap_3()
-            .child(card(look, vec![setting_row(look, "Collect local operation diagnostics", Some("Off by default. Perihelion never uploads this data.".into()), switch)]))
+            .child(card(look, vec![setting_row(look, "Collect local operation diagnostics", Some("Off by default. This data stays on this Mac unless you set a receiver below.".into()), switch)]))
             .child(div().text_sm().text_color(look.muted).child(format!(
                 "Keeps up to {RETENTION_DAYS} days of coarse timings and outcomes ({MAX_LOCAL_KIB} KiB total). Older files are removed while Perihelion runs. Turning collection off keeps existing samples until expiry or Clear."
             )))
