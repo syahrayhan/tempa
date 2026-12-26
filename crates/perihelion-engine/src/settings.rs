@@ -966,6 +966,9 @@ pub struct AppSettings {
     pub notify_on_approval: bool,
     pub notify_on_failed: bool,
     pub notification_sound: bool,
+    /// Chosen in an older version: no sound either while Perihelion is in front.
+    /// Settings shows it only to turn it off.
+    pub notify_only_in_background: bool,
     /// "In-app notifications": a toast about another chat while the app has focus.
     pub in_app_notifications: bool,
     pub power_profile: PowerProfile,
@@ -1163,6 +1166,7 @@ impl Default for AppSettings {
             notify_on_approval: true,
             notify_on_failed: true,
             notification_sound: false,
+            notify_only_in_background: false,
             in_app_notifications: false,
             power_profile: PowerProfile::default(),
             check_provider_releases: true,
@@ -2421,6 +2425,9 @@ mod tests {
         assert!(!legacy.desktop_notifications && !legacy.notification_sound);
         assert!(legacy.notify_on_completed && legacy.notify_on_approval && legacy.notify_on_failed);
         assert!(!legacy.in_app_notifications);
+        let muted: AppSettings =
+            serde_json::from_str(r#"{"notify_only_in_background":true}"#).unwrap();
+        assert!(muted.notify_only_in_background);
 
         let base = AppSettings::default();
         let ours = AppSettings {

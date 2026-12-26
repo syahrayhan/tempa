@@ -105,6 +105,7 @@ impl PortablePreset {
         if preset.version != 1 {
             return Err("This preset version is not supported.");
         }
+        preset.interface = preset.interface.map(Interface::clamped);
         for id in [&mut preset.theme_light, &mut preset.theme_dark]
             .into_iter()
             .flatten()
@@ -559,6 +560,11 @@ mod tests {
                 let older = serde_json::to_string(&older).unwrap();
                 assert!(PortablePreset::decode(&older, app).is_ok(), "{key}");
             }
+            let mut wild = preset.clone();
+            wild.interface.as_mut().unwrap().appearance_contrast = 5000;
+            let wild = serde_json::to_string(&wild).unwrap();
+            let read = PortablePreset::decode(&wild, app).unwrap();
+            assert_eq!(read.interface.unwrap().appearance_contrast, 200);
             let mut future = preset.clone();
             future.version = 2;
             assert!(PortablePreset::decode(&serde_json::to_string(&future).unwrap(), app).is_err());

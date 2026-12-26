@@ -572,9 +572,10 @@ mod notification_tests {
         engine
             .update_settings(|s| {
                 s.desktop_notifications = true;
-                // Their switches show only while they are off.
+                // The switches of older versions show only to undo what was chosen there.
                 s.notify_on_approval = false;
                 s.notify_on_failed = false;
+                s.notify_only_in_background = true;
             })
             .unwrap();
         cx.update(gpui_kit::init);
@@ -596,6 +597,7 @@ mod notification_tests {
                 "notify-needed",
                 "notify-approval",
                 "notify-failed",
+                "notify-background",
                 "notify-in-app",
             ] {
                 window.click(id, app);
@@ -606,7 +608,8 @@ mod notification_tests {
             assert!(
                 !prefs.notify_on_completed && prefs.notify_on_approval && prefs.notify_on_failed
             );
-            for id in ["notify-approval", "notify-failed"] {
+            assert!(!prefs.notify_only_in_background);
+            for id in ["notify-approval", "notify-failed", "notify-background"] {
                 assert!(window.try_find(id).is_none(), "{id}");
             }
             assert!(prefs.in_app_notifications);

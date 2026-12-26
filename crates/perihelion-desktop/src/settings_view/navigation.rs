@@ -825,6 +825,7 @@ impl Group {
                 in_app_notifications => "In-app notifications",
                 notify_on_approval => "Approval needed",
                 notify_on_failed => "Failed",
+                notify_only_in_background => "Only when Perihelion is in the background",
             },
             Self::Sidebar => restore! {
                 hidden_navigation => "Navigation entries",

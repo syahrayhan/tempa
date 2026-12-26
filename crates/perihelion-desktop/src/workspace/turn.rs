@@ -1502,6 +1502,7 @@ impl Workspace {
             && self.settings.in_app_notifications
             && foreground
             && !self.chats_on_screen().contains(thread_id)
+            && !self.popout_focused(thread_id, cx)
         {
             let detail = if kind == NoticeKind::Failed {
                 body.clone()

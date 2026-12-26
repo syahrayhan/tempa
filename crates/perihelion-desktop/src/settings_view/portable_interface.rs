@@ -27,6 +27,7 @@ macro_rules! portable {
                 Self {
                     $($field: settings.$field.clone(),)+
                 }
+                .clamped()
             }
 
             pub(super) fn apply(&self, settings: &mut AppSettings) {
@@ -68,4 +69,16 @@ portable! {
     html_preview_width: HtmlPreviewWidth => "HTML preview width", |v| v.label().to_owned();
     prompt_font_size: u16 => "Prompt font size", |v| format!("{v} px");
     terminal_font_size: u16 => "Terminal font size", |v| format!("{v} px");
+}
+
+impl Interface {
+    /// With each number one that Settings offers.
+    pub(super) fn clamped(self) -> Self {
+        Self {
+            appearance_contrast: self.appearance_contrast.clamp(50, 200),
+            prompt_font_size: self.prompt_font_size.clamp(12, 20),
+            terminal_font_size: self.terminal_font_size.clamp(8, 20),
+            ..self
+        }
+    }
 }

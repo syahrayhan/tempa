@@ -252,7 +252,18 @@ impl SettingsView {
                 cx,
             ),
         ];
-        // Older versions had a switch for each of these. It shows only to turn one on again.
+        // Older versions had these switches. One shows only to undo what was chosen there.
+        if s.notify_only_in_background {
+            notifications.push(self.switch_row(
+                &look,
+                "notify-background",
+                "Only when Perihelion is in the background",
+                "",
+                true,
+                |s, v| s.notify_only_in_background = v,
+                cx,
+            ));
+        }
         if !s.notify_on_approval {
             notifications.push(self.switch_row(
                 &look,

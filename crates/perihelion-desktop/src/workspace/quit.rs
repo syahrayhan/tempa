@@ -187,14 +187,16 @@ fn key_press() -> Option<bool> {
 
     let mtm = objc2::MainThreadMarker::new()?;
     let event = NSApplication::sharedApplication(mtm).currentEvent()?;
-    // Picking the item with the keyboard is a key event too, but not ⌘Q.
+    // Picking the item with the keyboard is a key event too, but not ⌘Q. A layout without
+    // Latin letters gives its own letter for Q.
     (event.r#type() == NSEventType::KeyDown
         && event
             .modifierFlags()
             .contains(NSEventModifierFlags::Command)
         && event
             .charactersIgnoringModifiers()
-            .is_some_and(|keys| keys.to_string() == "q"))
+            .map(|keys| keys.to_string())
+            .is_some_and(|keys| keys == "q" || !keys.is_ascii()))
     .then(|| event.isARepeat())
 }
 

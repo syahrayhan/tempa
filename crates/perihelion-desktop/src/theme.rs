@@ -159,23 +159,50 @@ impl Look {
     }
 }
 
-/// The light and dark looks in use; `palette` reads them.
-static LOOKS: Mutex<Option<[Look; 2]>> = Mutex::new(None);
+/// The light and dark looks in use.
+struct Looks {
+    chosen: [Look; 2],
+    /// They at the "Contrast" setting; `palette` reads them many times in a frame.
+    shown: [Look; 2],
+    /// The setting, in percent.
+    contrast: u16,
+}
+
+static LOOKS: Mutex<Option<Looks>> = Mutex::new(None);
 
 fn current_look(dark: bool) -> Look {
     let looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
-    let look = match &*looks {
-        Some(looks) => looks[usize::from(dark)].clone(),
+    match &*looks {
+        Some(looks) => looks.shown[usize::from(dark)].clone(),
         None => Look::plain(preset_scheme(ThemePreset::Perihelion, dark)),
-    };
-    Look {
-        scheme: contrasted(look.scheme, CONTRAST.load(Ordering::Relaxed)),
-        ..look
     }
 }
 
+/// Shows these looks at this contrast; what is `None` stays as it was.
+fn set_looks(chosen: Option<[Look; 2]>, contrast: Option<u16>) {
+    let mut looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    let (before, at) = match looks.take() {
+        Some(looks) => (Some(looks.chosen), looks.contrast),
+        None => (None, 100),
+    };
+    let contrast = contrast.unwrap_or(at);
+    let chosen = chosen.or(before).unwrap_or_else(|| {
+        [false, true].map(|dark| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
+    });
+    let shown = chosen.clone().map(|look| Look {
+        scheme: contrasted(look.scheme, contrast),
+        ..look
+    });
+    *looks = Some(Looks {
+        chosen,
+        shown,
+        contrast,
+    });
+}
+
 /// `s` at `contrast` percent, mixed as T3 Code's CSS mixes it: below 100 text and
-/// lines fade into what they lie on, above it they move to black or white.
+/// lines fade into what they lie on, above it they move to black or white: away from
+/// what they lie on, also where a light theme has a dark sidebar.
 fn contrasted(s: Scheme, contrast: u16) -> Scheme {
     let contrast = contrast.clamp(50, 200);
     if contrast == 100 {
@@ -183,9 +210,11 @@ fn contrasted(s: Scheme, contrast: u16) -> Scheme {
     }
     let base = f64::from(contrast.min(100)) / 100.;
     let boost = f64::from(contrast.saturating_sub(100)) / 100.;
-    let target = if s.dark { 0xffffff } else { 0 };
     let text = |color: u32, surface: u32| {
         let faded = perihelion_engine::mix_oklab(surface, color, base);
+        let light =
+            perihelion_engine::luminance_of(color) > perihelion_engine::luminance_of(surface);
+        let target = if light { 0xffffff } else { 0 };
         perihelion_engine::mix_oklab(faded, target, boost)
     };
     // Lines and row washes: `color-mix(in srgb, ...)` with alpha, then a quarter
@@ -225,14 +254,10 @@ fn contrasted(s: Scheme, contrast: u16) -> Scheme {
 
 /// Puts the "Contrast" setting on screen.
 pub fn apply_contrast(contrast: u16, window: &mut Window, cx: &mut App) {
-    CONTRAST.store(contrast, Ordering::Relaxed);
+    set_looks(None, Some(contrast));
     let mode = cx.theme().mode;
     set_mode(mode, Some(window), cx);
     window.refresh();
-}
-
-fn set_looks(looks: [Look; 2]) {
-    *LOOKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(looks);
 }
 
 /// The look of theme `id` in one mode; `None` when the theme has none for it.
@@ -300,8 +325,6 @@ pub fn pick_theme(
 
 /// Interface and monospace font sizes (px) that `apply_preset` keeps.
 static FONT_SIZE: AtomicU16 = AtomicU16::new(16);
-/// The "Contrast" setting, in percent.
-static CONTRAST: AtomicU16 = AtomicU16::new(100);
 static MONO_FONT_SIZE: AtomicU16 = AtomicU16::new(13);
 
 /// Clamps UI and mono font sizes to the supported ranges (11..=20, 10..=18).
@@ -436,7 +459,7 @@ pub fn preview(theme: &CustomTheme, dark: bool, window: &mut Window, cx: &mut Ap
         look(&id, custom, dark)
             .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
     };
-    set_looks([of(false), of(true)]);
+    set_looks(Some([of(false), of(true)]), None);
     let mode = if dark {
         ThemeMode::Dark
     } else {
@@ -1276,7 +1299,7 @@ pub fn apply_preset(
         let dark = if preset.has_both_modes() { dark } else { own };
         Look::plain(preset_scheme(preset, dark))
     };
-    set_looks([of(false), of(true)]);
+    set_looks(Some([of(false), of(true)]), None);
     set_mode(mode, window, cx);
 }
 
@@ -1345,8 +1368,8 @@ pub fn apply_settings(
         look(theme_for(settings, custom, dark), custom, dark)
             .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
     };
-    set_looks([of(false), of(true)]);
-    CONTRAST.store(settings.appearance_contrast, Ordering::Relaxed);
+    let contrast = Some(settings.appearance_contrast);
+    set_looks(Some([of(false), of(true)]), contrast);
     apply_fonts(settings, cx);
     store_diff_colors(settings.diff_colors);
     set_mode(mode, window, cx);
@@ -1808,6 +1831,32 @@ mod tests {
                 }
                 let target = if s.dark { 0xffffff } else { 0 };
                 assert_eq!(contrasted(s, 200).foreground, target);
+                // A light theme can have a dark sidebar, and the other way round.
+                for (sidebar, sidebar_foreground) in [
+                    (0x000000, 0xcccccc),
+                    (0x3f0e40, 0xd0c0d0),
+                    (0x808080, 0xa0a0a0),
+                    (0xf0f0f0, 0x333333),
+                ] {
+                    let s = Scheme {
+                        sidebar,
+                        sidebar_foreground,
+                        ..s
+                    };
+                    let away = |contrast| {
+                        let text = contrasted(s, contrast).sidebar_foreground;
+                        let of = perihelion_engine::luminance_of;
+                        (of(text) - of(sidebar)).abs()
+                    };
+                    for contrast in (60..=200).step_by(10) {
+                        // Near the end it can be all black or white already.
+                        assert!(
+                            away(contrast) >= away(contrast - 10),
+                            "{sidebar:x} {contrast}"
+                        );
+                    }
+                    assert!(away(50) < away(100) && away(100) < away(150));
+                }
                 assert_ne!(contrasted(s, 50).border, s.border);
                 assert_ne!(contrasted(s, 150).border, s.border);
             }

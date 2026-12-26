@@ -294,6 +294,16 @@ pub fn mix_oklab(base: u32, other: u32, amount: f64) -> u32 {
     (channel(rgb.r) << 16) | (channel(rgb.g) << 8) | channel(rgb.b)
 }
 
+/// How light `0xRRGGBB` is, from 0 to 1, as WCAG counts it.
+pub fn luminance_of(color: u32) -> f64 {
+    let channel = |shift: u32| f64::from((color >> shift) & 0xff);
+    luminance(Rgb {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+    })
+}
+
 pub(crate) fn luminance(color: Rgb) -> f64 {
     let linear = |v: f64| {
         let v = v / 255.;

@@ -58,6 +58,13 @@ pub(crate) fn app_in_foreground(cx: &App) -> bool {
     }
 }
 
+/// Whether a notification is posted, and whether only the sound plays.
+fn way(settings: &AppSettings, front: bool) -> (bool, bool) {
+    let post = settings.desktop_notifications && !front;
+    let muted = front && settings.notify_only_in_background;
+    (post, settings.notification_sound && !post && !muted)
+}
+
 /// A system notification while Perihelion is in the background, and a sound
 /// wherever it is, as "Thread notifications" asks. `true` when one was posted.
 pub(crate) fn deliver(
@@ -70,11 +77,11 @@ pub(crate) fn deliver(
     if !kind.alerts(settings) {
         return false;
     }
-    let post = settings.desktop_notifications && !app_in_foreground(cx);
+    let (post, sound) = way(settings, app_in_foreground(cx));
     if post {
         // Keep the bundle icon, platform transport and sound behavior.
         crate::notify_desktop(cx, engine, "Perihelion", body, settings.notification_sound);
-    } else if settings.notification_sound {
+    } else if sound {
         crate::play_notification_sound();
     }
     post
@@ -83,6 +90,20 @@ pub(crate) fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sound_plays_in_front_unless_an_older_version_muted_it_there() {
+        let mut settings = AppSettings {
+            desktop_notifications: true,
+            notification_sound: true,
+            ..AppSettings::default()
+        };
+        assert_eq!(way(&settings, true), (false, true));
+        assert_eq!(way(&settings, false), (true, false));
+        settings.notify_only_in_background = true;
+        assert_eq!(way(&settings, true), (false, false));
+        assert_eq!(way(&settings, false), (true, false));
+    }
 
     #[test]
     fn each_event_filter_is_independent() {
