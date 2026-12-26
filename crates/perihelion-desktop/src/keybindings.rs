@@ -1350,6 +1350,17 @@ fn every_key(rules: &[KeyRule]) -> Vec<Bound<'_>> {
     extras.chain(mains).chain(chosen).collect()
 }
 
+/// The condition of the key [`effective`] shows.
+pub(crate) fn shown_when(item: Shortcut, rules: &[KeyRule]) -> Option<When> {
+    let shown = resolve(rules)
+        .into_iter()
+        .rfind(|bound| !bound.extra && bound.item.id == item.id);
+    match shown.and_then(|bound| bound.rule) {
+        Some(rule) => rule.when.clone(),
+        None => item.default_when(),
+    }
+}
+
 /// The key each command shows, which is its last.
 pub(crate) fn effective(rules: &[KeyRule]) -> BTreeMap<&'static str, Option<String>> {
     let mut keys: BTreeMap<_, _> = SHORTCUTS.iter().map(|item| (item.id, None)).collect();

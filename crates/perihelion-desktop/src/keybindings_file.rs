@@ -7,6 +7,7 @@ use perihelion_engine::{
     parse_keybindings, read_rule, rule_entry,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::keybindings::{self, Overrides, Shortcut};
 
@@ -76,14 +77,26 @@ pub(crate) fn reset_all(engine: &Engine, cx: &mut App) -> Result<(), String> {
 }
 
 /// Puts the keys of a preset into the file. A command whose key stays keeps its rules.
-pub(crate) fn import(engine: &Engine, preset: &Overrides, cx: &mut App) -> Result<(), String> {
-    let wanted = keybindings::rules_from(preset).0;
+pub(crate) fn import(
+    engine: &Engine,
+    wanted: &[KeyRule],
+    conditioned: &BTreeMap<String, String>,
+    cx: &mut App,
+) -> Result<(), String> {
     let (now, next) = (
         keybindings::effective(rules(cx)),
-        keybindings::effective(&wanted),
+        keybindings::effective(wanted),
     );
     let changed: Vec<&str> = (now.iter())
-        .filter(|(id, key)| next[**id] != **key)
+        // A condition counts only where the preset gives one: it says nothing of others.
+        .filter(|(id, key)| {
+            next[**id] != **key
+                || conditioned.contains_key(**id)
+                    && keybindings::item_for(id).is_some_and(|item| {
+                        keybindings::shown_when(item, rules(cx))
+                            != keybindings::shown_when(item, wanted)
+                    })
+        })
         .map(|(id, _)| *id)
         .collect();
     if changed.is_empty() {
