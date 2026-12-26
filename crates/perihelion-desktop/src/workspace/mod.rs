@@ -341,6 +341,8 @@ struct OpenThread {
     bookmarks: HashSet<ItemId>,
     /// Whether the folders of the changed-files card are open by default.
     changes_expanded: bool,
+    /// What the latest turn changed in each repository, for a chat with several.
+    repo_changes: Option<Vec<perihelion_engine::RepoTurnChanges>>,
     /// Folders of that card the reader flipped away from the default.
     change_folders: HashSet<String>,
     permission: Option<Permission>,
@@ -905,6 +907,7 @@ mod interrupted;
 mod keep_awake;
 mod last_run;
 mod linked;
+mod linked_panel;
 mod list_pages;
 pub(crate) use list_pages::sidebar_order;
 mod markers;
@@ -1883,6 +1886,7 @@ impl Workspace {
             expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
+            repo_changes: None,
             change_folders: HashSet::new(),
             permission,
             running,
@@ -1997,6 +2001,24 @@ impl Workspace {
                 }
                 this.memories = memories;
                 cx.notify();
+            });
+        })
+        .detach();
+
+        // One diff per repository; many of them must not hold up the rest.
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        cx.spawn(async move |this, cx| {
+            let by_repo = cx
+                .background_spawn(async move { engine.repo_turn_changes(&thread_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision == revision
+                    && let Some(open) = &mut this.open
+                {
+                    open.repo_changes = by_repo.unwrap_or_default();
+                    cx.notify();
+                }
             });
         })
         .detach();

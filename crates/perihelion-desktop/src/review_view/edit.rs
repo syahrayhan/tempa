@@ -79,7 +79,10 @@ impl LineDecorationProvider for ChangedRows {
 impl ReviewView {
     /// Whether the selected file can be opened in the editor.
     pub(super) fn can_edit(&self, change: &FileChange) -> bool {
-        self.shown.scope.ends_at_work_tree() && !change.binary && change.kind != ChangeKind::Deleted
+        !self.all_repositories
+            && self.shown.scope.ends_at_work_tree()
+            && !change.binary
+            && change.kind != ChangeKind::Deleted
     }
 
     /// Whether the editor, not the diff, shows for `path`.

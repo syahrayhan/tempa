@@ -11,8 +11,11 @@ use super::*;
 use crate::menus::{self, Entry};
 use crate::workspace::header::icon_button;
 
+/// Linked items the details card lists, as T3 Code.
+const CARD_LINES: usize = 8;
+
 /// `#12`, or the key of a Linear or Jira issue.
-fn reference(item: &LinkedItem) -> String {
+pub(super) fn reference(item: &LinkedItem) -> String {
     perihelion_engine::tracker_url_key(&item.url).unwrap_or_else(|| format!("#{}", item.number))
 }
 
@@ -27,7 +30,7 @@ fn label(item: &LinkedItem) -> String {
 }
 
 /// The menu of a linked item's row: its link first, then what the chat does with it.
-fn line_entries(
+pub(super) fn line_entries(
     owner: &WeakEntity<Workspace>,
     thread_id: &ThreadId,
     url: &str,
@@ -224,7 +227,7 @@ impl Workspace {
             .update(cx, |page, cx| page.show_item(source, item, window, cx));
     }
 
-    fn toggle_watch(&mut self, thread_id: &ThreadId, url: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_watch(&mut self, thread_id: &ThreadId, url: &str, cx: &mut Context<Self>) {
         if self.engine.watching(thread_id, url) {
             self.engine.unwatch(thread_id, url);
         } else if let Err(error) = self.engine.watch_item(thread_id, url) {
@@ -249,11 +252,25 @@ impl Workspace {
     pub(super) fn linked_rows(&self, open: &OpenThread, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let thread_id = open.thread.id.clone();
         let items = self.engine.linked_items(&thread_id).unwrap_or_default();
+        // The card stays short; the tab has them all.
+        let hidden = items.len().saturating_sub(CARD_LINES);
         let mut rows: Vec<AnyElement> = items
             .into_iter()
+            .take(CARD_LINES)
             .enumerate()
             .map(|(ix, item)| self.linked_row(ix, &thread_id, item, cx))
             .collect();
+        if hidden > 0 {
+            let label = format!("+{hidden} more in Linked items");
+            rows.push(
+                details_row("linked-more-row", IconName::Ellipsis, &label, cx)
+                    .w_full()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_surface(Surface::Linked, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         rows.push(
             details_row(
                 "link-item-row",

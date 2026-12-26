@@ -141,8 +141,14 @@ impl ReviewView {
         let current = self
             .repositories
             .iter()
-            .find(|(_, path)| *path == self.worktree)
-            .map_or_else(|| "Repository".into(), |(name, _)| name.clone());
+            .find(|(_, path)| !self.all_repositories && *path == self.worktree)
+            .map_or_else(
+                || match self.all_repositories {
+                    true => "All repositories".into(),
+                    false => "Repository".into(),
+                },
+                |(name, _)| name.clone(),
+            );
         Some(
             Button::new("review-repository")
                 .ghost()
@@ -159,11 +165,22 @@ impl ReviewView {
                         return menu;
                     };
                     let view = view.read(cx);
+                    let all = view.all_repositories;
+                    let turns = !view.facts.turns.is_empty();
+                    let every = owner.clone();
+                    let menu = menu.item(
+                        PopupMenuItem::new("All repositories")
+                            .checked(all)
+                            .disabled(!turns)
+                            .on_click(move |_, _, cx| {
+                                let _ = every.update(cx, |this, cx| this.show_all_repositories(cx));
+                            }),
+                    );
                     view.repositories.iter().fold(menu, |menu, (name, path)| {
                         let (owner, path) = (owner.clone(), path.clone());
                         menu.item(
                             PopupMenuItem::new(name.clone())
-                                .checked(path == view.worktree)
+                                .checked(!all && path == view.worktree)
                                 .on_click(move |_, _, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.switch_repository(path.clone(), cx)
@@ -274,7 +291,8 @@ impl ReviewView {
                 let menu = menu
                     .accessibility_label("More diff actions")
                     .item(git_actions_item(shown, toggle));
-                if checkpoints.is_empty() || busy {
+                // Every repository at once is only read.
+                if checkpoints.is_empty() || busy || view.all_repositories {
                     return menu;
                 }
                 let owner = owner.clone();
@@ -883,7 +901,8 @@ impl Render for ReviewView {
             .when(
                 // A running step keeps its Cancel button on screen and a finished one
                 // its result, even once nothing is left to commit.
-                self.git_actions || self.committing || self.commit_status.is_some(),
+                !self.all_repositories
+                    && (self.git_actions || self.committing || self.commit_status.is_some()),
                 |this| this.child(self.render_commit_bar(cx)),
             )
     }

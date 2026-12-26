@@ -498,6 +498,89 @@ pub fn split_patch_sections(patch: &str) -> Vec<String> {
     sections
 }
 
+/// `name` as the one folder [`prefix_patch`] puts in front, quoted names included.
+pub fn prefix_of(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '/' | '\\' | '"' => '-',
+            c if c.is_control() => '-',
+            c => c,
+        })
+        .collect()
+}
+
+/// `patch` with every file named under the folder `prefix`, so that the patches of
+/// several repositories can be shown as one. Hunk lines stay as they are.
+pub fn prefix_patch(patch: &str, prefix: &str) -> String {
+    let prefix = prefix_of(prefix);
+    // `value` is a path that starts with `side` (`a/`, `b/` or nothing), maybe quoted.
+    let named = |value: &str, side: &str| {
+        let (quote, rest) = match value.strip_prefix('"') {
+            Some(rest) => ("\"", rest),
+            None => ("", value),
+        };
+        match rest.strip_prefix(side) {
+            Some(path) => format!("{quote}{side}{prefix}/{path}"),
+            None => value.to_owned(),
+        }
+    };
+    let mut out = String::with_capacity(patch.len());
+    let mut in_hunk = false;
+    for line in patch.split_inclusive('\n') {
+        let text = line.trim_end_matches('\n');
+        let end = &line[text.len()..];
+        if let Some(rest) = text.strip_prefix("diff --git ") {
+            in_hunk = false;
+            let (from, to) = header_sides(rest);
+            out.push_str(&format!(
+                "diff --git {} {}{end}",
+                named(from, "a/"),
+                named(to, "b/")
+            ));
+            continue;
+        }
+        in_hunk |= text.starts_with("@@ ");
+        // The header lines that name a file, and what each name starts with.
+        let header = [
+            ("--- ", "a/"),
+            ("+++ ", "b/"),
+            ("rename from ", ""),
+            ("rename to ", ""),
+            ("copy from ", ""),
+            ("copy to ", ""),
+        ]
+        .into_iter()
+        .filter(|_| !in_hunk)
+        .find_map(|(key, side)| Some((key, side, text.strip_prefix(key)?)));
+        match header {
+            Some((key, side, path)) => {
+                out.push_str(&format!("{key}{}{end}", named(path, side)));
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// The two names of a `diff --git` line. Git quotes odd characters but not spaces, so
+/// equal names are told apart by their length.
+fn header_sides(rest: &str) -> (&str, &str) {
+    if rest.starts_with('"')
+        && let Some((_, tail)) = take_quoted(rest)
+    {
+        let from = &rest[..rest.len() - tail.len()];
+        return (from, tail.strip_prefix(' ').unwrap_or(tail));
+    }
+    let middle = rest.len().saturating_sub(1) / 2;
+    let same = rest.get(2..middle) == rest.get(middle + 3..)
+        && rest.get(middle..middle + 3) == Some(" b/");
+    let at = match same {
+        true => Some(middle),
+        false => rest.find(" \"b/").or_else(|| rest.rfind(" b/")),
+    };
+    at.map_or((rest, ""), |at| (&rest[..at], &rest[at + 1..]))
+}
+
 /// The file list of a patch.
 pub fn changes_from_patch(patch: &str) -> Vec<FileChange> {
     let mut changes = Vec::new();
@@ -802,5 +885,32 @@ index 444..0000000
                      @@ -0,0 +1,3 @@\n+x\n+y\n+z\n";
         let cut = excerpt_patch(added, false, 2, 2, 0).unwrap();
         assert!(cut.ends_with("@@ -0,0 +2,1 @@\n+y\n"), "{cut}");
+    }
+
+    #[test]
+    fn a_patch_is_moved_under_its_repository() {
+        let patch = "diff --git a/a b/c.rs b/a b/c.rs\n--- a/a b/c.rs\t\n+++ b/a b/c.rs\t\n\
+                     @@ -1 +1 @@\n--- a/x\n+++ b/x\n\
+                     diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n\
+                     diff --git \"a/t\\tb\" \"b/t\\tb\"\nnew file mode 100644\n--- /dev/null\n\
+                     +++ \"b/t\\tb\"\n@@ -0,0 +1 @@\n+hi\n";
+        let changes = changes_from_patch(&prefix_patch(patch, "api"));
+        let paths: Vec<_> = changes
+            .iter()
+            .map(|change| (change.path.as_str(), change.old_path.as_deref()))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("api/a b/c.rs", None),
+                ("api/new.rs", Some("api/old.rs")),
+                ("api/t\tb", None),
+            ]
+        );
+        assert_eq!((changes[0].additions, changes[0].deletions), (1, 1));
+        // A hunk line that looks like a header stays, and a name cannot add folders.
+        let moved = prefix_patch(patch, "../x\"y");
+        assert!(moved.contains("\n--- a/x\n+++ b/x\n"));
+        assert!(moved.starts_with("diff --git a/..-x-y/a b/c.rs b/..-x-y/a b/c.rs\n"));
     }
 }
