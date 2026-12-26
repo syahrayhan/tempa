@@ -1467,7 +1467,7 @@ impl Workspace {
             self.notify_thread(&thread_id, NoticeKind::Approval, "needs your approval", cx);
         }
         if asked {
-            self.notify_thread(&thread_id, NoticeKind::Approval, "asks a question", cx);
+            self.notify_thread(&thread_id, NoticeKind::Input, "asks a question", cx);
         }
         if finished {
             self.reload_open_thread();
