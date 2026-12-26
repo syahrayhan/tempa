@@ -8,6 +8,7 @@ use gpui_kit::{Global, WeakEntity};
 use perihelion_engine::{AppCall, AppCommand, DeepLink, LinkedPrompt};
 use perihelion_git::ItemRef;
 
+use super::palette_extras::LinkAsk;
 use super::util::starts_like_command;
 use super::*;
 
@@ -123,7 +124,9 @@ impl Workspace {
                 let done = self.run_window_command(command, window, cx);
                 call.answer(done.map(|()| serde_json::Value::Null));
             }
-            Incoming::Folder(folder) => self.add_linked_folder(folder, None, window, cx),
+            Incoming::Folder(folder) => {
+                self.add_linked_folder(folder, LinkAsk::default(), window, cx)
+            }
             Incoming::Changed => self.reload_projects(),
             Incoming::SnapShot(captured) => self.take_snapshot(captured, window, cx),
         }
@@ -144,7 +147,7 @@ impl Workspace {
                 if !path.is_absolute() || !path.is_dir() {
                     return Err(format!("There is no folder at {}.", path.display()));
                 }
-                self.add_linked_folder(path, None, window, cx);
+                self.add_linked_folder(path, LinkAsk::default(), window, cx);
             }
             AppCommand::ThreadSettle { id } => {
                 self.reload_projects();
@@ -177,16 +180,25 @@ impl Workspace {
             Ok(DeepLink::NewChat {
                 prompt,
                 project: None,
+                wants,
             }) => {
-                if let Some(project) = self.home_project().or_else(|| self.scratch_project()) {
-                    self.linked_chat(project, prompt, window, cx);
+                let repo = wants.repo.clone();
+                let ask = LinkAsk { prompt, wants };
+                if let Some(repo) = repo {
+                    self.open_linked_repo(repo, ask, window, cx);
+                } else if let Some(project) = self.home_project().or_else(|| self.scratch_project())
+                {
+                    self.linked_chat(project, ask, window, cx);
                 }
             }
             Ok(DeepLink::NewChat {
                 prompt,
                 project: Some(path),
-            }) => self.open_linked_folder(path, prompt, window, cx),
-            Ok(DeepLink::Project { path }) => self.open_linked_folder(path, None, window, cx),
+                wants,
+            }) => self.open_linked_folder(path, LinkAsk { prompt, wants }, window, cx),
+            Ok(DeepLink::Project { path }) => {
+                self.open_linked_folder(path, LinkAsk::default(), window, cx)
+            }
             Ok(DeepLink::Chat { thread, prompt }) => {
                 if self.listed(&thread).is_none() {
                     // A chat made by another process since the last look.
@@ -210,7 +222,7 @@ impl Workspace {
     fn open_linked_folder(
         &mut self,
         path: PathBuf,
-        prompt: Option<LinkedPrompt>,
+        ask: LinkAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -231,8 +243,8 @@ impl Workspace {
                     Err(path) => this
                         .error_line(format!("There is no folder to open at {}.", path.display())),
                     Ok(folder) => match this.project_at(&folder) {
-                        Some(project) => this.linked_chat(project, prompt, window, cx),
-                        None => this.ask_to_add(folder, prompt, window, cx),
+                        Some(project) => this.linked_chat(project, ask, window, cx),
+                        None => this.ask_to_add(folder, ask, window, cx),
                     },
                 }
                 cx.notify();
@@ -253,7 +265,7 @@ impl Workspace {
     fn ask_to_add(
         &mut self,
         folder: PathBuf,
-        prompt: Option<LinkedPrompt>,
+        ask: LinkAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -269,7 +281,7 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let _ = &asking;
-            let (owner, folder, prompt) = (owner.clone(), folder.clone(), prompt.clone());
+            let (owner, folder, ask) = (owner.clone(), folder.clone(), ask.clone());
             alert
                 .title("Add this folder as a project?")
                 .description(format!(
@@ -281,7 +293,7 @@ impl Workspace {
                 .ok_text("Add project")
                 .on_ok(move |_, window, cx| {
                     let _ = owner.update(cx, |this, cx| {
-                        this.add_linked_folder(folder.clone(), prompt.clone(), window, cx)
+                        this.add_linked_folder(folder.clone(), ask.clone(), window, cx)
                     });
                     true
                 })
@@ -291,7 +303,7 @@ impl Workspace {
     fn add_linked_folder(
         &mut self,
         folder: PathBuf,
-        prompt: Option<LinkedPrompt>,
+        ask: LinkAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -304,7 +316,7 @@ impl Workspace {
                 match added {
                     Ok(project) => {
                         this.reload_projects();
-                        this.linked_chat(project.id, prompt, window, cx);
+                        this.linked_chat(project.id, ask, window, cx);
                     }
                     Err(error) => this.fail("Couldn't add the project", error),
                 }
@@ -314,17 +326,17 @@ impl Workspace {
         .detach();
     }
 
-    /// A new chat in `project`, with `prompt` in its composer.
-    fn linked_chat(
+    /// A new chat in `project`, with what the link asks for.
+    pub(super) fn linked_chat(
         &mut self,
         project: ProjectId,
-        prompt: Option<LinkedPrompt>,
+        ask: LinkAsk,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(prompt) = prompt else {
+        if ask.prompt.is_none() && ask.wants == Default::default() {
             return self.new_thread(&project, window, cx);
-        };
+        }
         let on_screen = self
             .open
             .as_ref()
@@ -333,10 +345,10 @@ impl Workspace {
             .map(|open| open.thread.id.clone());
         if let Some(thread) = on_screen.or_else(|| self.empty_idle_thread(&project)) {
             self.open_thread_inner(&thread, false, window, cx);
-            return self.fill_linked_prompt(&thread, prompt, window, cx);
+            return self.take_link_ask(&thread, ask, window, cx);
         }
         self.new_chat_then(project, window, cx, move |this, thread, window, cx| {
-            this.fill_linked_prompt(thread, prompt, window, cx)
+            this.take_link_ask(thread, ask, window, cx)
         });
     }
 
@@ -504,6 +516,19 @@ impl Workspace {
         self.sync_browser(cx);
     }
 
+    fn take_link_ask(
+        &mut self,
+        thread: &ThreadId,
+        ask: LinkAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prompt) = ask.prompt {
+            self.fill_linked_prompt(thread, prompt, window, cx);
+        }
+        self.take_link_wants(&ask.wants, cx);
+    }
+
     /// Puts a linked prompt in the composer of `thread`, never over what is
     /// written there, and never sends it.
     fn fill_linked_prompt(
@@ -628,6 +653,41 @@ mod tests {
         follow(cx, &fixture, "perihelion://new?prompt=%2Fclear");
         let (text, sent) = composer(cx, &fixture);
         assert_eq!((text.as_str(), sent), ("Prompt from a link:\n/clear", 0));
+    }
+
+    #[gpui_kit::test]
+    fn a_link_that_names_a_repository_opens_its_project(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/owner/name.git",
+            ],
+        ] {
+            let ran = std::process::Command::new("git")
+                .args(args)
+                .current_dir(fixture.folder.path())
+                .status()
+                .unwrap();
+            assert!(ran.success());
+        }
+        follow(cx, &fixture, "perihelion://new?prompt=Fix&repo=Owner/name");
+        assert_eq!(composer(cx, &fixture), ("Fix".to_owned(), 0));
+        // Another repository is asked about, and nothing is made or filled in.
+        follow(
+            cx,
+            &fixture,
+            "perihelion://new?prompt=other&repo=owner/else",
+        );
+        assert_eq!(composer(cx, &fixture), ("Fix".to_owned(), 0));
+        cx.update_window(fixture.window, |_, window, app| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(window.has_active_dialog(app));
+        })
+        .unwrap();
     }
 
     #[cfg(target_os = "macos")]

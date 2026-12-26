@@ -498,7 +498,7 @@ impl SlashCommand {
             SlashCommand::New => "Start a new chat",
             SlashCommand::Delegate => "Delegate a task to a subagent thread",
             SlashCommand::Compare => "Send one task to several agents and compare the results",
-            SlashCommand::Clear => "Clear the composer and attachments",
+            SlashCommand::Clear => "Start a fresh session; earlier messages stay visible",
             SlashCommand::Rename => "Rename the open thread",
             SlashCommand::Export => "Export the thread as Markdown to Downloads",
             SlashCommand::Model => "Pick a model, or switch with /model <name>",

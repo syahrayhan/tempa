@@ -16,6 +16,8 @@ pub(super) struct QueuedPrompt {
     pub id: u64,
     pub thread_id: ThreadId,
     pub draft: ComposerDraft,
+    /// Sent with `/clear` armed: it starts a fresh session.
+    pub fresh: bool,
 }
 
 impl QueuedPrompt {
@@ -63,8 +65,20 @@ impl FollowUpQueue {
             id,
             thread_id,
             draft,
+            fresh: false,
         });
         id
+    }
+
+    /// Makes the follow-up `id` start a fresh session.
+    pub fn mark_fresh(&mut self, id: u64) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.fresh = true;
+        }
+    }
+
+    pub fn has_fresh(&self, thread_id: &ThreadId) -> bool {
+        self.for_thread(thread_id).any(|item| item.fresh)
     }
 
     /// The waiting follow-ups of `thread_id`, in sending order.
@@ -214,6 +228,11 @@ impl Workspace {
         }
         let Some(open) = &self.open else { return };
         if !draft.says_something() || open.running.is_none() {
+            return;
+        }
+        // A fresh session never joins the running turn: it waits its turn, as in T3 Code.
+        if self.fresh_session_due(&open.thread.id) {
+            self.send(window, cx);
             return;
         }
         if self.still_attaching(cx)
@@ -477,6 +496,7 @@ mod tests {
         let item = QueuedPrompt {
             id: 1,
             thread_id: ThreadId::generate(),
+            fresh: false,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -492,6 +512,7 @@ mod tests {
         let item = QueuedPrompt {
             id: 1,
             thread_id: ThreadId::generate(),
+            fresh: false,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

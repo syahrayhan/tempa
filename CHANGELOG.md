@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
 - Drag from Settle, Bring back or Wake over other rows to act on several threads at once.
+- Read aloud can pause, change speed, and start from a word or from selected text of a reply.
+- The Edit menu has Start Speaking and Stop Speaking (macOS).
+- A side chat links back to the message it was opened from.
+- The command palette copies prompt links, groups threads by project and toggles the theme editor.
+- Prompt links can name a repository, provider and model.
+- The composer's send shortcuts can be bound to other keys, and one sends and opens a new thread.
 - SnapShots (macOS, off by default): a shortcut that works in any app puts a picture of the window in front into your draft, with the app's name, the window's title and, if you want, its text.
 - A SnapShot shows as a card with the app's icon, its accessibility data and Copy snapshot, in the draft and in the sent message.
 - Settings → SnapShots: setup, a recorder for the shortcut, capture sound, flash and animation.
@@ -240,6 +246,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
+- `/clear` starts a fresh agent session in the same chat, below a "New session" line. Earlier messages stay.
 - Find in thread counts, marks and steps through every occurrence instead of messages.
 - MCP servers started by a command now start at the first tool call. "Start with every session" brings the old way back for one server.
 - Menus have T3 Code's rows, order, icons and shortcuts; the app's further actions are under "More".

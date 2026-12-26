@@ -20,7 +20,7 @@ use crate::workspace::{
     ChangeTheme, CycleAppearance, FocusNextArea, FocusPreviousArea, NewChat, NewLocalChat,
     NewScratchChat, OpenFilePicker, OpenProjectSearch, OpenSettings, OpenThreadFind, OpenUsage,
     ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal, UNTITLED, age, short_path,
+    ToggleTerminal, ToggleThemeEditor, UNTITLED, age, short_path,
 };
 
 /// A list that opens inside the palette.
@@ -293,6 +293,24 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
                 "pull request",
             ],
         );
+        if context.written {
+            add(
+                "Copy prompt link",
+                IconName::Link,
+                emit(PaletteEvent::CopyPromptLink(false)),
+                None,
+                &["copy", "share", "prompt", "link"],
+            );
+            if current.is_some() {
+                add(
+                    "Copy prompt link with repo and model",
+                    IconName::Link,
+                    emit(PaletteEvent::CopyPromptLink(true)),
+                    None,
+                    &["copy", "share", "prompt", "link", "repository", "model"],
+                );
+            }
+        }
         if context.popout {
             add(
                 "Pop out into window",
@@ -432,6 +450,24 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         Run::Open(List::Appearance),
         Some(&CycleAppearance),
         &["appearance", "light", "dark", "system", "mode"],
+    );
+    add(
+        "Toggle theme editor",
+        IconName::Paintbrush,
+        emit(PaletteEvent::ToggleThemeEditor),
+        Some(&ToggleThemeEditor),
+        &["theme", "appearance", "colors", "palette", "customize"],
+    );
+    add(
+        if context.grouped {
+            "Stop grouping threads by project"
+        } else {
+            "Group threads by project"
+        },
+        IconName::Folder,
+        emit(PaletteEvent::ToggleThreadGrouping),
+        None,
+        &["group by project", "project folders", "sidebar"],
     );
     add(
         "Toggle light or dark mode",

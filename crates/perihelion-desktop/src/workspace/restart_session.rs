@@ -12,13 +12,7 @@ impl Workspace {
         if self.thread_busy(&thread) {
             return;
         }
-        self.live.retain(|_, live| {
-            let ends = live.thread_id == thread;
-            if ends {
-                live.connection.shutdown();
-            }
-            !ends
-        });
+        self.end_thread_agents(&thread);
         self.notice =
             Some("Your next message restarts the agent. This conversation is kept.".into());
         cx.notify();
