@@ -115,15 +115,14 @@ impl Engine {
         let dir = self.icons_dir();
         let stem = format!("{}.file-{key}", project_id.as_str());
         // Made by an earlier run.
-        let made = ["png", "svg"].map(|extension| dir.join(format!("{stem}.{extension}")));
-        if let Some(copy) = made.into_iter().find(|copy| copy.is_file()) {
+        let copy = dir.join(format!("{stem}.png"));
+        if copy.is_file() {
             return Some(copy);
         }
-        let (extension, bytes) = still_picture(&read_picture(path)?)?;
+        let png = still_picture(&read_picture(path)?)?;
         std::fs::create_dir_all(&dir).ok()?;
         self.remove_file_icons(project_id);
-        let copy = dir.join(format!("{stem}.{extension}"));
-        std::fs::write(&copy, bytes).ok()?;
+        std::fs::write(&copy, png).ok()?;
         Some(copy)
     }
 
@@ -323,16 +322,21 @@ fn icon_source(root: &Path) -> Option<(PathBuf, String)> {
     Some((path, key))
 }
 
-/// What is shown for a picture of the repository, with its extension: the first
-/// frame alone, scaled down, or an SVG that draws small. gpui would decode and
-/// keep every frame of an animation.
-fn still_picture(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+/// What is shown for a picture of the repository, as a small PNG: the first
+/// frame alone, scaled down, or an SVG of plain shapes. gpui would decode and
+/// keep every frame of an animation, and give each group of an SVG a canvas as
+/// large as the file asks for.
+fn still_picture(bytes: &[u8]) -> Option<Vec<u8>> {
     use image::ImageFormat;
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     match reader.format() {
-        None => return svg_is_sane(bytes).then(|| ("svg", bytes.to_vec())),
+        None => {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let drawn = crate::svg_to_png(text, ICON_EDGE as u16, true);
+            return drawn.ok().map(|(png, _)| png);
+        }
         Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif) => {}
         Some(_) => return None,
     }
@@ -346,50 +350,7 @@ fn still_picture(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
     (still.thumbnail(ICON_EDGE, ICON_EDGE))
         .write_to(&mut png, ImageFormat::Png)
         .ok()?;
-    Some(("png", png.into_inner()))
-}
-
-/// Whether `bytes` are an SVG that draws small and reads no other file. The
-/// parser refuses a DTD, so no entity can blow it up.
-fn svg_is_sane(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    let Ok(document) = roxmltree::Document::parse(text) else {
-        return false;
-    };
-    let root = document.root_element();
-    if root.tag_name().name() != "svg" {
-        return false;
-    }
-    let within =
-        |length: &str, most: f32| (length.parse::<f32>()).is_ok_and(|n| n > 0. && n <= most);
-    let fits = |length: &str| within(length.trim().trim_end_matches("px"), MAX_ICON_SIDE as f32);
-    let box_fits = root.attribute("viewBox").is_none_or(|view| {
-        let numbers: Vec<_> = view
-            .split([' ', ','])
-            .filter(|part| !part.is_empty())
-            .collect();
-        numbers.len() == 4 && numbers[2..].iter().all(|n| fits(n))
-    });
-    // Without a view box a side that is a share, or not given, has no limit.
-    let boxed = root.attribute("viewBox").is_some();
-    let side_fits = |side: &str| match root.attribute(side).map(str::trim) {
-        None => boxed,
-        Some(length) => match length.strip_suffix('%') {
-            Some(share) => boxed && within(share, 100.),
-            None => fits(length),
-        },
-    };
-    box_fits
-        && side_fits("width")
-        && side_fits("height")
-        && document.descendants().all(|node| {
-            node.tag_name().name() != "image"
-                && node
-                    .attributes()
-                    .all(|a| a.name() != "href" || a.value().starts_with('#'))
-        })
+    Some(png.into_inner())
 }
 
 #[cfg(test)]
@@ -496,7 +457,7 @@ mod tests {
             panic!("no icon");
         };
         assert!(copy.starts_with(dir.path().join("data")));
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), small);
+        assert_eq!(image::image_dimensions(&copy).unwrap(), (256, 256));
         // What the user chose wins.
         engine
             .set_project_icon(&id, Some(ProjectIcon::Emoji("\u{1f680}".into())))
@@ -515,18 +476,22 @@ mod tests {
             assert_eq!(icon(), None);
         }
         for (file, bytes) in [
-            ("huge.svg", svg("width='100000' height='10'>")),
-            ("wide.svg", svg("viewBox='0 0 100000 10'>")),
             (
                 "reads.svg",
                 svg("width='1' height='1'><image href='/etc/hosts'/>"),
             ),
             (
-                "share.svg",
-                svg("width='1000%' height='10' viewBox='0 0 10 10'>"),
+                "deep.svg",
+                svg(&format!(
+                    "width='4096' height='4096'>{}{}",
+                    "<g opacity='.9'>".repeat(100),
+                    "</g>".repeat(100)
+                )),
             ),
-            ("unsized.svg", svg("><rect width='100000' height='1'/>")),
-            ("open.svg", svg("width='100%' height='100%'>")),
+            (
+                "masked.svg",
+                svg("width='9' height='9'><mask id='a'/><g mask='url(#a)'/>"),
+            ),
             ("text.png", "not a picture".to_owned()),
             ("big.svg", svg(&format!(">{}", " ".repeat(MAX_ICON_BYTES)))),
         ] {
@@ -534,6 +499,14 @@ mod tests {
             name(file);
             assert_eq!(icon(), None, "{file}");
         }
+        // However large it says it is, a small picture is made of it.
+        let huge = svg("width='100000' height='50000'><rect width='9' height='9'/>");
+        std::fs::write(root.join("huge.svg"), huge).unwrap();
+        name("huge.svg");
+        let Some(ProjectIcon::Image(copy)) = icon() else {
+            panic!("no icon");
+        };
+        assert_eq!(image::image_dimensions(copy).unwrap(), (256, 128));
     }
 
     #[test]
