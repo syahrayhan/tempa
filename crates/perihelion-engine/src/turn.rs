@@ -9,8 +9,9 @@ use perihelion_core::{
     ThreadStatus, now_ms,
 };
 use perihelion_handoff::{
-    BudgetInput, HandoffError, SelectInput, Selection, choose_strategy, covered_runs,
-    estimate_tokens, history_budget, render_inline, select, to_record, token_cap_from_env,
+    BudgetInput, HandoffError, SelectInput, Selection, attachment_allowance, choose_strategy,
+    covered_runs, estimate_tokens, history_budget, render_inline, select, to_record,
+    token_cap_from_env,
 };
 use serde_json::json;
 
@@ -59,6 +60,11 @@ impl UserMessageContext {
         self
     }
 
+    /// What the attached files take from the history budget.
+    fn attachment_allowance(&self) -> usize {
+        sent_allowance(&self.attachments, self.more_attachments)
+    }
+
     fn into_detail(self, thread_id: &ThreadId, item_id: &ItemId) -> Option<serde_json::Value> {
         let mut detail = serde_json::Map::new();
         if let Some(reply) = self.reply_to {
@@ -77,6 +83,24 @@ impl UserMessageContext {
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }
+}
+
+/// T3's flat costs: an image by its file name, every other file, and each one
+/// past those listed, as a file.
+fn sent_allowance(files: &[SentAttachment], more: usize) -> usize {
+    let images = files
+        .iter()
+        .filter(|file| {
+            let extension = std::path::Path::new(&file.name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or_default();
+            ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif"]
+                .iter()
+                .any(|image| extension.eq_ignore_ascii_case(image))
+        })
+        .count();
+    attachment_allowance(images, files.len() - images + more)
 }
 
 fn prompt_with_reply<'a>(text: &'a str, reply: Option<&ReplyContext>) -> Cow<'a, str> {
@@ -333,6 +357,7 @@ impl Engine {
 
         let mut new_items = Vec::new();
         let reply = context.reply_to.clone();
+        let attached = context.attachment_allowance();
         let as_typed = context.as_typed;
         let downgrade_prefix = context.downgrade_prefix.clone();
         let user_id = ItemId::generate();
@@ -360,7 +385,7 @@ impl Engine {
         let selection = self.plan_handoff(
             &mut session,
             &mut warnings,
-            &request,
+            (&request, attached),
             merge_pending,
             ordinal,
         )?;
@@ -502,12 +527,13 @@ impl Engine {
         &self,
         session: &mut ProviderSession,
         warnings: &mut Vec<String>,
-        user_text: &str,
+        // The new message and what its attachments cost.
+        prompt: (&str, usize),
         merge_pending: bool,
         ordinal: u32,
     ) -> Result<Option<Selection>> {
         let strategy = choose_strategy(session, merge_pending);
-        let first = self.select_handoff(session, strategy, user_text, ordinal)?;
+        let first = self.select_handoff(session, strategy, prompt, ordinal)?;
         let selection = match first {
             Ok(selection) => selection,
             Err(HandoffError::BudgetExhausted) if session.native_session_id.is_some() => {
@@ -516,7 +542,7 @@ impl Engine {
                 match self.select_handoff(
                     session,
                     HandoffStrategy::FullThreadSummary,
-                    user_text,
+                    prompt,
                     ordinal,
                 )? {
                     Ok(selection) => {
@@ -554,7 +580,7 @@ impl Engine {
         &self,
         session: &ProviderSession,
         strategy: HandoffStrategy,
-        user_text: &str,
+        (user_text, attached): (&str, usize),
         ordinal: u32,
     ) -> Result<std::result::Result<Option<Selection>, HandoffError>> {
         let store = &self.inner.store;
@@ -571,14 +597,19 @@ impl Engine {
             Some(native) => store.covered_item_ids(&session.id, native)?,
             None => HashSet::new(),
         };
+        // Without the agent's own count, what it was given natively is added up.
+        let native_context_estimate = match (&session.native_session_id, session.used_tokens) {
+            (Some(_), None) => self.native_context_estimate(session, &covered, ordinal)?,
+            _ => 0,
+        };
         let budget_bytes = history_budget(&BudgetInput {
             model_context_window: session.context_window,
             used_tokens: session.used_tokens,
             max_tokens: None,
             auto_compact_threshold: self.auto_compact_threshold(&session.provider),
-            native_context_estimate: 0,
+            native_context_estimate,
             user_text,
-            attachment_allowance: 0,
+            attachment_allowance: attached,
             token_cap: token_cap_from_env(),
         });
         let selected = select(&SelectInput {
@@ -590,6 +621,33 @@ impl Engine {
             budget_bytes,
         });
         Ok(selected.map(Some))
+    }
+
+    /// The tokens `session`'s native session holds of the thread, estimated as
+    /// T3 does when the agent reports none.
+    // shortcut: turns of a native session this one replaced count too, which
+    // errs towards a fresh session; keep the native id per run if that shows.
+    fn native_context_estimate(
+        &self,
+        session: &ProviderSession,
+        covered: &HashSet<ItemId>,
+        ordinal: u32,
+    ) -> Result<u32> {
+        let items = self.inner.store.list_items(&session.thread_id)?;
+        let tokens: usize = items
+            .iter()
+            .filter(|item| {
+                !matches!(item.kind, ItemKind::Reasoning | ItemKind::HandoffMarker)
+                    && item.run_ordinal < ordinal
+                    && (item.session_id.as_ref() == Some(&session.id) || covered.contains(&item.id))
+            })
+            .map(|item| {
+                let attached = SentAttachments::from_item(item, &session.thread_id)
+                    .map_or(0, |sent| sent_allowance(&sent.entries, sent.more));
+                estimate_tokens(&item.text) + attached
+            })
+            .sum();
+        Ok(u32::try_from(tokens).unwrap_or(u32::MAX))
     }
 
     /// A recorder for the turn described by `plan`. Feed it every agent event
@@ -652,5 +710,23 @@ fn handoff_marker(
         status: ItemStatus::Completed,
         run_status: Some(RunStatus::Running),
         created_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachments_cost_t3s_flat_amounts() {
+        let file = |name: &str| SentAttachment {
+            name: name.into(),
+            locator: None,
+        };
+        assert_eq!(sent_allowance(&[], 0), 0);
+        assert_eq!(
+            sent_allowance(&[file("Shot.PNG"), file("notes.txt")], 2),
+            8_192 + 3 * 4_096
+        );
     }
 }
