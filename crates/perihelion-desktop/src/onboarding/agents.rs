@@ -2,7 +2,7 @@
 //! installing it, signing in and "Add to PATH". The order and words follow
 //! T3 Code; signing in is the code of Settings → Providers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use perihelion_acp::Cancel;
@@ -28,6 +28,9 @@ pub(super) struct Setup {
     /// The last line the running installer printed.
     line: String,
     failed: HashMap<String, String>,
+    /// Agents whose sign-in this opening of their row already started, so a
+    /// cancelled or failed one does not start again by itself.
+    pub(super) begun: HashSet<String>,
     show_command: bool,
     other_ways: bool,
     show_more: bool,
@@ -86,14 +89,18 @@ pub(super) fn to_set_up(main: &[WelcomeAgent]) -> Vec<&WelcomeAgent> {
 }
 
 impl OnboardingView {
-    /// Whether installs, "Set up all" or an import are still on the page, or an
-    /// install failed: leaving it then keeps it for the next opening.
+    /// Whether installs, "Set up all", a sign-in or an import are still on the page, or
+    /// an install failed: leaving it then keeps it for the next opening.
     pub(crate) fn has_work(&self) -> bool {
         let setup = &self.setup;
         setup.running.is_some()
             || !setup.queue.is_empty()
             || !setup.failed.is_empty()
             || setup.all
+            || setup
+                .open
+                .as_ref()
+                .is_some_and(|id| setup.begun.contains(id))
             || self.importing()
     }
 
@@ -127,8 +134,9 @@ impl OnboardingView {
         }
     }
 
-    fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = Some(id.to_owned());
+        self.setup.begun.remove(id);
         self.setup.show_command = false;
         self.setup.other_ways = false;
         cx.notify();
@@ -141,6 +149,40 @@ impl OnboardingView {
         let id = id.to_owned();
         self.with_panel(cx, |panel, cx| panel.welcome_cancel_sign_in(&id, cx));
         cx.notify();
+    }
+
+    /// Starts the sign-in of the open agent once it is installed and signed out,
+    /// as T3 Code does: installing leads on to signing in with no further press.
+    pub(super) fn begin_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.setup.open.clone() else {
+            return;
+        };
+        let signed_out = self
+            .welcome_agents(cx)
+            .iter()
+            .any(|a| a.id == id && a.state == WelcomeState::SignedOut);
+        if !signed_out || !self.setup.begun.insert(id.clone()) {
+            return;
+        }
+        if let Some((panel, _)) = &self.panel {
+            panel.update(cx, |panel, cx| panel.welcome_sign_in(&id, window, cx));
+        }
+    }
+
+    /// The page is no longer on screen, so no sign-in follows by itself:
+    /// nobody would see it, or be there to cancel it. One under way goes on.
+    pub(crate) fn left(&mut self) {
+        self.setup.all = false;
+        if let Some(open) = &self.setup.open
+            && !self.setup.begun.contains(open)
+        {
+            self.setup.open = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_open_row(&self) -> Option<&str> {
+        self.setup.open.as_deref()
     }
 
     /// Closes the row of an agent that became ready and, during "Set up all",
@@ -470,10 +512,7 @@ impl OnboardingView {
                     }
                     WelcomeState::SignedOut => {
                         this.open_row(&id, cx);
-                        let id = id.clone();
-                        if let Some((panel, _)) = &this.panel {
-                            panel.update(cx, |panel, cx| panel.welcome_sign_in(&id, window, cx));
-                        }
+                        this.begin_sign_in(window, cx);
                     }
                     _ => this.open_row(&id, cx),
                 }))

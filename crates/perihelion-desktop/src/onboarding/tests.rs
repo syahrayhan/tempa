@@ -269,6 +269,34 @@ fn an_agent_installs_only_after_a_press_and_can_retry(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_installed_agent_goes_on_to_its_sign_in_once(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    cx.update(gpui_kit::init);
+    let (window, view, _) = open_setup(cx, &engine);
+    let _ran = fake_agents(cx, &view, vec![agent("codex", WelcomeState::NotInstalled)]);
+    let begun = |app: &App| view.read(app).setup.begun.contains("codex");
+    on_frame(cx, window, |w, app| w.click("welcome-agent-codex", app));
+    on_frame(cx, window, |w, app| {
+        view.update(app, |view, cx| view.begin_sign_in(w, cx));
+        assert!(!begun(app), "nothing to sign in to before it is installed");
+        view.update(app, |view, cx| {
+            view.test_agents = vec![agent("codex", WelcomeState::SignedOut)];
+            view.begin_sign_in(w, cx);
+        });
+        assert!(begun(app));
+    });
+    // Closing the row and opening it again lets the sign-in start anew.
+    on_frame(cx, window, |w, app| w.click("welcome-cancel-codex", app));
+    on_frame(cx, window, |w, app| {
+        view.update(app, |view, cx| view.begin_sign_in(w, cx));
+        assert!(begun(app), "a closed row starts nothing and keeps its mark");
+        w.click("welcome-agent-codex", app);
+    });
+    on_frame(cx, window, |_, app| assert!(begun(app)));
+}
+
+#[gpui_kit::test]
 fn set_up_all_lists_what_it_will_do_before_it_does_it(cx: &mut TestAppContext) {
     let data = tempfile::tempdir().unwrap();
     let engine = Engine::in_memory(data.path()).unwrap();

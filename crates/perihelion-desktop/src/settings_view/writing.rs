@@ -218,7 +218,7 @@ fn stacked_row(
 impl SettingsView {
     /// The models that can write: the small one of each agent that can be run
     /// without tools, and the listed ones of each added generator.
-    fn text_models(&self) -> Vec<(SharedString, TextModel)> {
+    pub(super) fn text_models(&self) -> Vec<(SharedString, TextModel)> {
         let mut models = vec![
             ("Same as the chat's agent".into(), TextModel::Chat),
             ("Off".into(), TextModel::Off),

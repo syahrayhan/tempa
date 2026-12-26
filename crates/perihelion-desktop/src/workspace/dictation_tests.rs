@@ -681,3 +681,19 @@ fn a_microphone_granted_with_settings_open_is_not_kept(cx: &mut TestAppContext) 
     assert_eq!(t.fake.0.lock().unwrap().recognized, 0);
     cx.update(|app| assert!(t.owner.read(app).dictation.sessions.is_empty()));
 }
+
+#[gpui_kit::test]
+fn skip_during_cleanup_writes_the_words_as_heard(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    t.step(cx, |_, app| {
+        t.owner.update(app, |view, cx| {
+            let id = view.dictating().unwrap().id;
+            view.session(id).unwrap().phase = Phase::Cleaning("raw words".into());
+            cx.notify();
+        });
+    });
+    t.click(cx, "dictation-skip");
+    assert_eq!(t.draft(cx), "Please raw words");
+    assert_eq!(t.open_microphones(), 0);
+}

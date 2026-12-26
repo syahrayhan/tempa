@@ -272,7 +272,8 @@ impl Workspace {
         let program = shell
             .map(|shell| shell.executable().to_string())
             .or_else(|| {
-                let path = self.settings.terminal_shell_program()?;
+                let environment = std::env::var("PERIHELION_TERMINAL_SHELL").ok();
+                let path = self.settings.new_terminal_shell(environment.as_deref())?;
                 Some(path.to_string_lossy().into_owned())
             });
         if let Some(program) = &program {
@@ -863,6 +864,15 @@ impl Workspace {
             .is_some_and(|(view, _)| !view.read(cx).has_work())
         {
             self.onboarding = None;
+        }
+    }
+
+    /// Every way off the Welcome page changes `panel`, so this catches them all.
+    pub(super) fn leave_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Panel::Onboarding
+            && let Some((view, _)) = &self.onboarding
+        {
+            view.update(cx, |view, _| view.left());
         }
     }
 
