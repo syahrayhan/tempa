@@ -10,7 +10,6 @@ use perihelion_engine::{RowLayout, SidebarList};
 
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
-use super::render::context_menu;
 use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
 use crate::menus;
@@ -1434,106 +1433,6 @@ impl Workspace {
                     }),
             )
             .into_any_element()
-    }
-
-    /// The new-chat / reveal / remove menu of a project.
-    pub(super) fn project_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        project: &Project,
-        repos: &[perihelion_engine::LinkedRepo],
-        meta: &perihelion_engine::ProjectMeta,
-    ) -> PopupMenu {
-        let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
-        let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
-        let (import_owner, import_id) = (owner.clone(), project.id.clone());
-        let (root_owner, root_id) = (owner.clone(), project.id.clone());
-        let path = project.root_path.clone();
-        let (rm_owner, rm_project) = (owner.clone(), project.clone());
-        let (link_owner, link_id) = (owner.clone(), project.id.clone());
-        let (import_folders_owner, import_folders_id) = (owner.clone(), project.id.clone());
-        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
-        let (publish_owner, publish_root) = (owner.clone(), project.root_path.clone());
-        let menu = menu
-            .item(
-                context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
-                    let _ = wt_owner.update(cx, |this, cx| {
-                        this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command("New chat (Worktree, with my changes)").on_click(
-                    move |_, window, cx| {
-                        let _ = carry_owner.update(cx, |this, cx| {
-                            this.new_chat_with_changes(&carry_id, window, cx)
-                        });
-                    },
-                ),
-            )
-            .item(
-                context_menu::command("Import agent sessions").on_click(move |_, window, cx| {
-                    let _ = import_owner
-                        .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
-                }),
-            )
-            .item(context_menu::command("New chat (Project root)").on_click(
-                move |_, window, cx| {
-                    let _ = root_owner.update(cx, |this, cx| {
-                        this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
-                    });
-                },
-            ))
-            .separator()
-            .item(
-                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
-                    let _ = defaults_owner.update(cx, |this, cx| {
-                        this.open_project_defaults(&defaults_project, window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command("Publish repository…").on_click(move |_, window, cx| {
-                    let _ = publish_owner
-                        .update(cx, |this, cx| this.open_publish(&publish_root, window, cx));
-                }),
-            )
-            .item(context_menu::command("Link another repository…").on_click(
-                move |_, window, cx| {
-                    let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
-                },
-            ))
-            .item(
-                context_menu::command("Add folders from .code-workspace…").on_click(
-                    move |_, window, cx| {
-                        let _ = import_folders_owner.update(cx, |this, cx| {
-                            this.import_code_workspace(&import_folders_id, window, cx)
-                        });
-                    },
-                ),
-            );
-        let menu = repos.iter().fold(menu, |menu, repo| {
-            let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
-            menu.item(
-                context_menu::command(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
-                }),
-            )
-        });
-        let menu = Self::project_meta_menu(menu.separator(), owner, &project.id, meta);
-        menu.separator()
-            .item(
-                context_menu::command(REVEAL_LABEL)
-                    .on_click(move |_, _, _| reveal_in_file_manager(&path)),
-            )
-            .separator()
-            .item(
-                context_menu::command("Remove project from Perihelion…").on_click(
-                    move |_, window, cx| {
-                        Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
-                    },
-                ),
-            )
     }
 
     /// Asks before archiving or deleting `id`, then does it. Without `confirm`

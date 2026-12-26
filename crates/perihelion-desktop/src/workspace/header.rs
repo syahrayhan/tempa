@@ -330,8 +330,16 @@ impl Workspace {
                     ))
                     .child(div().min_w_0().truncate().child(open.project.name.clone()))
                     .tooltip(move |window, cx| Tooltip::new(new_chat.clone()).build(window, cx))
-                    .context_menu(move |menu, _, _| {
-                        Self::project_menu(menu, &project_owner, &project, &repos, &meta)
+                    .context_menu(move |menu, window, cx| {
+                        Self::project_menu(
+                            menu,
+                            &project_owner,
+                            &project,
+                            &repos,
+                            &meta,
+                            window,
+                            cx,
+                        )
                     }),
             )
             .child(

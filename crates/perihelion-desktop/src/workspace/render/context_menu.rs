@@ -1,9 +1,7 @@
-//! The plain project commands, drawn as [`crate::menus`] draws a row.
-pub(in crate::workspace) use crate::menus::command;
-
+//! What a menu of plain rows does with the pointer and the keys.
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::menus::command;
     use gpui_kit::{
         AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
         ParentElement as _, Render, SharedString, Styled as _, TestAppContext, Window,
@@ -163,11 +161,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, w, app| {
             w.render_frame(app);
-            assert!(
-                w.within("popup-menu")
-                    .find_by_label("New chat (Worktree)")
-                    .visible()
-            );
+            assert!(w.within("popup-menu").find_by_label("New chat").visible());
         })
         .unwrap();
     }

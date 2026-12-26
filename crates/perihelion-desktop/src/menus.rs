@@ -200,7 +200,8 @@ fn item(entry: &Entry, column: bool) -> PopupMenuItem {
     })
 }
 
-/// A plain row, for the menus that are not built from entries.
+/// A plain row.
+#[cfg(test)]
 pub(crate) fn command(label: impl Into<SharedString>) -> PopupMenuItem {
     item(&Entry::new(label), false)
 }
