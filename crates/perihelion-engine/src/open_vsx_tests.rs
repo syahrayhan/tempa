@@ -293,7 +293,7 @@ fn install_reads_includes_pairs_the_variants_and_replaces_on_update() {
         })
         .unwrap();
     engine
-        .install_theme_collection(&night.collection(), themes.clone())
+        .install_theme_collection(&night.collection(), themes.clone(), &[])
         .unwrap();
     let mut old = engine.custom_themes().unwrap();
     assert_eq!(old, [mine.clone(), themes[0].clone()]);
@@ -305,8 +305,15 @@ fn install_reads_includes_pairs_the_variants_and_replaces_on_update() {
         ..Default::default()
     });
     engine.save_custom_themes(&old).unwrap();
+    // Changed since the download began: nothing is written.
+    let refused = engine.install_theme_collection(&night.collection(), themes.clone(), &themes);
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "Your installed themes changed while this package was downloading. Try again."
+    );
+    assert_eq!(engine.custom_themes().unwrap(), old);
     engine
-        .install_theme_collection(&night.collection(), themes.clone())
+        .install_theme_collection(&night.collection(), themes.clone(), &old[1..])
         .unwrap();
     assert_eq!(engine.custom_themes().unwrap(), [mine, themes[0].clone()]);
 }
@@ -526,4 +533,37 @@ fn filler_in_theme_files_is_not_kept() {
         .map(|theme| theme.to_string().len())
         .sum();
     assert!(kept < 40 * 200, "{kept} bytes kept");
+}
+
+#[test]
+fn names_from_outside_are_one_plain_line() {
+    let registry = ThemeRegistry::local(1);
+    let file = "http://127.0.0.1:1/f";
+    let mut detail = json!({
+        "namespace": "ada", "name": "night", "version": "1", "license": "MIT",
+        "displayName": format!("Ni\u{202e}ght\nTheme{}", "x".repeat(200)),
+        "files": {"manifest": file, "sha256": file, "download": file}
+    });
+    let extension = registry.extension(&detail).unwrap().unwrap();
+    assert_eq!(extension.name, format!("Night Theme{}", "x".repeat(69)));
+    for namespace in ["a\nb", "a\u{202e}", "a/b", ""] {
+        detail["namespace"] = namespace.into();
+        assert!(registry.extension(&detail).is_none(), "{namespace:?}");
+    }
+}
+
+#[test]
+fn a_cancelled_request_ends_at_once() {
+    // Accepts and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let registry =
+        ThemeRegistry::local(listener.local_addr().unwrap().port()).cancelled_by(cancel.clone());
+    let search = std::thread::spawn(move || registry.search("night", ThemeSort::Downloads));
+    let connection = listener.accept().unwrap();
+    let began = Instant::now();
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(search.join().unwrap().unwrap_err(), "Cancelled.");
+    assert!(began.elapsed() < Duration::from_secs(5));
+    drop(connection);
 }

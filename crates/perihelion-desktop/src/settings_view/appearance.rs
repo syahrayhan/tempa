@@ -1317,9 +1317,13 @@ impl SettingsView {
         let advanced = Switch::new("theme-editor-advanced")
             .label("Advanced")
             .checked(editor.advanced)
-            .on_click(cx.listener(|this, on: &bool, _, cx| {
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
                 if let Some(editor) = &mut this.appearance.editor {
                     editor.advanced = *on;
+                    // The blinking role may have no button in the other editor.
+                    if editor.shown.take().is_some() {
+                        theme::preview(&editor.draft, editor.dark, window, cx);
+                    }
                     cx.notify();
                 }
             }));

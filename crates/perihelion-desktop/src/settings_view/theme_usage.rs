@@ -91,7 +91,10 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use perihelion_engine::default_theme_colors;
+    use gpui_kit::{
+        AppContext as _, TestAppContext, base::Root, px, size, test::TestWindowExt as _,
+    };
+    use perihelion_engine::{Engine, default_theme_colors};
 
     #[test]
     fn only_colours_perihelion_draws_with_are_offered() {
@@ -111,5 +114,41 @@ mod tests {
         own.insert("canvas".into(), PROBES[0].into());
         assert!(is_drawn(&own, true, "canvas", true));
         assert!(is_drawn(&colors, true, "canvas", false));
+    }
+
+    #[gpui_kit::test]
+    fn switching_the_editor_over_stops_the_blinking(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1200.), px(2000.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        let click = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle.into(), |_, window, app| {
+                window.render_frame(app);
+                window.click(id, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        click(cx, "tab-Appearance");
+        click(cx, "theme-create");
+        cx.update_window(handle.into(), |_, window, app| {
+            view.update(app, |view, cx| view.toggle_usage("canvas", window, cx));
+        })
+        .unwrap();
+        view.read_with(cx, |view, _| {
+            assert!(view.appearance.editor.as_ref().unwrap().shown.is_some());
+        });
+        click(cx, "theme-editor-advanced");
+        view.read_with(cx, |view, _| {
+            let editor = view.appearance.editor.as_ref().unwrap();
+            assert!(editor.advanced && editor.shown.is_none());
+        });
     }
 }

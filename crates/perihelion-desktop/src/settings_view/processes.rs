@@ -212,17 +212,21 @@ impl SettingsView {
         }
         self.processes.sampling = true;
         let engine = self.engine.clone();
+        let window = self.resources.open.then_some(self.resources.window);
         cx.spawn(async move |this, cx| {
-            let read = cx
+            let (read, history) = cx
                 .background_executor()
-                .spawn(async move { engine.processes(&roots) })
+                .spawn(async move {
+                    let read = engine.processes(&roots);
+                    let history = window.map(|w| (w, engine.resource_history(w)));
+                    (read, history)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 let panel = &mut this.processes;
                 panel.sampling = false;
-                if this.resources.open {
-                    this.resources.history = this.engine.resource_history(this.resources.window);
-                    cx.notify();
+                if let Some((window, history)) = history {
+                    this.show_history(window, history, cx);
                 }
                 let panel = &mut this.processes;
                 if !panel.open {

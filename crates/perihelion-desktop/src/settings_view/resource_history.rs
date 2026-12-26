@@ -111,7 +111,7 @@ impl SettingsView {
             panel.window,
             |this, window, _, cx| {
                 this.resources.window = window;
-                this.resources.history = this.engine.resource_history(window);
+                this.read_history(cx);
                 cx.notify();
             },
             cx,
@@ -259,12 +259,39 @@ impl SettingsView {
         rows
     }
 
+    /// Sums the chosen period off the UI thread.
+    fn read_history(&mut self, cx: &mut Context<Self>) {
+        let (engine, window) = (self.engine.clone(), self.resources.window);
+        cx.spawn(async move |this, cx| {
+            let history = cx
+                .background_executor()
+                .spawn(async move { engine.resource_history(window) })
+                .await;
+            this.update(cx, |this, cx| this.show_history(window, history, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Shows a sum unless the period was changed or closed since it was asked.
+    pub(super) fn show_history(
+        &mut self,
+        window: ResourceWindow,
+        history: ResourceHistory,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resources.open && self.resources.window == window {
+            self.resources.history = history;
+            cx.notify();
+        }
+    }
+
     fn toggle_resources(&mut self, cx: &mut Context<Self>) {
         let open = !self.resources.open;
         self.resources = ResourcePanel::default();
         if open {
             self.resources.open = true;
-            self.resources.history = self.engine.resource_history(self.resources.window);
+            self.read_history(cx);
             cx.emit(SettingsEvent::ReadProcesses);
             self.resources.ticker = Some(cx.spawn(async move |this, cx| {
                 loop {

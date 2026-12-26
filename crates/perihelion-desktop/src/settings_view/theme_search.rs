@@ -3,6 +3,7 @@
 //! searches, and closing the panel drops what is in flight.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -39,6 +40,17 @@ struct Found {
     icon: Option<Arc<Image>>,
 }
 
+/// Ends the requests made with its flag when a newer one takes its place or the
+/// panel closes.
+#[derive(Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The search of one opening of "Add a theme".
 pub(super) struct ThemeSearch {
     pub(super) registry: ThemeRegistry,
@@ -54,6 +66,7 @@ pub(super) struct ThemeSearch {
     /// The extension being installed.
     installing: Option<String>,
     task: Task<()>,
+    stop: Stop,
     _subscriptions: [Subscription; 2],
 }
 
@@ -135,6 +148,7 @@ impl ThemeSearch {
             searching: false,
             installing: None,
             task: Task::ready(()),
+            stop: Stop::default(),
             _subscriptions: [typed, sorted],
         }
     }
@@ -145,6 +159,10 @@ impl SettingsView {
         let Some(search) = &mut self.appearance.search else {
             return;
         };
+        // Words typed during an install are searched when it ends.
+        if search.installing.is_some() {
+            return;
+        }
         let query = search.input.read(cx).value().trim().to_owned();
         if query != search.query {
             search.query = query;
@@ -163,6 +181,7 @@ impl SettingsView {
         }
         search.query = search.input.read(cx).value().trim().to_owned();
         search.error = None;
+        search.stop = Stop::default();
         if search.query.is_empty() {
             search.results = None;
             search.searching = false;
@@ -170,7 +189,8 @@ impl SettingsView {
             return cx.notify();
         }
         search.searching = true;
-        let (registry, query, sort) = (search.registry.clone(), search.query.clone(), search.sort);
+        let registry = search.registry.cancelled_by(search.stop.0.clone());
+        let (query, sort) = (search.query.clone(), search.sort);
         search.task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let answer = cx
@@ -247,17 +267,25 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let updated = self.installed(&extension);
+        // As they are now; a change during the download is not written over.
+        let collection = extension.collection();
+        let mut expected = self.engine.custom_themes().unwrap_or_default();
+        expected.retain(|theme| theme.collection.as_ref() == Some(&collection));
         let Some(search) = &mut self.appearance.search else {
             return;
         };
         search.installing = Some(extension.id.clone());
         search.error = None;
+        // The search on its way is dropped, so its words are still to be asked.
+        if search.searching {
+            search.query.clear();
+        }
         search.searching = false;
         search.task = Task::ready(());
-        let registry = search.registry.clone();
+        search.stop = Stop::default();
+        let registry = search.registry.cancelled_by(search.stop.0.clone());
         let session = search.input.entity_id();
         cx.spawn_in(window, async move |this, cx| {
-            let collection = extension.collection();
             let themes = cx
                 .background_spawn(async move { registry.download(&extension) })
                 .await;
@@ -274,13 +302,20 @@ impl SettingsView {
                 search.installing = None;
                 let installed = themes.and_then(|themes| {
                     this.engine
-                        .install_theme_collection(&collection, themes.clone())
+                        .install_theme_collection(&collection, themes.clone(), &expected)
                         .map(|()| themes)
-                        .map_err(|error| format!("Couldn't save the theme: {error}"))
+                        .map_err(|error| error.to_string())
                 });
                 match installed {
                     Ok(themes) => this.themes_installed(&themes, updated, window, cx),
-                    Err(error) => search.error = Some((error.into(), false)),
+                    Err(error) => {
+                        if search.input.read(cx).value().trim() != search.query {
+                            this.search_themes(Duration::ZERO, window, cx);
+                        }
+                        if let Some(search) = &mut this.appearance.search {
+                            search.error = Some((error.into(), false));
+                        }
+                    }
                 }
                 cx.notify();
             });

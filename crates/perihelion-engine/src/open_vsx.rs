@@ -6,6 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -13,6 +15,7 @@ use url::Url;
 
 use crate::text_generation::run;
 use crate::theme_file::{CustomTheme, strip_jsonc, theme_id_from_name};
+use crate::untrusted::label;
 use crate::vsix::{Vsix, package_path};
 use crate::{sha256, theme_vscode};
 
@@ -37,6 +40,8 @@ const MAX_TOKEN_RULES: usize = 2_000;
 /// Theme files of one package, unpacked, all together.
 const MAX_THEME_TEXT: usize = 8 * 1024 * 1024;
 const MAX_COLOR_VALUE: usize = 128;
+/// Characters of an extension's or a theme's name from outside.
+const MAX_NAME: usize = 80;
 /// Scopes of one token rule, and the length of each.
 const MAX_SCOPES: usize = 256;
 const MAX_SCOPE: usize = 256;
@@ -181,12 +186,15 @@ enum Failed {
 #[derive(Clone, Debug)]
 pub struct ThemeRegistry {
     origin: String,
+    /// Once set, its requests end.
+    cancel: Arc<AtomicBool>,
 }
 
 impl Default for ThemeRegistry {
     fn default() -> Self {
         Self {
             origin: ORIGIN.to_owned(),
+            cancel: Arc::default(),
         }
     }
 }
@@ -196,6 +204,15 @@ impl ThemeRegistry {
     pub fn local(port: u16) -> Self {
         Self {
             origin: format!("http://127.0.0.1:{port}"),
+            cancel: Arc::default(),
+        }
+    }
+
+    /// The same registry, whose requests end once `cancel` is set.
+    pub fn cancelled_by(&self, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            origin: self.origin.clone(),
+            cancel,
         }
     }
 
@@ -258,7 +275,11 @@ impl ThemeRegistry {
             command.arg(url.as_str());
             // Room for the status line and a redirect's address.
             let cap = limit + 8 * 1024;
-            let out = run("Open VSX", &mut command, None, left, cap).map_err(|error| {
+            // Set on this thread, as a search asks from several.
+            let answer = perihelion_git::cancellable(self.cancel.clone(), || {
+                run("Open VSX", &mut command, None, left, cap)
+            });
+            let out = answer.map_err(|error| {
                 if error.ends_with("too much text.") {
                     Failed::TooLarge
                 } else {
@@ -402,7 +423,15 @@ impl ThemeRegistry {
             self.own(url).map(String::from)
         };
         let (namespace, name, version) = (text("namespace"), text("name"), text("version"));
-        if namespace.is_empty() || name.is_empty() || version.is_empty() {
+        // Open VSX's own names; they are shown and become parts of addresses.
+        let plain = |part: &str| {
+            !part.is_empty()
+                && part.len() <= 128
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        };
+        if !plain(&namespace) || !plain(&name) || version.is_empty() {
             return None;
         }
         let (manifest_url, sha256_url) = (file("manifest")?, file("sha256")?);
@@ -411,7 +440,7 @@ impl ThemeRegistry {
         if !LICENSES.contains(&license.as_str()) {
             return Some(None);
         }
-        let display = text("displayName");
+        let display = label(&text("displayName"), MAX_NAME);
         let source_url = ["repository", "homepage", "url"].iter().find_map(|key| {
             let raw = value[*key]
                 .as_str()
@@ -424,7 +453,7 @@ impl ThemeRegistry {
             id: format!("{namespace}.{name}"),
             name: if display.is_empty() { name } else { display },
             publisher: namespace,
-            description: text("description"),
+            description: label(&text("description"), 240),
             downloads: value["downloadCount"].as_u64().unwrap_or(0),
             icon: None,
             source_url,
@@ -479,7 +508,8 @@ impl ThemeRegistry {
         if !sha256::hex(&package).eq_ignore_ascii_case(expected) {
             return Err("That Open VSX theme failed its integrity check.".into());
         }
-        themes_in(&package, extension)
+        // Its paths come from the package.
+        themes_in(&package, extension).map_err(|error| label(&error, 300))
     }
 }
 
@@ -763,12 +793,12 @@ fn themes_in(package: &[u8], extension: &ThemeExtension) -> Result<Vec<CustomThe
         let path = contribution["path"].as_str().ok_or_else(failed)?;
         let path = package_path(path, "extension/")?;
         let mut theme = files.theme(&path, &mut Vec::new())?;
-        theme["displayName"] = contribution["label"]
-            .as_str()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .unwrap_or(&extension.name)
-            .into();
+        let named = label(contribution["label"].as_str().unwrap_or_default(), MAX_NAME);
+        theme["displayName"] = match named.is_empty() {
+            true => extension.name.clone(),
+            false => named,
+        }
+        .into();
         let kind = match contribution["uiTheme"].as_str() {
             Some("vs") => Some("light"),
             Some("vs-dark") => Some("dark"),
@@ -808,7 +838,7 @@ fn identified(parsed: Vec<(CustomTheme, String)>, extension: &ThemeExtension) ->
             if counts[&theme_id_from_name(&theme.name)] > 1 {
                 let file = path.rsplit('/').next().unwrap_or_default();
                 let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-                let named = theme_vscode::humanize(stem);
+                let named = label(&theme_vscode::humanize(stem), MAX_NAME);
                 if !named.is_empty() && !named.eq_ignore_ascii_case(&theme.name) {
                     theme.name = truncated(&named);
                 }

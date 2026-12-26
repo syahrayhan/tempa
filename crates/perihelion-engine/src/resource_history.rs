@@ -15,6 +15,9 @@ const RETENTION_MS: i64 = 60 * 60 * 1000;
 const GAP_MS: i64 = 10_000;
 /// The processes listed for a window, the busiest first.
 const LISTED: usize = 20;
+/// The processes kept of one sample: so many of the most CPU, memory and disk
+/// traffic. Its totals count all of them.
+const KEPT: [usize; 3] = [10, 10, 5];
 
 /// A period of the history, and the length of one bar in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +93,39 @@ struct Used {
 
 struct Sample {
     at: TimestampMs,
+    cpu: f32,
+    memory: u64,
+    read: u64,
+    written: u64,
+    /// The top ones only, see [`KEPT`].
     processes: Vec<Used>,
+}
+
+/// What a process is ranked by, the second to break a tie.
+type Weight = fn(&Used) -> (f64, f64);
+
+/// The processes of a sample worth listing.
+fn busiest(used: Vec<Used>) -> Vec<Used> {
+    let mut keep = vec![false; used.len()];
+    let mut order: Vec<usize> = (0..used.len()).collect();
+    let weights: [Weight; 3] = [
+        |u| (u.cpu_secs, f64::from(u.cpu)),
+        |u| (u.memory as f64, 0.0),
+        |u| ((u.read + u.written) as f64, 0.0),
+    ];
+    for (weight, count) in weights.into_iter().zip(KEPT) {
+        order.sort_by(|&a, &b| {
+            let (a, b) = (weight(&used[a]), weight(&used[b]));
+            b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1))
+        });
+        for &index in order.iter().take(count) {
+            keep[index] = true;
+        }
+    }
+    let mut keep = keep.into_iter();
+    used.into_iter()
+        .filter(|_| keep.next() == Some(true))
+        .collect()
 }
 
 #[derive(Default)]
@@ -115,7 +150,7 @@ impl ResourceLog {
             self.counters.clear();
         }
         let mut counters = HashMap::new();
-        let used = processes
+        let used: Vec<Used> = processes
             .iter()
             .map(|process| {
                 let key = (process.pid, process.started.clone());
@@ -141,7 +176,11 @@ impl ResourceLog {
             .retain(|sample| sample.at <= at && at - sample.at < RETENTION_MS);
         self.samples.push_back(Sample {
             at,
-            processes: used,
+            cpu: used.iter().fold(0.0, |sum, p| sum + p.cpu),
+            memory: used.iter().map(|p| p.memory).sum(),
+            read: used.iter().map(|p| p.read).sum(),
+            written: used.iter().map(|p| p.written).sum(),
+            processes: busiest(used),
         });
     }
 
@@ -159,10 +198,13 @@ impl ResourceLog {
                 continue;
             }
             let index = (((sample.at - start) / step) as usize).min(buckets.len() - 1);
-            let cpu = sample.processes.iter().fold(0.0, |sum, p| sum + p.cpu);
-            let memory = sample.processes.iter().map(|p| p.memory).sum();
-            let read = sample.processes.iter().map(|p| p.read).sum::<u64>();
-            let written = sample.processes.iter().map(|p| p.written).sum::<u64>();
+            let Sample {
+                cpu,
+                memory,
+                read,
+                written,
+                ..
+            } = *sample;
             for bucket in [&mut buckets[index], &mut total] {
                 // A sum until the count is known.
                 bucket.cpu_average += cpu;
@@ -294,5 +336,20 @@ mod tests {
         assert_eq!(log.history(start + 600_000, hour).total.cpu_peak, 35.0);
         log.record(start + RETENTION_MS + 700_000, &[], |_| None);
         assert_eq!(log.samples.len(), 1);
+    }
+
+    #[test]
+    fn a_sample_keeps_its_top_processes_and_counts_all_of_them() {
+        let mut log = ResourceLog::default();
+        let all: Vec<Process> = (0..500)
+            .map(|pid| process(pid, pid as f32, u64::from(500 - pid), 0.0))
+            .collect();
+        log.record(1_000, &all, |_| None);
+        let sample = &log.samples[0];
+        assert_eq!(sample.processes.len(), 20);
+        assert_eq!(sample.memory, (1..=500).sum::<u64>());
+        let history = log.history(1_000, RESOURCE_WINDOWS[0]);
+        assert_eq!(history.total.cpu_peak, (0..500).sum::<u32>() as f32);
+        assert!(history.processes.iter().any(|p| p.pid == 499));
     }
 }

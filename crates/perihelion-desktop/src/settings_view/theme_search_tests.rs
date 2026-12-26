@@ -158,6 +158,58 @@ fn nothing_is_asked_before_a_search_and_a_failed_one_can_be_retried(cx: &mut Tes
     });
     assert!(engine.custom_themes().unwrap().is_empty());
 
+    // Words typed while an install runs are searched when it ends.
+    let before = *asked.lock().unwrap();
+    frame(cx, &|w, app| {
+        view.update(app, |view, cx| {
+            let search = view.appearance.search.as_ref().unwrap();
+            let extension = search.results.as_ref().unwrap()[0].extension.clone();
+            let input = search.input.clone();
+            view.install_extension(extension, w, cx);
+            input.update(cx, |input, cx| input.set_value("nord", w, cx));
+            view.theme_query_changed(w, cx);
+        })
+    });
+    cx.update(|app| {
+        let search = view.read(app).appearance.search.as_ref().unwrap();
+        assert_eq!(search.query, "nord");
+        assert!(search.results.is_some() && !search.searching);
+        let error = &search.error.as_ref().expect("the install's error stays").0;
+        assert_eq!(
+            error.as_ref(),
+            "That Open VSX theme failed its integrity check."
+        );
+    });
+    assert!(*asked.lock().unwrap() > before + 3, "searched again");
+
+    // Closing the panel ends what is in flight.
+    let stopped = cx.update(|app| {
+        view.read(app)
+            .appearance
+            .search
+            .as_ref()
+            .unwrap()
+            .stop
+            .0
+            .clone()
+    });
+    frame(cx, &|w, app| {
+        view.update(app, |view, cx| {
+            view.toggle_import(w, cx);
+            view.toggle_import(w, cx);
+        })
+    });
+    assert!(stopped.load(std::sync::atomic::Ordering::Relaxed));
+    frame(cx, &|w, app| {
+        view.update(app, |view, cx| {
+            let search = view.appearance.search.as_mut().unwrap();
+            search.registry = ThemeRegistry::local(port);
+            let input = search.input.clone();
+            input.update(cx, |input, cx| input.set_value("night", w, cx));
+            view.theme_query_changed(w, cx);
+        })
+    });
+
     // Installed before: it asks first.
     engine
         .add_custom_theme(CustomTheme {
