@@ -182,7 +182,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         },
         Some("PerihelionComposer"),
     )]);
-    crate::keybindings::install(&settings.keybindings, cx);
+    let stored = crate::keybindings::rules_from(&settings.keybindings).0;
+    crate::keybindings::install(&stored, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -893,6 +894,7 @@ mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
+mod keybindings_watch;
 pub(crate) use key_actions::*;
 mod read_state;
 mod references;
@@ -1033,6 +1035,8 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
+        // Before the settings are read: it moves stored shortcuts out of them.
+        crate::keybindings_file::load(&engine, cx);
         let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -1459,6 +1463,7 @@ impl Workspace {
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
         this.start_provider_health(cx);
+        this.watch_keybindings(cx);
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);

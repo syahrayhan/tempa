@@ -53,7 +53,8 @@ impl PortablePreset {
                 theme::ThemePreset::from_id(id).id().to_owned()
             }
         };
-        let keys = crate::keybindings::effective(&settings.keybindings, cx);
+        let rules = crate::keybindings_file::with_stored(&settings.keybindings, cx);
+        let keys = crate::keybindings::effective(&rules);
         Self {
             version: 1,
             theme_preset: shown(settings.dark_mode),
@@ -68,7 +69,7 @@ impl PortablePreset {
             keybindings: crate::keybindings::SHORTCUTS
                 .iter()
                 .filter_map(|shortcut| {
-                    let effective = keys[shortcut.id];
+                    let effective = keys[shortcut.id].as_deref();
                     (effective != shortcut.default_chord())
                         .then(|| (shortcut.id.to_owned(), effective.map(str::to_owned)))
                 })
@@ -153,7 +154,8 @@ impl PortablePreset {
         {
             return Err("The preset contains an unsupported font size or chat width.");
         }
-        let keys = crate::keybindings::effective(&preset.keybindings, cx);
+        let rules = crate::keybindings::rules_from(&preset.keybindings).0;
+        let keys = crate::keybindings::effective(&rules);
         // An export names the shortcuts that give up their key for its choices. Which
         // ones do depends on the defaults of the version that wrote it.
         let named = |defaults: &[(&str, &str)]| {
@@ -173,10 +175,21 @@ impl PortablePreset {
             return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
         }
         for (id, chord) in &preset.keybindings {
-            let Some(&effective) = keys.get(id.as_str()) else {
+            let (Some(effective), Some(item)) =
+                (keys.get(id.as_str()), crate::keybindings::item_for(id))
+            else {
                 return Err("The preset contains an unknown shortcut action.");
             };
-            if effective != chord.as_deref() {
+            let twice = chord.is_some()
+                && preset.keybindings.iter().any(|(other, key)| {
+                    other != id
+                        && key == chord
+                        && crate::keybindings::item_for(other)
+                            .is_some_and(|other| other.place.overlaps(item.place))
+                });
+            let allowed = (chord.as_deref())
+                .is_none_or(|chord| crate::keybindings::acceptable(item, chord, cx));
+            if effective != chord || twice || !allowed {
                 return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
             }
         }
@@ -218,7 +231,7 @@ impl PortablePreset {
         settings.keybindings.extend(self.keybindings.clone());
     }
 
-    fn changes(&self, before: &Self, cx: &App) -> Vec<String> {
+    fn changes(&self, before: &Self) -> Vec<String> {
         let mut rows = Vec::new();
         macro_rules! summarize {
             ($field:ident, $label:literal, $display:expr) => {
@@ -258,10 +271,9 @@ impl PortablePreset {
             |v: &DiffLayout| v.label()
         );
         // What each action ends up with: a choice also takes its key from another action.
-        let (old, new) = (
-            crate::keybindings::effective(&before.keybindings, cx),
-            crate::keybindings::effective(&self.keybindings, cx),
-        );
+        let keys =
+            |stored| crate::keybindings::effective(&crate::keybindings::rules_from(stored).0);
+        let (old, new) = (keys(&before.keybindings), keys(&self.keybindings));
         for action in crate::keybindings::SHORTCUTS {
             let show = |chord: Option<&str>| {
                 chord.map_or_else(
@@ -269,7 +281,10 @@ impl PortablePreset {
                     crate::keybindings::display_chord,
                 )
             };
-            let (old, new) = (show(old[action.id]), show(new[action.id]));
+            let (old, new) = (
+                show(old[action.id].as_deref()),
+                show(new[action.id].as_deref()),
+            );
             if old != new {
                 rows.push(format!("{}: {old} → {new}", action.label));
             }
@@ -323,7 +338,7 @@ impl SettingsView {
                 .map_err(|_| "Could not read local settings.")?;
             let custom = self.engine.custom_themes().unwrap_or_default();
             let before = PortablePreset::from_settings(&latest, &custom, cx);
-            let mut changes = target.changes(&before, cx);
+            let mut changes = target.changes(&before);
             // The preset names a mode, which ends following the system.
             if latest.follow_system_appearance {
                 changes.retain(|row| !row.starts_with("Color mode: "));
@@ -377,8 +392,15 @@ impl SettingsView {
             // decoded the target; without today's defaults it would not pass again.
             let latest = self
                 .engine
-                .update_settings(|latest| preview.target.apply(latest))
+                .update_settings(|latest| {
+                    // Shortcuts go into keybindings.json, below.
+                    let stored = latest.keybindings.clone();
+                    preview.target.apply(latest);
+                    latest.keybindings = stored;
+                })
                 .map_err(|_| "Could not save the preset.")?;
+            crate::keybindings_file::import(&self.engine, &preview.target.keybindings, cx)
+                .map_err(|_| "Applied, but keybindings.json could not be written.")?;
             self.settings = latest.clone();
             self.saved_settings = latest;
             crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
@@ -389,9 +411,6 @@ impl SettingsView {
             };
             theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
             theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
-            cx.emit(SettingsEvent::KeybindingsChanged(
-                self.settings.keybindings.clone(),
-            ));
             cx.emit(SettingsEvent::PortableAppearanceChanged(Box::new(
                 self.settings.clone(),
             )));
@@ -554,7 +573,7 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let data = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
         let before = AppSettings {
             permission_rules: "private value".into(),
             ..AppSettings::default()
@@ -634,10 +653,9 @@ mod tests {
             after.chat_width = 920;
             after.always_reduce_motion = true;
             after.follow_system_appearance = false;
-            after
-                .keybindings
-                .insert("view.files".into(), Some("mod-shift-b".into()));
             assert_eq!(engine.settings().unwrap(), after);
+            let keys = crate::keybindings::effective(crate::keybindings_file::rules(app));
+            assert_eq!(keys["view.files"].as_deref(), Some("mod-shift-b"));
         })
         .unwrap();
     }
@@ -655,7 +673,7 @@ mod tests {
             assert_eq!(mine.theme_light.as_deref(), Some("perihelion"));
             let perihelion = of(&AppSettings::default(), app);
             assert_eq!(
-                perihelion.changes(&mine, app),
+                perihelion.changes(&mine),
                 ["Dark theme: One Dark → Perihelion"]
             );
             let mut applied = one_dark.clone();
@@ -694,7 +712,7 @@ mod tests {
             theme::pick_theme(&mut own, &custom, "custom:mine", None);
             let before = PortablePreset::from_settings(&own, &custom, app);
             assert_eq!(
-                perihelion.changes(&before, app),
+                perihelion.changes(&before),
                 ["Dark theme: Custom theme → Perihelion"]
             );
             let exported = serde_json::to_string(&before.shared()).unwrap();

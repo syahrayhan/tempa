@@ -114,7 +114,6 @@ pub enum SettingsEvent {
     /// Refresh appearance without resetting a running chat's session controls.
     PortableAppearanceChanged(Box<AppSettings>),
     /// A shortcut edit should not reset the active chat’s permission or send mode.
-    KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
     /// A sign-in moved or was probed: the profiles the composer can offer and
     /// the limits shown may be out of date.
@@ -1061,7 +1060,8 @@ impl SettingsView {
 
     /// Asks before putting the interface preferences back, naming each of them.
     fn confirm_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let labels = Group::restore_all(&mut self.settings.clone());
+        let mut labels = Group::restore_all(&mut self.settings.clone());
+        labels.extend(crate::keybindings_file::customized(cx));
         if labels.is_empty() {
             self.status = Some("Every preference already has its default.".into());
             cx.notify();
@@ -1107,10 +1107,10 @@ impl SettingsView {
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);
         theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
-        cx.emit(SettingsEvent::KeybindingsChanged(
-            self.settings.keybindings.clone(),
-        ));
-        self.status = Some("Defaults restored.".into());
+        match crate::keybindings_file::reset_all(&self.engine, cx) {
+            Ok(()) => self.status = Some("Defaults restored.".into()),
+            Err(error) => self.notice = Some(error.into()),
+        }
         cx.notify();
     }
 

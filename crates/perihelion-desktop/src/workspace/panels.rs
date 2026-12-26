@@ -699,10 +699,6 @@ impl Workspace {
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();
                     }
-                    SettingsEvent::KeybindingsChanged(keys) => {
-                        crate::keybindings::install(keys, cx);
-                        this.settings.keybindings.clone_from(keys);
-                    }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
@@ -740,9 +736,6 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
-        if self.settings.keybindings != settings.keybindings {
-            crate::keybindings::install(&settings.keybindings, cx);
-        }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer

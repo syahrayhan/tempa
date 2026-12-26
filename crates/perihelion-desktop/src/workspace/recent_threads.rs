@@ -115,12 +115,11 @@ impl Workspace {
     }
 
     fn recent_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        let chords = keybindings::effective(&self.settings.keybindings, cx);
+        let chords = keybindings::effective(crate::keybindings_file::rules(cx));
         let is = |id: &str| {
             chords
                 .get(id)
-                .copied()
-                .flatten()
+                .and_then(|chord| chord.as_deref())
                 .and_then(|chord| keybindings::keystroke(chord, cx))
                 .is_some_and(|bound| bound.key == key.key && bound.modifiers == key.modifiers)
         };

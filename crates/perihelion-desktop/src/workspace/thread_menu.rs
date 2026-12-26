@@ -52,9 +52,9 @@ impl Workspace {
             Some((&entry.project, thread))
         });
         let open = self.open.as_ref().is_some_and(|open| open.thread.id == *id);
-        let chords = keybindings::effective(&self.settings.keybindings, cx);
+        let chords = keybindings::effective(crate::keybindings_file::rules(cx));
         let key = |command: &str| {
-            let chord = open.then(|| chords.get(command).copied().flatten())??;
+            let chord = open.then(|| chords.get(command)?.as_deref())??;
             keybindings::keystroke(chord, cx).map(|key| Kbd::format(&key).into())
         };
         Chat {
@@ -779,11 +779,10 @@ mod tests {
         let other = entries(cx, &fixture, 1, ThreadFlags::default(), false);
         assert!(detail(&other, "Settle").is_none());
         cx.update(|app| {
-            fixture.owner.update(app, |this, _| {
-                this.settings
-                    .keybindings
-                    .insert("thread.settle".into(), None);
-            })
+            let engine = fixture.owner.read(app).engine.clone();
+            let item = keybindings::item_for("thread.settle").unwrap();
+            let edit = crate::keybindings_file::Edit::Unassign { old: None };
+            crate::keybindings_file::change(&engine, item, edit, app).unwrap();
         });
         let open = entries(cx, &fixture, 0, ThreadFlags::default(), false);
         assert!(detail(&open, "Settle").is_none(), "the user unassigned it");

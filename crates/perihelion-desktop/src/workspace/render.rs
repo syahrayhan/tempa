@@ -1587,7 +1587,7 @@ impl Render for Workspace {
         let accent = cx.theme().primary;
         v_flex()
             .id("perihelion")
-            .key_context(KEY_CONTEXT)
+            .key_context(self.root_key_context(cx))
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)

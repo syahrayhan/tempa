@@ -73,6 +73,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+mod keybindings;
 mod layout;
 pub use kept_files::remove_recording;
 mod licenses;
@@ -281,6 +282,10 @@ pub use html_render::{
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
+pub use keybindings::{
+    KEYBINDINGS_FILE, KeyRule, KeybindingsFile, MAX_KEY_RULES, When, change_keybindings,
+    chord_from_key, key_from_chord, keybindings_text, parse_keybindings, read_rule, rule_entry,
+};
 pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limit_sources::{

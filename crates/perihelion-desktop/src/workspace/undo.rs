@@ -138,8 +138,8 @@ impl Workspace {
         if !self.undo.pending() {
             return None;
         }
-        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
-        let label = match keys.get("thread.undo").copied().flatten() {
+        let keys = crate::keybindings::effective(crate::keybindings_file::rules(cx));
+        let label = match keys.get("thread.undo").and_then(|key| key.as_deref()) {
             // The sign, since the word leaves no room for what was done.
             Some(chord) => {
                 let chord = crate::keybindings::display_chord(chord).replace("Cmd+", "⌘");

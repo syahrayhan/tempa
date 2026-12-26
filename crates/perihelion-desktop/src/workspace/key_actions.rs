@@ -36,7 +36,10 @@ gpui_kit::actions!(
         NextTurn,
         StashPrompt,
         Dictate,
-        PasteInline
+        PasteInline,
+        RunSetupScript,
+        RunProjectScript,
+        RunCheckScript
     ]
 );
 
@@ -115,6 +118,13 @@ impl Workspace {
             Dictate => |this, window, cx| this.toggle_dictation(true, window, cx),
             PasteInline => |this, window, cx| this.paste_inline(window, cx),
             CheckForUpdates => |this, window, cx| this.check_for_updates(window, cx),
+            RunSetupScript => |this, window, cx| {
+                if let Some(scripts) = this.open.as_ref().and_then(|open| open.scripts.clone()) {
+                    this.start_setup(&scripts, window, cx)
+                }
+            },
+            RunProjectScript => |this, window, cx| this.toggle_run_script(window, cx),
+            RunCheckScript => |this, _window, cx| this.run_check_again(cx),
         )
     }
 
@@ -155,7 +165,9 @@ impl Workspace {
     fn steers_with_this_key(&self, window: &Window, cx: &App) -> bool {
         self.settings.send_shortcut == SendShortcut::CmdEnter
             && !(cfg!(target_os = "macos") && window.modifiers().control)
-            && !(self.settings.keybindings).contains_key("thread.steerQueuedMessage")
+            && !crate::keybindings_file::rules(cx)
+                .iter()
+                .any(|rule| rule.command == "thread.steerQueuedMessage")
             && self.turn_running()
             && self.composer.focus_handle(cx).is_focused(window)
             && !self.current_draft(cx).is_empty()

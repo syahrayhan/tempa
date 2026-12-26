@@ -1,11 +1,13 @@
-//! The action allowlist and GPUI bindings shared by startup and the shortcut editor.
-use std::collections::BTreeMap;
+//! The action allowlist and GPUI bindings shared by startup and the shortcut editor. The
+//! user's own rules come from `keybindings.json`, see [`crate::keybindings_file`].
+use std::collections::{BTreeMap, HashSet};
 
 use gpui_kit::component::input as edit;
 use gpui_kit::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OsAction,
     SystemMenuType, Unbind,
 };
+use perihelion_engine::{KeyRule, When, chord_from_key, key_from_chord};
 
 use crate::browser_view::keys::{FindInPage, FocusAddress, ReloadPage, ResetZoom, ZoomIn, ZoomOut};
 use crate::terminal_view::{NextTerminal, PreviousTerminal};
@@ -42,6 +44,25 @@ impl Place {
             Self::OutsideModelPicker => "Not while the model picker is open",
             Self::Usage => "On the usage page",
         })
+    }
+
+    /// The condition the file writes for it, as T3 spells it.
+    pub(crate) fn when_expression(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Anywhere => return None,
+            Self::OutsideTerminal => "!terminalFocus",
+            Self::OutsideTerminalAndBrowser => "!terminalFocus && !previewFocus",
+            Self::Terminal => "terminalFocus",
+            Self::Browser => "previewFocus",
+            Self::Composer => "composerFocus",
+            Self::ModelPicker => "modelPickerOpen",
+            Self::OutsideModelPicker => "!modelPickerOpen",
+            Self::Usage => "usagePageOpen",
+        })
+    }
+
+    pub(crate) fn default_when(self) -> Option<When> {
+        self.when_expression().and_then(When::parse)
     }
 
     /// The key contexts it is bound in.
@@ -516,6 +537,27 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &ToggleTerminal,
     ),
     on(
+        Place::Anywhere,
+        "script.check.run",
+        "Script: Run Check",
+        "",
+        &RunCheckScript,
+    ),
+    on(
+        Place::Anywhere,
+        "script.run.run",
+        "Script: Run",
+        "",
+        &RunProjectScript,
+    ),
+    on(
+        Place::Anywhere,
+        "script.setup.run",
+        "Script: Run Setup",
+        "",
+        &RunSetupScript,
+    ),
+    on(
         Place::OutsideTerminal,
         "theme.select",
         "Theme: Select",
@@ -859,6 +901,7 @@ pub(crate) fn display_chord(chord: &str) -> String {
     };
     let modifiers = [
         ("mod-", primary_label()),
+        ("cmd-", "Cmd"),
         ("ctrl-", "Ctrl"),
         ("alt-", alt),
         ("shift-", "Shift"),
@@ -877,6 +920,8 @@ pub(crate) fn display_chord(chord: &str) -> String {
         "enter" => shown + "Enter",
         "up" => shown + "Up",
         "down" => shown + "Down",
+        "left" => shown + "Left",
+        "right" => shown + "Right",
         // macOS reports a shifted bracket as a brace.
         "{" => shown + "Shift+[",
         "}" => shown + "Shift+]",
@@ -1014,10 +1059,24 @@ fn owned(binding: &KeyBinding) -> bool {
 }
 
 fn load(chord: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Option<KeyBinding> {
+    load_when(
+        chord,
+        action,
+        KeyBindingContextPredicate::parse(context).ok()?,
+        cx,
+    )
+}
+
+fn load_when(
+    chord: &str,
+    action: Box<dyn Action>,
+    when: KeyBindingContextPredicate,
+    cx: &App,
+) -> Option<KeyBinding> {
     KeyBinding::load(
         &native_chord(chord),
         action,
-        Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
+        Some(when.into()),
         false,
         None,
         cx,
@@ -1039,10 +1098,8 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
     if !valid_shape(chord) {
         return Some("That key combination is not supported.".into());
     }
-    if RESERVED.contains(&chord) || (cfg!(target_os = "macos") && MAC_RESERVED.contains(&chord)) {
-        return Some(
-            "That combination is reserved for editing, the terminal, or the system.".into(),
-        );
+    if system_key(chord) {
+        return Some(SYSTEM_KEY.into());
     }
     let key = keystroke(chord, cx)?;
     let bindings = cx.key_bindings();
@@ -1073,59 +1130,194 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
         })
 }
 
-/// Resolves a persisted map defensively, without letting an invalid hand edit or a
-/// new upstream default create two actions on the same shortcut. Customizations that
-/// conflict with each other go back to their own defaults. A default gives way to a
-/// customization, so a shortcut added by an update never takes a chosen key.
-pub(crate) fn effective<'a>(
-    overrides: &'a Overrides,
-    cx: &App,
-) -> BTreeMap<&'static str, Option<&'a str>> {
-    let mut keys: BTreeMap<_, _> = SHORTCUTS
+/// T3's ids for the commands Perihelion names otherwise. The file is written with T3's.
+const T3_NAMES: &[(&str, &str)] = &[
+    ("app.commandPalette", "commandPalette.toggle"),
+    ("rightPanel.reopen", "view.reopenClosed"),
+    ("view.browser", "preview.toggle"),
+    ("view.sidebar", "sidebar.toggle"),
+    ("view.terminal", "terminal.toggle"),
+];
+
+pub(crate) fn command_name(id: &str) -> &str {
+    T3_NAMES
         .iter()
-        .map(|item| {
-            let chord = match overrides.get(item.id) {
-                Some(None) => None,
-                Some(Some(chord))
-                    if chord == item.default
-                        || item.takes(chord)
-                        || reserved_reason(chord, cx).is_none() =>
-                {
-                    Some(chord.as_str())
-                }
-                _ => item.default_chord(),
-            };
-            (item.id, chord)
-        })
-        .collect();
-    // The actions whose key a customization of another action also uses.
-    let taken = |keys: &BTreeMap<_, Option<&str>>, custom: bool| -> Vec<&Shortcut> {
-        let customized = |item: &&Shortcut| keys[item.id].is_some_and(|key| key != item.default);
-        SHORTCUTS
-            .iter()
-            .filter(|item| customized(item) == custom && keys[item.id].is_some())
-            .filter(|item| {
-                SHORTCUTS.iter().filter(customized).any(|other| {
-                    other.id != item.id
-                        && other.place.overlaps(item.place)
-                        && keys[other.id] == keys[item.id]
-                })
-            })
-            .collect()
+        .find(|(ours, _)| *ours == id)
+        .map_or(id, |(_, name)| name)
+}
+
+pub(crate) fn item_for(command: &str) -> Option<Shortcut> {
+    let id = T3_NAMES
+        .iter()
+        .find(|(_, name)| *name == command)
+        .map_or(command, |(id, _)| id);
+    SHORTCUTS.iter().copied().find(|item| item.id == id)
+}
+
+/// The condition that turns a rule off: how T3 writes "unassigned".
+pub(crate) fn never() -> When {
+    When::Is("false".into())
+}
+
+pub(crate) fn is_off(rule: &KeyRule) -> bool {
+    rule.when == Some(never())
+}
+
+/// Whether the rule's condition is the one the command has by default.
+pub(crate) fn is_default_when(item: Shortcut, rule: &KeyRule) -> bool {
+    rule.when == item.place.default_when()
+}
+
+/// Why a rule of the file is not used.
+pub(crate) fn rejected(rule: &KeyRule) -> Option<String> {
+    let Some(item) = item_for(&rule.command) else {
+        return Some(format!(
+            "Perihelion has no command \"{}\"; its rule is kept in the file.",
+            rule.command
+        ));
     };
-    for item in taken(&keys, true) {
-        keys.insert(item.id, item.default_chord());
+    let chord = rule.chord.as_str();
+    if chord_from_key(&key_from_chord(chord)).as_deref() != Some(chord) {
+        return Some(format!(
+            "\"{chord}\" is not a key; the rule for {} is left out.",
+            item.label
+        ));
     }
-    for item in taken(&keys, false) {
-        keys.insert(item.id, None);
+    // Only editing and system keys are refused, and not where they are the command's own.
+    // A component's own key wins where it has the focus.
+    let own = is_off(rule) || chord == item.default || item.also.contains(&chord);
+    (!own && system_key(chord)).then(|| {
+        format!(
+            "{} is left out for {}: {SYSTEM_KEY}",
+            display_chord(chord),
+            item.label
+        )
+    })
+}
+
+const SYSTEM_KEY: &str = "That combination is reserved for editing, the terminal, or the system.";
+
+fn system_key(chord: &str) -> bool {
+    RESERVED.contains(&chord) || (cfg!(target_os = "macos") && MAC_RESERVED.contains(&chord))
+}
+
+/// Whether a preset may give `item` this key: its own, or one that nothing else uses.
+pub(crate) fn acceptable(item: Shortcut, chord: &str, cx: &App) -> bool {
+    chord == item.default || item.takes(chord) || reserved_reason(chord, cx).is_none()
+}
+
+/// The user's rules for `item` that are used, in the file's order.
+pub(crate) fn rules_of(item: Shortcut, rules: &[KeyRule]) -> Vec<&KeyRule> {
+    rules
+        .iter()
+        .filter(|rule| item_for(&rule.command).is_some_and(|found| found.id == item.id))
+        .filter(|rule| rejected(rule).is_none())
+        .collect()
+}
+
+/// A key as it is to be bound.
+#[derive(Clone)]
+pub(crate) struct Bound<'a> {
+    pub item: Shortcut,
+    pub chord: String,
+    /// The user's rule; `None` for a default.
+    pub rule: Option<&'a KeyRule>,
+    /// One of the further keys of a default.
+    pub extra: bool,
+}
+
+/// The keys in force, weakest first: of two that fit, the later wins. A command the user has
+/// rules for loses its defaults, and a default gives way to a rule that takes its key, so a
+/// shortcut added by an update never takes a chosen one.
+pub(crate) fn resolve(rules: &[KeyRule]) -> Vec<Bound<'_>> {
+    let user: Vec<(Shortcut, &KeyRule)> = rules
+        .iter()
+        .filter(|rule| rejected(rule).is_none())
+        .filter_map(|rule| Some((item_for(&rule.command)?, rule)))
+        .collect();
+    let mentioned: HashSet<&str> = user.iter().map(|(item, _)| item.id).collect();
+    let taken = |item: &Shortcut, chord: &str| {
+        user.iter().any(|(other, rule)| {
+            other.id != item.id
+                && is_default_when(*other, rule)
+                && rule.chord == chord
+                && other.place.overlaps(item.place)
+        })
+    };
+    let defaults: Vec<(Shortcut, &str)> = SHORTCUTS
+        .iter()
+        .filter(|item| !mentioned.contains(item.id))
+        .filter_map(|item| Some((*item, item.default_chord()?)))
+        .filter(|(item, chord)| !taken(item, chord))
+        .collect();
+    let default = |item, chord: &str, extra| Bound {
+        item,
+        chord: chord.to_owned(),
+        rule: None,
+        extra,
+    };
+    // Among bindings equally deep the later one wins, so the extra keys go first.
+    let extras = (defaults.iter())
+        .flat_map(|(item, _)| item.also.iter().map(|chord| default(*item, chord, true)));
+    let mains = (defaults.iter()).map(|(item, chord)| default(*item, chord, false));
+    let chosen = user
+        .iter()
+        .filter(|(_, rule)| !is_off(rule))
+        .map(|(item, rule)| Bound {
+            item: *item,
+            chord: rule.chord.clone(),
+            rule: Some(rule),
+            extra: false,
+        });
+    extras.chain(mains).chain(chosen).collect()
+}
+
+/// The key each command shows, which is its last.
+pub(crate) fn effective(rules: &[KeyRule]) -> BTreeMap<&'static str, Option<String>> {
+    let mut keys: BTreeMap<_, _> = SHORTCUTS.iter().map(|item| (item.id, None)).collect();
+    for bound in resolve(rules) {
+        if !bound.extra {
+            keys.insert(bound.item.id, Some(bound.chord));
+        }
     }
     keys
+}
+
+/// The shortcuts stored in the settings before there was a file, as rules of it, and the ids
+/// they were stored under. An unknown command without a key has nothing to write and stays.
+pub(crate) fn rules_from(overrides: &Overrides) -> (Vec<KeyRule>, Vec<String>) {
+    let (mut rules, mut moved) = (Vec::new(), Vec::new());
+    for (id, chord) in overrides {
+        let item = item_for(id);
+        if item.is_none() && chord.is_none() {
+            continue;
+        }
+        moved.push(id.clone());
+        let when = item.and_then(|item| item.place.default_when());
+        let command = command_name(item.map_or(id.as_str(), |item| item.id)).to_owned();
+        let rule = match (chord, item.and_then(Shortcut::default_chord)) {
+            (Some(chord), _) => KeyRule {
+                command,
+                chord: chord.clone(),
+                when,
+            },
+            (None, Some(default)) => KeyRule {
+                command,
+                chord: default.to_owned(),
+                when: Some(never()),
+            },
+            // No key by default: there is nothing to take away.
+            (None, None) => continue,
+        };
+        rules.push(rule);
+    }
+    (rules, moved)
 }
 
 pub(crate) fn validate(
     item: Shortcut,
     chord: &str,
-    overrides: &Overrides,
+    rules: &[KeyRule],
     cx: &App,
 ) -> Result<(), String> {
     if chord != item.default
@@ -1134,14 +1326,20 @@ pub(crate) fn validate(
     {
         return Err(reason);
     }
-    let keys = effective(overrides, cx);
-    if let Some(other) = SHORTCUTS.iter().find(|other| {
-        other.id != item.id && other.place.overlaps(item.place) && keys[other.id] == Some(chord)
-    }) {
+    let other = resolve(rules).into_iter().find(|other| {
+        !other.extra
+            && other.item.id != item.id
+            && other.item.place.overlaps(item.place)
+            && other.chord == chord
+            && other
+                .rule
+                .is_none_or(|rule| is_default_when(other.item, rule))
+    });
+    if let Some(other) = other {
         return Err(format!(
             "{} is assigned to {} in the workspace. Unassign or change it there first.",
             display_chord(chord),
-            other.label
+            other.item.label
         ));
     }
     Ok(())
@@ -1149,8 +1347,7 @@ pub(crate) fn validate(
 
 /// Replaces only our actions and the guards we add for them. Preserve component
 /// and user-intact terminal/editing bindings, their precedence order and metadata.
-pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
-    let keys = effective(overrides, cx);
+pub(crate) fn install(rules: &[KeyRule], cx: &mut App) {
     let keymap = cx.key_bindings();
     let mut bindings: Vec<_> = keymap
         .borrow()
@@ -1158,22 +1355,157 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
         .filter(|binding| !owned(binding))
         .cloned()
         .collect();
-    // Among bindings equally deep the later one wins, so the extra keys go first.
-    for item in SHORTCUTS {
-        if keys[item.id] == item.default_chord() {
-            for chord in item.also {
-                bind(*item, chord, false, &mut bindings, cx);
+    for bound in resolve(rules) {
+        let Some(rule) = bound.rule else {
+            bind(bound.item, &bound.chord, false, &mut bindings, cx);
+            continue;
+        };
+        let item = bound.item;
+        // A shifted key can arrive as the symbol it types.
+        for chord in std::iter::once(bound.chord.clone()).chain(shifted(&bound.chord)) {
+            let in_window = match &rule.when {
+                _ if is_default_when(item, rule) => {
+                    bind(item, &chord, chord != item.default, &mut bindings, cx);
+                    item.place.contexts() == [KEY_CONTEXT]
+                }
+                when => bind_when(item, &chord, when.as_ref(), &mut bindings, cx),
+            };
+            // A key that types keeps typing in a field and a terminal.
+            if in_window && types(&chord) {
+                for context in ["Input", "Textarea", TERMINAL_CONTEXT, BROWSER_CONTEXT] {
+                    bindings.extend(guard(item, &chord, context, cx));
+                }
             }
-        }
-    }
-    for item in SHORTCUTS {
-        if let Some(chord) = keys[item.id] {
-            bind(*item, chord, chord != item.default, &mut bindings, cx);
         }
     }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     refresh_menus(cx);
+}
+
+/// Whether the key types a character, or edits, when nothing else takes it.
+fn types(chord: &str) -> bool {
+    let key = chord
+        .trim_start_matches("alt-")
+        .trim_start_matches("shift-");
+    let function = key.len() > 1 && key.starts_with('f');
+    !(chord.starts_with("mod-")
+        || chord.starts_with("ctrl-")
+        || chord.starts_with("cmd-")
+        || key == "escape"
+        || function)
+}
+
+/// `mod-shift-[` also as `mod-{`, on a US layout.
+fn shifted(chord: &str) -> Option<String> {
+    let (before, key) = chord.split_once("shift-")?;
+    let symbol = "1!2@3#4$5%6^7&8*9(0)`~-_=+[{]}\\|;:'\",<.>/?";
+    let mut pairs = symbol.chars();
+    while let (Some(plain), Some(typed)) = (pairs.next(), pairs.next()) {
+        if key.chars().eq([plain]) {
+            return Some(format!("{before}{typed}"));
+        }
+    }
+    None
+}
+
+/// A context that holds wherever on the focused path `name` is.
+fn present(name: &str) -> KeyBindingContextPredicate {
+    use KeyBindingContextPredicate::{Identifier, Not};
+    Not(Box::new(Not(Box::new(Identifier(name.to_owned().into())))))
+}
+
+/// The state names the workspace adds to its own key context.
+pub(crate) const STATE_NAMES: &[&str] = &[
+    "composerEmpty",
+    "draftThreadRoute",
+    "previewOpen",
+    "rightPanelOpen",
+    "terminalOpen",
+    "turnRunning",
+];
+/// The names a condition can ask for: T3's, as far as a desktop app has them.
+pub(crate) const FOCUS_NAMES: &[&str] = &[
+    "composerFocus",
+    "editableFocus",
+    "isDesktop",
+    "isMac",
+    "isWeb",
+    "modelPickerOpen",
+    "previewFocus",
+    "terminalFocus",
+    "usagePageOpen",
+];
+
+fn predicate(when: &When) -> KeyBindingContextPredicate {
+    use KeyBindingContextPredicate as P;
+    let holds = |holds: bool| {
+        if holds {
+            present(KEY_CONTEXT)
+        } else {
+            P::Not(Box::new(present(KEY_CONTEXT)))
+        }
+    };
+    match when {
+        When::Not(inner) => P::Not(Box::new(predicate(inner))),
+        When::And(a, b) => P::And(Box::new(predicate(a)), Box::new(predicate(b))),
+        When::Or(a, b) => P::Or(Box::new(predicate(a)), Box::new(predicate(b))),
+        When::Is(name) => match name.as_str() {
+            "terminalFocus" => present(TERMINAL_CONTEXT),
+            "previewFocus" => present(BROWSER_CONTEXT),
+            "composerFocus" => present("PerihelionComposer"),
+            "modelPickerOpen" => present("PerihelionModelPicker"),
+            "usagePageOpen" => present(USAGE_CONTEXT),
+            "editableFocus" => P::Or(Box::new(present("Input")), Box::new(present("Textarea"))),
+            "isDesktop" => holds(true),
+            "isMac" => holds(cfg!(target_os = "macos")),
+            name if STATE_NAMES.contains(&name) => present(name),
+            // A name Perihelion does not know never holds.
+            _ => holds(false),
+        },
+    }
+}
+
+/// Binds a rule whose condition is the user's own, and says whether only the window has it.
+/// `None` holds everywhere.
+fn bind_when(
+    item: Shortcut,
+    chord: &str,
+    when: Option<&When>,
+    bindings: &mut Vec<KeyBinding>,
+    cx: &App,
+) -> bool {
+    let mut places: Vec<&str> = vec![KEY_CONTEXT];
+    let mut in_window = true;
+    for (name, holds) in when.map(When::names).unwrap_or_default() {
+        let inner: &[&str] = match name {
+            "terminalFocus" => &[TERMINAL_CONTEXT],
+            "previewFocus" => Place::Browser.contexts(),
+            "composerFocus" => &COMPOSER_CONTEXTS,
+            "modelPickerOpen" => Place::ModelPicker.contexts(),
+            "usagePageOpen" => &[USAGE_CONTEXT],
+            "editableFocus" => &["Input", "Textarea"],
+            _ => &[],
+        };
+        // Asked to hold there, so it must reach as deep as the focus does.
+        if holds && !inner.is_empty() {
+            places.extend(inner);
+            in_window = false;
+        }
+    }
+    let cond = when.map_or_else(|| present(KEY_CONTEXT), predicate);
+    for place in places {
+        let Ok(place) = KeyBindingContextPredicate::parse(place) else {
+            continue;
+        };
+        bindings.extend(load_when(
+            chord,
+            item.action.boxed_clone(),
+            KeyBindingContextPredicate::And(Box::new(place), Box::new(cond.clone())),
+            cx,
+        ));
+    }
+    in_window
 }
 
 fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding>, cx: &App) {
@@ -1331,6 +1663,13 @@ mod tests {
         }
     }
 
+    fn rules(stored: &[(&str, Option<&str>)]) -> Vec<KeyRule> {
+        let stored = (stored.iter())
+            .map(|(id, chord)| ((*id).to_owned(), chord.map(str::to_owned)))
+            .collect();
+        rules_from(&stored).0
+    }
+
     fn find(id: &str) -> Shortcut {
         *SHORTCUTS.iter().find(|item| item.id == id).unwrap()
     }
@@ -1367,10 +1706,11 @@ mod tests {
             ]
             .map(|(id, chord)| (id.to_owned(), Some(chord.to_owned())))
             .into();
-            let keys = effective(&overrides, app);
-            install(&overrides, app);
+            let rules = rules_from(&overrides).0;
+            let keys = effective(&rules);
+            install(&rules, app);
             for (id, chord) in &overrides {
-                assert_eq!(keys[id.as_str()], chord.as_deref(), "{id}");
+                assert_eq!(&keys[id.as_str()], chord, "{id}");
                 let chord = chord.as_deref().unwrap();
                 let contexts = ["Root", KEY_CONTEXT];
                 assert_eq!(resolved(chord, &contexts, app), Some(id.as_str()), "{id}");
@@ -1382,7 +1722,7 @@ mod tests {
     fn one_key_does_what_the_focus_says(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_kit::init(app);
-            install(&Overrides::default(), app);
+            install(&[], app);
             let window: &[&str] = &[KEY_CONTEXT];
             let terminal: &[&str] = &[KEY_CONTEXT, TERMINAL_CONTEXT];
             let browser: &[&str] = &[KEY_CONTEXT, BROWSER_CONTEXT];
@@ -1441,14 +1781,14 @@ mod tests {
     fn a_key_conflicts_only_where_both_can_act(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_kit::init(app);
-            install(&Overrides::default(), app);
-            let none = Overrides::new();
+            install(&[], app);
+            let none: [KeyRule; 0] = [];
             // Terminal and window keys never meet.
             assert_eq!(
                 validate(find("terminal.new"), "mod-shift-r", &none, app),
                 Ok(())
             );
-            let taken = Overrides::from([("chat.new".into(), Some("mod-shift-r".into()))]);
+            let taken = rules(&[("chat.new", Some("mod-shift-r"))]);
             assert_eq!(
                 validate(find("terminal.new"), "mod-shift-r", &taken, app),
                 Ok(())
@@ -1468,7 +1808,7 @@ mod tests {
                 ("view.appearance".into(), Some("mod-shift-l".into())),
                 ("diff.toggle".into(), None),
             ]);
-            install(&stored, app);
+            install(&rules_from(&stored).0, app);
             assert_eq!(
                 resolved("mod-shift-r", &[KEY_CONTEXT], app),
                 Some("view.sidebar")
@@ -1489,20 +1829,17 @@ mod tests {
             let key = Keystroke::parse("ctrl-tab").unwrap();
             assert_eq!(capture(recent, &key).as_deref(), Ok("ctrl-tab"));
             assert!(capture(find("chat.new").unwrap(), &key).is_err());
-            assert_eq!(
-                effective(&Overrides::new(), app)["thread.recent.next"],
-                None
-            );
+            assert_eq!(effective(&[])["thread.recent.next"], None);
             // Ctrl+Tab is taken by the next thread until that one gives it up.
-            assert!(validate(recent, "ctrl-tab", &Overrides::new(), app).is_err());
-            let freed = Overrides::from([("thread.next".into(), None)]);
+            assert!(validate(recent, "ctrl-tab", &[], app).is_err());
+            let freed = rules(&[("thread.next", None)]);
             assert_eq!(validate(recent, "ctrl-tab", &freed, app), Ok(()));
-            let chosen = Overrides::from([
-                ("thread.next".into(), None),
-                ("thread.recent.next".into(), Some("ctrl-tab".into())),
+            let chosen = rules(&[
+                ("thread.next", None),
+                ("thread.recent.next", Some("ctrl-tab")),
             ]);
             assert_eq!(
-                effective(&chosen, app)["thread.recent.next"],
+                effective(&chosen)["thread.recent.next"].as_deref(),
                 Some("ctrl-tab")
             );
         });
@@ -1510,12 +1847,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_chosen_key_beats_the_default_of_a_newer_shortcut(cx: &mut TestAppContext) {
-        cx.update(|app| {
-            let chosen = Overrides::from([("chat.new".into(), Some("mod-t".into()))]);
-            let keys = effective(&chosen, app);
-            assert_eq!(keys["chat.new"], Some("mod-t"));
+        cx.update(|_| {
+            let chosen = rules(&[("chat.new", Some("mod-t"))]);
+            let keys = effective(&chosen);
+            assert_eq!(keys["chat.new"].as_deref(), Some("mod-t"));
             assert_eq!(keys["rightPanel.new"], None);
-            assert_eq!(keys["diff.toggle"], Some("mod-d"));
+            assert_eq!(keys["diff.toggle"].as_deref(), Some("mod-d"));
         });
     }
 
@@ -1550,7 +1887,7 @@ mod tests {
     fn a_focused_terminal_keeps_the_keys_of_both_searches(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_kit::init(app);
-            install(&Overrides::default(), app);
+            install(&[], app);
             let workspace = KeyContext::parse(KEY_CONTEXT).unwrap();
             let terminal = KeyContext::parse(TERMINAL_CONTEXT).unwrap();
             for item in SHORTCUTS {

@@ -1,10 +1,12 @@
 //! Native keyboard capture stays active only while its dedicated control has focus.
 use super::*;
 use crate::keybindings::{self, SHORTCUTS, Shortcut};
+use crate::keybindings_file::{self, Edit};
+use crate::workspace::open_in;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{FocusHandle, Focusable as _, Keystroke, Role};
-use perihelion_engine::SendShortcut;
+use perihelion_engine::{KeyRule, SendShortcut, When, keybindings_text};
 
 pub(super) struct KeyboardEditor {
     search: Entity<InputState>,
@@ -12,12 +14,35 @@ pub(super) struct KeyboardEditor {
     _recording_subscription: Subscription,
     focus: FocusHandle,
     pub(super) pending: Option<Recording>,
+    condition: Option<Condition>,
 }
 
 pub(super) struct Recording {
     item: Shortcut,
+    /// The rule of the row, `None` for one that shows a default.
+    old: Option<KeyRule>,
+    /// Whether the key is added beside the others.
+    add: bool,
     candidate: Option<String>,
     problem: Option<String>,
+}
+
+/// The condition of a row, while it is edited.
+struct Condition {
+    item: Shortcut,
+    old: Option<KeyRule>,
+    input: Entity<InputState>,
+    _changed: Subscription,
+}
+
+/// What a condition typed in the field comes to.
+fn typed_condition(text: &str) -> Result<Option<When>, &'static str> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    When::parse(text)
+        .map(Some)
+        .ok_or("Use names with !, &&, || and parentheses, such as terminalOpen && !terminalFocus.")
 }
 
 /// T3's groups of the page and the id prefixes they hold, in its order. The
@@ -102,14 +127,26 @@ impl KeyboardEditor {
             _recording_subscription: recording_subscription,
             focus,
             pending: None,
+            condition: None,
         }
     }
 }
 
 impl SettingsView {
-    fn start_recording(&mut self, item: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_recording(
+        &mut self,
+        item: Shortcut,
+        old: Option<KeyRule>,
+        add: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        keybindings_file::load(&self.engine, cx);
+        self.keyboard.condition = None;
         self.keyboard.pending = Some(Recording {
             item,
+            old,
+            add,
             candidate: None,
             problem: None,
         });
@@ -140,7 +177,7 @@ impl SettingsView {
         match keybindings::capture(recording.item, event) {
             Ok(chord) => {
                 recording.problem =
-                    keybindings::validate(recording.item, &chord, &self.settings.keybindings, cx)
+                    keybindings::validate(recording.item, &chord, keybindings_file::rules(cx), cx)
                         .err();
                 recording.candidate = Some(chord);
             }
@@ -152,51 +189,86 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn edit_condition(
+        &mut self,
+        item: Shortcut,
+        old: Option<KeyRule>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = match &old {
+            Some(rule) => rule.when.as_ref().map(When::to_string),
+            None => item.place.when_expression().map(str::to_owned),
+        };
+        let input = new_input(window, cx, "Condition", &now.unwrap_or_default());
+        let changed = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        window.focus(&input.read(cx).focus_handle(cx), cx);
+        self.keyboard.pending = None;
+        self.keyboard.condition = Some(Condition {
+            item,
+            old,
+            input,
+            _changed: changed,
+        });
+        self.notice = None;
+        self.status = None;
+        cx.notify();
+    }
+
     fn persist_keybinding(
         &mut self,
         item: Shortcut,
+        old: Option<KeyRule>,
         choice: Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let result = (|| {
-            // Always validate against and patch the latest stored settings, not the
-            // Settings page's snapshot. Provider/account saves keep their fields.
-            let latest = self.engine.settings().map_err(|e| e.to_string())?;
-            let next = match choice {
-                Choice::Record => Some(
-                    self.keyboard
-                        .pending
-                        .as_ref()
+            // Always check against the file as it is now, not as the page drew it.
+            keybindings_file::load(&self.engine, cx);
+            let text = keybindings_text(&keybindings_file::path(&self.engine));
+            keybindings_file::apply(&self.engine, text, cx);
+            let rules = keybindings_file::rules(cx).to_vec();
+            let edit = match choice {
+                Choice::Record => {
+                    let recording = self.keyboard.pending.as_ref();
+                    let chord = recording
                         .and_then(|r| r.candidate.clone())
-                        .ok_or("Record a key combination first.")?,
-                ),
-                Choice::Reset => item.default_chord().map(str::to_owned),
-                Choice::Unassign => None,
-            };
-            if let Some(ref chord) = next {
-                keybindings::validate(item, chord, &latest.keybindings, cx)?;
-            }
-            let latest = self
-                .engine
-                .update_settings(|latest| {
-                    if next.as_deref() == item.default_chord() {
-                        latest.keybindings.remove(item.id);
+                        .ok_or("Record a key combination first.")?;
+                    keybindings::validate(item, &chord, &rules, cx)?;
+                    if recording.is_some_and(|recording| recording.add) {
+                        Edit::Add { chord }
                     } else {
-                        latest.keybindings.insert(item.id.into(), next);
+                        Edit::Key { old, chord }
                     }
-                })
-                .map_err(|e| e.to_string())?;
-            self.settings =
-                perihelion_engine::merge_settings(&self.saved_settings, &self.settings, &latest);
-            self.saved_settings = latest.clone();
-            cx.emit(SettingsEvent::KeybindingsChanged(latest.keybindings));
-            Ok::<(), String>(())
+                }
+                Choice::Condition => {
+                    let typed = self.keyboard.condition.as_ref();
+                    let typed = typed.ok_or("No condition is being edited.")?;
+                    let when = typed_condition(typed.input.read(cx).value().as_ref())?;
+                    Edit::When { old, when }
+                }
+                Choice::Reset => {
+                    if let Some(chord) = item.default_chord() {
+                        keybindings::validate(item, chord, &rules, cx)?;
+                    }
+                    Edit::Reset
+                }
+                Choice::Unassign => Edit::Unassign { old },
+            };
+            keybindings_file::change(&self.engine, item, edit, cx)
         })();
         match result {
             Ok(()) => {
                 self.notice = None;
                 self.status = Some(format!("{} shortcut updated.", item.label).into());
+                if matches!(choice, Choice::Condition) {
+                    self.keyboard.condition = None;
+                }
                 if self.keyboard.pending.is_some() {
                     self.cancel_recording(window, cx);
                 }
@@ -215,29 +287,82 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Opens `keybindings.json` in the editor picked for chats, or the system's.
+    fn open_keybindings_file(&mut self, cx: &mut Context<Self>) {
+        let file = keybindings_file::path(&self.engine);
+        if !file.exists()
+            && let Err(error) = perihelion_engine::change_keybindings(&file, |_| Ok(()))
+        {
+            self.notice = Some(error.into());
+            return cx.notify();
+        }
+        let editors = open_in::installed();
+        let preferred = self.settings.preferred_editor.as_deref();
+        let Some((_, editor)) = (editors.iter())
+            .find(|(editor, _)| Some(editor.label) == preferred)
+            .or(editors.first())
+        else {
+            return cx.open_with_system(&file);
+        };
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move { open_in::open(editor, &file) })
+                .await;
+            if let Err(error) = opened {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(format!("Couldn't open keybindings.json: {error}").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn render_keybindings_tab(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let query = read_text(&self.keyboard.search, cx)
             .trim()
             .to_ascii_lowercase();
-        let keys = keybindings::effective(&self.settings.keybindings, cx);
+        let rules = keybindings_file::rules(cx).to_vec();
+        let rules = rules.as_slice();
+        let keys = keybindings::effective(rules);
         let pending = self.keyboard.pending.as_ref();
+        let condition = self.keyboard.condition.as_ref();
         let mut found: Vec<(&str, Vec<AnyElement>)> =
             GROUPS.iter().map(|(title, _)| (*title, vec![])).collect();
         let mut recorder_shown = false;
         for item in SHORTCUTS.iter().copied() {
-            let current = keys[item.id];
-            if !item.matches(&query, current) {
-                continue;
-            }
-            let row = match pending.filter(|recording| recording.item.id == item.id) {
-                Some(recording) => {
+            let own = keybindings::rules_of(item, rules);
+            // A row per rule, as T3; a command without one shows its default.
+            let rows: Vec<Option<&KeyRule>> = if own.is_empty() {
+                vec![None]
+            } else {
+                own.into_iter().map(Some).collect()
+            };
+            for (n, rule) in rows.into_iter().enumerate() {
+                let current = match rule {
+                    Some(rule) => (!keybindings::is_off(rule)).then_some(rule.chord.as_str()),
+                    None => keys[item.id].as_deref(),
+                };
+                if !item.matches(&query, current) {
+                    continue;
+                }
+                let recording = pending.filter(|recording| {
+                    recording.item.id == item.id
+                        && (recording.old.as_ref() == rule || recording.add && n == 0)
+                });
+                let typing = condition
+                    .filter(|typing| typing.item.id == item.id && typing.old.as_ref() == rule);
+                let row = if let Some(recording) = recording {
                     recorder_shown = true;
                     self.recording_panel(recording, &look, cx)
-                }
-                None => self.shortcut_row(item, current, &look, cx),
-            };
-            found[group_of(item.id)].1.push(row);
+                } else if let Some(typing) = typing {
+                    self.condition_panel(typing, &look, cx)
+                } else {
+                    self.shortcut_row(item, rule, n, current, &look, cx)
+                };
+                found[group_of(item.id)].1.push(row);
+            }
         }
         for (id, label, chord) in composer_keys(self.settings.send_shortcut) {
             let listed = query.split_whitespace().all(|term| {
@@ -252,19 +377,41 @@ impl SettingsView {
             }
         }
         found.retain(|(_, rows)| !rows.is_empty());
-        let find = card(
-            &look,
-            vec![
-                div()
-                    .p_3()
-                    .child(
-                        Input::new(&self.keyboard.search)
-                            .w_full()
-                            .aria_label("Find a keybinding"),
-                    )
-                    .into_any_element(),
-            ],
-        );
+        let problems = keybindings_file::problems(cx);
+        let find =
+            card(
+                &look,
+                vec![
+                    v_flex()
+                        .p_3()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div().flex_1().child(
+                                        Input::new(&self.keyboard.search)
+                                            .w_full()
+                                            .aria_label("Find a keybinding"),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("open-keybindings-file")
+                                        .small()
+                                        .outline()
+                                        .label("Open file")
+                                        .tooltip("Open keybindings.json")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_keybindings_file(cx)
+                                        })),
+                                ),
+                        )
+                        .children(problems.into_iter().map(|problem| {
+                            div().text_xs().text_color(cx.theme().danger).child(problem)
+                        }))
+                        .into_any_element(),
+                ],
+            );
         let none = found.is_empty().then(|| {
             div()
                 .px_4()
@@ -299,11 +446,31 @@ impl SettingsView {
     fn shortcut_row(
         &self,
         item: Shortcut,
+        rule: Option<&KeyRule>,
+        n: usize,
         current: Option<&str>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let custom = self.settings.keybindings.contains_key(item.id);
+        let custom = rule.is_some();
+        let suffix = if n == 0 {
+            item.id.to_owned()
+        } else {
+            format!("{}-{n}", item.id)
+        };
+        // A rule says its own condition; the default is said in words.
+        let when_line = match rule {
+            Some(rule)
+                if !keybindings::is_off(rule) && !keybindings::is_default_when(item, rule) =>
+            {
+                Some(
+                    rule.when
+                        .as_ref()
+                        .map_or_else(|| "Anywhere".to_owned(), When::to_string),
+                )
+            }
+            _ => item.place.when().map(str::to_owned),
+        };
         let assigned = current.is_some();
         let shown = current.map_or_else(|| "Unassigned".to_owned(), keybindings::display_chord);
         let key = match current.and_then(|chord| keybindings::keystroke(chord, cx)) {
@@ -315,26 +482,50 @@ impl SettingsView {
                 .into_any_element(),
         };
         let view = cx.weak_entity();
-        let menu = Button::new(SharedString::from(format!("shortcut-menu-{}", item.id)))
+        let old = rule.cloned();
+        let menu = Button::new(SharedString::from(format!("shortcut-menu-{suffix}")))
             .small()
             .ghost()
             .icon(IconName::Ellipsis)
             .accessibility_label(format!("More for {}", item.label))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let act = |choice| {
-                    let view = view.clone();
-                    move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.persist_keybinding(item, choice, window, cx)
-                        });
-                    }
-                };
-                menu.when(custom, |menu| {
-                    menu.item(PopupMenuItem::new("Reset to default").on_click(act(Choice::Reset)))
-                })
-                .when(assigned, |menu| {
-                    menu.item(PopupMenuItem::new("Unassign").on_click(act(Choice::Unassign)))
-                })
+            .dropdown_menu_with_anchor(Anchor::TopRight, {
+                let old = old.clone();
+                move |menu, _, _| {
+                    let act = |choice| {
+                        let (view, old) = (view.clone(), old.clone());
+                        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.persist_keybinding(item, old.clone(), choice, window, cx)
+                            });
+                        }
+                    };
+                    let condition = {
+                        let (view, old) = (view.clone(), old.clone());
+                        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.edit_condition(item, old.clone(), window, cx)
+                            });
+                        }
+                    };
+                    let another = {
+                        let view = view.clone();
+                        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.start_recording(item, None, true, window, cx)
+                            });
+                        }
+                    };
+                    menu.when(custom, |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Reset to default").on_click(act(Choice::Reset)),
+                        )
+                    })
+                    .when(assigned, |menu| {
+                        menu.item(PopupMenuItem::new("Unassign").on_click(act(Choice::Unassign)))
+                            .item(PopupMenuItem::new("Edit condition…").on_click(condition))
+                            .item(PopupMenuItem::new("Add another shortcut").on_click(another))
+                    })
+                }
             });
         h_flex()
             .px_4()
@@ -364,7 +555,7 @@ impl SettingsView {
                                 )
                             }),
                     )
-                    .children(item.place.when().map(|when| {
+                    .children(when_line.map(|when| {
                         div()
                             .text_xs()
                             .text_color(look.muted)
@@ -380,13 +571,13 @@ impl SettingsView {
             )
             .child(menu)
             .child(
-                Button::new(SharedString::from(format!("record-shortcut-{}", item.id)))
+                Button::new(SharedString::from(format!("record-shortcut-{suffix}")))
                     .small()
                     .ghost()
                     .accessibility_label(format!("Edit shortcut for {}: {shown}", item.label))
                     .child(key)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_recording(item, window, cx)
+                        this.start_recording(item, old.clone(), false, window, cx)
                     })),
             )
             .into_any_element()
@@ -399,6 +590,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = recording.item;
+        let old = recording.old.clone();
         let candidate = recording
             .candidate
             .as_deref()
@@ -445,7 +637,13 @@ impl SettingsView {
                             .label("Save")
                             .disabled(!can_save)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.persist_keybinding(item, Choice::Record, window, cx)
+                                this.persist_keybinding(
+                                    item,
+                                    old.clone(),
+                                    Choice::Record,
+                                    window,
+                                    cx,
+                                )
                             })),
                     )
                     .child(
@@ -458,6 +656,92 @@ impl SettingsView {
                                     this.cancel_recording(window, cx)
                                 }),
                             ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl SettingsView {
+    fn condition_panel(
+        &self,
+        typing: &Condition,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = typing.item;
+        let old = typing.old.clone();
+        let typed = typed_condition(typing.input.read(cx).value().as_ref());
+        let unknown: Vec<String> = typed
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|when| {
+                (when.names().into_iter())
+                    .map(|(name, _)| name)
+                    .filter(|name| {
+                        !keybindings::FOCUS_NAMES.contains(name)
+                            && !keybindings::STATE_NAMES.contains(name)
+                            && !matches!(*name, "true" | "false")
+                    })
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let names = [keybindings::FOCUS_NAMES, keybindings::STATE_NAMES].concat();
+        v_flex()
+            .gap_2()
+            .p_4()
+            .child(div().text_sm().font_medium().child(item.label))
+            .child(Input::new(&typing.input).w_full().aria_label("Condition"))
+            .child(div().text_xs().text_color(look.muted).child(format!(
+                "Empty works everywhere. Names: {}.",
+                names.join(", ")
+            )))
+            .when_some(typed.as_ref().err(), |panel, problem| {
+                panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(*problem),
+                )
+            })
+            .when(!unknown.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .child(format!("Unknown names never hold: {}.", unknown.join(", "))),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("save-shortcut-condition")
+                            .small()
+                            .outline()
+                            .label("Save")
+                            .disabled(typed.is_err())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.persist_keybinding(
+                                    item,
+                                    old.clone(),
+                                    Choice::Condition,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("cancel-shortcut-condition")
+                            .small()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.keyboard.condition = None;
+                                cx.notify();
+                            })),
                     ),
             )
             .into_any_element()
@@ -538,6 +822,7 @@ fn composer_key_row(
 #[derive(Clone, Copy)]
 enum Choice {
     Record,
+    Condition,
     Unassign,
     Reset,
 }
@@ -552,7 +837,6 @@ mod tests {
 
     struct Host {
         settings: Entity<SettingsView>,
-        _changes: Subscription,
         hits: usize,
         focus: FocusHandle,
     }
@@ -600,7 +884,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let data = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
         let mut host = None;
         cx.update(|app| {
             gpui_kit::init(app);
@@ -610,11 +894,6 @@ mod tests {
             let settings =
                 app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
             let entity = app.new(|cx| Host {
-                _changes: cx.subscribe(&settings, |_, _, event: &SettingsEvent, cx| {
-                    if let SettingsEvent::KeybindingsChanged(keys) = event {
-                        keybindings::install(keys, cx);
-                    }
-                }),
                 focus: cx.focus_handle(),
                 settings,
                 hits: 0,
@@ -672,7 +951,7 @@ mod tests {
             );
             w.press("escape", app);
             assert!(settings.read(app).keyboard.pending.is_none());
-            assert!(engine.settings().unwrap().keybindings.is_empty());
+            assert_eq!(written(&engine), None);
             w.render_frame(app);
             w.click("record-shortcut-chat.new", app);
             w.render_frame(app);
@@ -698,15 +977,18 @@ mod tests {
             w.press("enter", app);
         });
         frame(cx, handle, |w, app| {
-            let saved = Engine::open(data.path()).unwrap().settings().unwrap();
+            let saved = engine.settings().unwrap();
             assert_eq!(saved.font_size, 17);
             assert_eq!(
                 saved.default_model_id.as_deref(),
                 Some("synthetic-provider-choice")
             );
             assert_eq!(
-                saved.keybindings["chat.new"].as_deref(),
-                Some("mod-shift-r")
+                written(&engine),
+                Some(
+                    r#"[{"key":"mod+shift+r","command":"chat.new","when":"!terminalFocus"}]"#
+                        .into()
+                )
             );
             // The palette uses this same context lookup to build Kbd hints.
             let context = KeyContext::parse(KEY_CONTEXT).unwrap();
@@ -734,7 +1016,10 @@ mod tests {
             w.focus(&host.read(app).focus.clone(), app);
             w.press(&primary("shift-r"), app);
             assert_eq!(host.read(app).hits, 1);
-            assert_eq!(engine.settings().unwrap().keybindings["chat.new"], None);
+            assert_eq!(
+                written(&engine),
+                Some(r#"[{"key":"mod+n","command":"chat.new","when":"false"}]"#.into())
+            );
             w.click("shortcut-menu-chat.new", app);
         });
         choose(cx, handle, "Reset to default");
@@ -742,8 +1027,15 @@ mod tests {
             w.focus(&host.read(app).focus.clone(), app);
             w.press(&primary("n"), app);
             assert_eq!(host.read(app).hits, 2);
-            assert!(engine.settings().unwrap().keybindings.is_empty());
+            assert_eq!(written(&engine), Some("[]".into()));
         });
+    }
+
+    /// The entries of the file, on one line.
+    fn written(engine: &Engine) -> Option<String> {
+        let text = std::fs::read_to_string(keybindings_file::path(engine)).ok()?;
+        let entries: serde_json::Value = serde_json::from_str(&text).unwrap();
+        Some(entries.to_string())
     }
 
     #[gpui_kit::test]
@@ -766,14 +1058,19 @@ mod tests {
                 ("permission.allow".into(), Some("mod-u".into())),
                 ("future.command".into(), None),
             ]);
-            let chosen = keybindings::effective(&both, app);
-            assert_eq!(chosen["chat.new"], Some("mod-n"));
-            assert_eq!(chosen["view.sidebar"], Some("mod-b"));
-            assert_eq!(chosen["view.terminal"], Some("mod-j"));
+            let both = keybindings::rules_from(&both).0;
+            let chosen = keybindings::effective(&both);
+            // Of two rules for one key the later wins, as in the file.
+            assert_eq!(chosen["chat.new"].as_deref(), Some("mod-shift-r"));
+            assert_eq!(chosen["view.sidebar"].as_deref(), Some("mod-shift-r"));
+            assert_eq!(chosen["view.terminal"].as_deref(), Some("mod-j"));
             assert_eq!(chosen["view.appearance"], None);
             assert!(!chosen.contains_key("permission.allow"));
             keybindings::install(&both, app);
+            let installed = maps.borrow().bindings().len();
             keybindings::install(&both, app);
+            assert_eq!(maps.borrow().bindings().len(), installed);
+            keybindings::install(&[], app);
             assert_eq!(maps.borrow().bindings().len(), original);
             let assigned = keybindings::Overrides::from([
                 ("chat.new".into(), None),
@@ -784,6 +1081,7 @@ mod tests {
                 .find(|item| item.id == "chat.new")
                 .copied()
                 .unwrap();
+            let assigned = keybindings::rules_from(&assigned).0;
             let reset =
                 keybindings::validate(new_chat, new_chat.default, &assigned, app).unwrap_err();
             assert!(reset.contains("Sidebar: Toggle"));

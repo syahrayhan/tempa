@@ -14,6 +14,7 @@ pub mod file_clipboard;
 mod file_explorer;
 mod find_bar;
 mod keybindings;
+mod keybindings_file;
 mod later;
 mod links;
 mod math;
