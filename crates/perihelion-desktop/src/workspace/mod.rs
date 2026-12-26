@@ -105,7 +105,8 @@ gpui_kit::actions!(
         ToggleSideChat,
         MinimizeWindow,
         ZoomWindow,
-        CloseWindow
+        CloseWindow,
+        CiteSelection
     ]
 );
 
@@ -646,6 +647,12 @@ pub struct Workspace {
     creating: bool,
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
+    file_dialog: Option<file_dialog::FileDialog>,
+    /// Cites of this run, so a pasted marker brings its chip.
+    cites_made: Vec<references::ChatReference>,
+    cite_comment: Option<cite::CiteComment>,
+    /// The reply and words last drawn as selected, for the cite shortcut.
+    citable: std::cell::RefCell<Option<(ItemId, String)>>,
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
     popup_open: Option<bool>,
@@ -805,11 +812,14 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod cite;
 mod dictation;
 mod discover;
 mod drafts;
 mod drag;
 mod edit_from_here;
+mod effort_bars;
+mod file_dialog;
 mod file_links;
 mod file_tabs;
 mod focus;
@@ -1076,6 +1086,7 @@ impl Workspace {
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
                         this.composer_word_changed(cx);
+                        this.sync_cites(cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -1319,6 +1330,10 @@ impl Workspace {
             creating: false,
             notice: startup_notice,
             link_menu: None,
+            file_dialog: None,
+            cites_made: Vec::new(),
+            cite_comment: None,
+            citable: Default::default(),
             popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),
@@ -1828,6 +1843,12 @@ impl Workspace {
                     open.changes = changes.clone();
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
+                }
+                if let Some(dialog) = &this.file_dialog {
+                    dialog.view.update(cx, |view, cx| {
+                        view.set_changes(changes.clone(), cx);
+                        view.refresh(cx);
+                    });
                 }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));

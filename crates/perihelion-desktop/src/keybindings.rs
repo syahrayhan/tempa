@@ -148,6 +148,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &CycleAppearance,
     ),
     on(
+        Place::OutsideTerminal,
+        "chat.citeSelection",
+        "Chat: Cite Selection",
+        "",
+        &CiteSelection,
+    ),
+    on(
         Place::OutsideTerminalAndBrowser,
         "chat.find",
         "Chat: Find",

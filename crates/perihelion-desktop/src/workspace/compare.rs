@@ -35,7 +35,10 @@ impl Workspace {
             self.compare_picks =
                 default_compare_picks(&self.agents, self.agent_ix, 3, &self.off_providers);
         }
-        let task = task.to_string();
+        // Its agents start in chats of their own.
+        let quoted = cite::written_out(task, &self.attached_references);
+        self.take_cites(task);
+        let task = quoted;
         self.compare_input.update(cx, |state, cx| {
             state.set_value(task, window, cx);
             state.focus(window, cx);

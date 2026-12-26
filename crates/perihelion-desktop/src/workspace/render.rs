@@ -1689,6 +1689,9 @@ impl Render for Workspace {
                     cx.propagate();
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &CiteSelection, window, cx| this.cite_selection(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenThreadFind, window, cx| {
                 this.open_thread_find(window, cx);
             }))
