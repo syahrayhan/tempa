@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `perihelion --version` prints the version.
 - Pull requests and Issues filters: search authors, labels and assignees; the menu shows what is picked.
 - `perihelion trace summary` lists counts, latency and failures from local diagnostics.
 - Settings → Labs collects the features still being tried out.
