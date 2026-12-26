@@ -403,4 +403,9 @@ fn the_screen_s_words_find_their_place_in_what_is_read() {
     // Code that is not read, though the prose has a word of it.
     assert_eq!(from("ship --all --now", Some("ship")), None);
     assert_eq!(from("ship --all --now", None), None);
+    // A selection that starts or ends inside a word.
+    let rest = Some("rest, and ship the docs.");
+    for cut in ["est, and ship", "rest, an", "est, a", "es"] {
+        assert_eq!(from(cut, None), rest, "{cut}");
+    }
 }

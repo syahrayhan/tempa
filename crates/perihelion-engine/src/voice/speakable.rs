@@ -42,21 +42,37 @@ fn words(text: &str) -> Vec<(usize, &str)> {
 /// Words of a passage looked for, enough to tell it from the rest.
 const PASSAGE_WORDS: usize = 12;
 
-/// The first place in `text` that agrees with the most words from the start of `passage`.
-fn place_of(text: &[(usize, &str)], passage: &[(usize, &str)]) -> Option<usize> {
-    let passage = &passage[..passage.len().min(PASSAGE_WORDS)];
+/// The first place in `text` that agrees with the most words from the start of `passage`, and
+/// with how many. A selection (`cut`) can start and end inside a word.
+fn place_of(
+    text: &[(usize, &str)],
+    passage: &[(usize, &str)],
+    cut: bool,
+) -> Option<(usize, usize)> {
+    let last = passage.len().saturating_sub(1);
+    let same = |ix: usize, said: &str, shown: &str| {
+        said == shown
+            || cut
+                && match (ix == 0, ix == last) {
+                    (true, true) => said.contains(shown),
+                    (true, false) => said.ends_with(shown),
+                    (false, true) => said.starts_with(shown),
+                    (false, false) => false,
+                }
+    };
     let agreeing = |at: usize| {
         text[at..]
             .iter()
-            .zip(passage)
-            .take_while(|(a, b)| a.1 == b.1)
+            .zip(passage.iter().take(PASSAGE_WORDS))
+            .enumerate()
+            .take_while(|(ix, (said, shown))| same(*ix, said.1, shown.1))
             .count()
     };
     (0..text.len())
         .map(|at| (agreeing(at), std::cmp::Reverse(at)))
         .max()
         .filter(|(count, _)| *count > 0)
-        .map(|(_, at)| at.0)
+        .map(|(count, at)| (at.0, count))
 }
 
 /// Words that show that a passage is in the read text, and not only a word of it: skipped code
@@ -70,12 +86,8 @@ const SURE_WORDS: usize = 3;
 pub fn spoken_offset(text: &str, passage: &str, word: Option<&str>) -> Option<usize> {
     let all = words(text);
     let passage = words(passage);
-    let at = place_of(&all, &passage)?;
-    let agreeing = all[at..]
-        .iter()
-        .zip(&passage)
-        .take_while(|(a, b)| a.1 == b.1);
-    if agreeing.count() < passage.len().min(SURE_WORDS) {
+    let (at, agreeing) = place_of(&all, &passage, word.is_none())?;
+    if agreeing < passage.len().min(SURE_WORDS) {
         return None;
     }
     let word = word.and_then(|word| Some(words(word).first()?.1));
