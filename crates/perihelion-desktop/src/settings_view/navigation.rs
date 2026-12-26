@@ -57,6 +57,7 @@ pub(super) enum Group {
     Titles,
     Browser,
     Devices,
+    DeviceSources,
     Wifi,
     ScheduledTasks,
     Workflows,
@@ -351,6 +352,11 @@ impl Group {
                 "Devices",
                 "simulator emulator ios android xcode adb ffmpeg device hub agents versions",
             ),
+            Self::DeviceSources => (
+                SettingsTab::Devices,
+                "Device sources",
+                "add source machine over ssh remote mac linux host phone simulator simlock pool",
+            ),
             Self::Wifi => (
                 SettingsTab::Devices,
                 "Android over Wi-Fi",
@@ -605,6 +611,7 @@ impl Group {
                 "iOS",
                 "Android",
             ],
+            Self::DeviceSources => &["Local simulators"],
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Github => &["GitHub token", "GitHub account"],
@@ -771,6 +778,7 @@ impl Group {
         Self::Titles,
         Self::Browser,
         Self::Devices,
+        Self::DeviceSources,
         Self::Wifi,
         Self::ScheduledTasks,
         Self::Workflows,
@@ -1118,6 +1126,9 @@ mod tests {
             assert_eq!(titles(query), ["Providers"]);
         }
         assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
+        for query in ["simlock", "device pool"] {
+            assert_eq!(titles(query), ["Device sources"], "{query}");
+        }
         for (query, first) in [
             ("Custom search URL", "Search engine"),
             ("Terminal font", "Separate fonts"),

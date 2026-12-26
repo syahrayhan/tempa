@@ -4,6 +4,7 @@
 //! (`assets/device/viewer.html`) that only talks to the hub on loopback. Every
 //! hub call and external command runs on a background thread.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,8 +27,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
-    AppSettings, DEVICE_HUB_VERSION, Device, Devices, Engine, HostReport, Listing, Platform,
-    clear_screenshot_files,
+    AppSettings, DEVICE_HUB_VERSION, Device, Devices, Engine, HostReport, LOCAL_DEVICE_SOURCE,
+    Listing, Platform, clear_screenshot_files,
 };
 
 use crate::motion::{Button, Surface};
@@ -77,6 +78,9 @@ pub struct DeviceView {
     hub_ready: bool,
     report: Option<HostReport>,
     listing: Option<Listing>,
+    /// The sources being listed, apart from what the user does here. True when
+    /// asked again meanwhile.
+    asking: HashMap<String, (Task<()>, bool)>,
     /// The device this tab shows.
     device: Option<Device>,
     /// Label of the running device action, if any.
@@ -150,6 +154,7 @@ impl DeviceView {
             hub_ready: false,
             report: None,
             listing: None,
+            asking: HashMap::new(),
             device: None,
             busy: None,
             status: None,
@@ -191,6 +196,7 @@ impl DeviceView {
             platform: Platform::Ios,
             booted: true,
             physical: false,
+            source: String::new(),
         });
     }
 
@@ -239,6 +245,7 @@ impl DeviceView {
         if !settings.use_devices {
             self.hub_ready = false;
             self.listing = None;
+            self.asking.clear();
             self.device = None;
             self.busy = None;
             self._task = Task::ready(());
@@ -314,22 +321,66 @@ impl DeviceView {
         });
     }
 
-    /// Starts the hub if needed and lists the devices.
+    /// Starts the hub if needed and lists the devices. Each other source answers
+    /// when it can.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let sources = self.devices.sources();
+        let ids: Vec<String> = sources.iter().map(|source| source.id.clone()).collect();
+        if !sources.is_empty() || self.listing.is_some() {
+            self.listing.get_or_insert_default().expect(sources);
+        }
+        for id in ids {
+            self.list_source(id, cx);
+        }
         self.run(
             "Finding devices…",
             cx,
             |devices, progress| {
-                devices.start(progress)?;
-                progress("Finding devices…");
-                Ok((devices.report(), devices.list()?))
+                let found = devices.list_local(progress)?;
+                Ok((devices.report(), found))
             },
-            |this, (report, listing), _| {
+            |this, (report, found), _| {
                 this.hub_ready = true;
                 this.report = Some(report);
-                this.listing = Some(listing);
+                this.listing
+                    .get_or_insert_default()
+                    .put(LOCAL_DEVICE_SOURCE, found);
             },
         );
+    }
+
+    /// Lists one source again, without making the panel busy.
+    fn list_source(&mut self, id: String, cx: &mut Context<Self>) {
+        let listing = self.listing.iter_mut().flat_map(|l| &mut l.sources);
+        for source in listing.filter(|source| source.id == id) {
+            source.loading = true;
+            source.error = None;
+        }
+        cx.notify();
+        // The answer under way may be from before what asks now.
+        if let Some((_, again)) = self.asking.get_mut(&id) {
+            *again = true;
+            return;
+        }
+        let (send, answer) = async_channel::bounded(1);
+        self.devices.list_in_background(id.clone(), move |found| {
+            let _ = send.try_send(found);
+        });
+        let asked = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let found = answer.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                let again = this.asking.remove(&asked).is_some_and(|(_, again)| again);
+                if let Ok(found) = found {
+                    this.listing.get_or_insert_default().put(&asked, found);
+                }
+                if again {
+                    this.list_source(asked, cx);
+                }
+                cx.notify();
+            });
+        });
+        self.asking.insert(id, (task, false));
     }
 
     /// Boots `device` if needed and shows its screen.
@@ -343,7 +394,9 @@ impl DeviceView {
             label,
             cx,
             move |devices, progress| {
-                devices.start(progress)?;
+                if device.source == LOCAL_DEVICE_SOURCE {
+                    devices.start(progress)?;
+                }
                 progress(label);
                 devices.open(&device)
             },
@@ -361,15 +414,13 @@ impl DeviceView {
 
     /// Powers `device` off. The tab showing it closes.
     fn power_off(&mut self, device: Device, cx: &mut Context<Self>) {
+        let source = device.source.clone();
         self.run(
             "Stopping device…",
             cx,
-            move |devices, _| {
-                devices.shutdown(&device)?;
-                Ok(devices.list().ok())
-            },
-            |this, listing, cx| {
-                this.listing = listing;
+            move |devices, _| devices.shutdown(&device),
+            |this, (), cx| {
+                this.list_source(source, cx);
                 if this.device.take().is_some() {
                     this.forget_device();
                     this.drop_page();
@@ -387,16 +438,19 @@ impl DeviceView {
             .filter(|device| device.booted && !device.physical)
             .cloned()
             .collect();
+        let sources: BTreeSet<String> = running.iter().map(|d| d.source.clone()).collect();
         self.run(
             "Stopping devices…",
             cx,
-            move |devices, _| {
-                for device in &running {
-                    devices.shutdown(device)?;
+            move |devices, _| Ok(devices.shutdown_all(&running)),
+            |this, stopped, cx| {
+                if let Err(error) = stopped {
+                    this.action_failed(error);
                 }
-                devices.list()
+                for source in sources {
+                    this.list_source(source, cx);
+                }
             },
-            |this, listing, _| this.listing = Some(listing),
         );
     }
 
@@ -457,11 +511,11 @@ impl DeviceView {
         if device.platform == Platform::Ios {
             return self.script("window.perihelion?.rotate()", cx);
         }
-        let (serial, landscape) = (device.id.clone(), !self.landscape);
+        let (device, landscape) = (device.clone(), !self.landscape);
         self.run(
             "Rotating device…",
             cx,
-            move |devices, _| devices.rotate_android(&serial, landscape),
+            move |devices, _| devices.rotate_android(&device, landscape),
             move |this, (), _| this.landscape = landscape,
         );
     }
@@ -509,7 +563,7 @@ impl DeviceView {
             return;
         }
         // No access means the hub died; the body offers to reconnect.
-        let Some(access) = self.devices.access() else {
+        let Some(access) = self.devices.access_for(&device.source) else {
             return;
         };
         let url = match self.devices.page_url(PAGE) {
@@ -526,6 +580,7 @@ impl DeviceView {
             "hub": access.origin(),
             "token": access.token,
             "platform": device.platform,
+            "pooled": self.pooled(device),
             "device": device.id,
             "bg": css(cx.theme().background),
             "fg": css(cx.theme().foreground),
@@ -553,6 +608,24 @@ impl DeviceView {
                 self.page_error = Some(format!("The web view could not start: {error}").into());
             }
         }
+    }
+
+    /// Leased from a pool: it streams and takes input, and is given back. There
+    /// is nothing to run commands on.
+    fn pooled(&self, device: &Device) -> bool {
+        let sources = self.listing.iter().flat_map(|listing| &listing.sources);
+        sources
+            .into_iter()
+            .any(|source| source.id == device.source && source.pooled)
+    }
+
+    /// The hub of the shown device runs.
+    fn connected(&self) -> bool {
+        let source = self
+            .device
+            .as_ref()
+            .map_or(LOCAL_DEVICE_SOURCE, |device| device.source.as_str());
+        self.devices.access_for(source).is_some()
     }
 
     fn action_failed(&mut self, reason: String) {
@@ -674,6 +747,7 @@ impl DeviceView {
                 .into_any_element();
         };
         let android = device.platform == Platform::Android;
+        let pooled = self.pooled(device);
         let header = header
             .child(self.tool(
                 "device-home",
@@ -702,36 +776,48 @@ impl DeviceView {
                         cx,
                     ))
             })
-            .child(self.tool(
-                "device-rotate",
-                IconName::RotateCw,
-                "Rotate device",
-                idle && (WEB_VIEW || android),
-                Self::rotate,
-                cx,
-            ));
-        self.fold_buttons(header, cx)
-            .child(
-                self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
-                    .selected(self.drawer.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
-            )
-            .child(self.tool(
-                "device-shot",
-                IconName::Camera,
-                "Save screenshot",
-                idle,
-                Self::take_screenshot,
-                cx,
-            ))
-            .child(self.tool(
-                "device-attach",
-                IconName::Paperclip,
-                "Attach screenshot to chat",
-                idle && self.shot.is_some(),
-                Self::attach,
-                cx,
-            ))
+            .when(!pooled, |header| {
+                header.child(self.tool(
+                    "device-rotate",
+                    IconName::RotateCw,
+                    "Rotate device",
+                    idle && (WEB_VIEW || android),
+                    Self::rotate,
+                    cx,
+                ))
+            });
+        let header = if pooled {
+            header
+        } else {
+            self.fold_buttons(header, cx)
+                .child(
+                    self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
+                        .selected(self.drawer.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
+                )
+                .child(self.tool(
+                    "device-shot",
+                    IconName::Camera,
+                    "Save screenshot",
+                    idle,
+                    Self::take_screenshot,
+                    cx,
+                ))
+                .child(self.tool(
+                    "device-attach",
+                    IconName::Paperclip,
+                    "Attach screenshot to chat",
+                    idle && self.shot.is_some(),
+                    Self::attach,
+                    cx,
+                ))
+        };
+        let (power_id, power) = if pooled {
+            ("device-return", "Return device to the pool")
+        } else {
+            ("device-power-off", "Power off device")
+        };
+        header
             .child(if self.floating {
                 self.tool(
                     "device-dock",
@@ -751,11 +837,12 @@ impl DeviceView {
                     cx,
                 )
             })
-            .when(!device.physical, |header| {
+            // A leased phone is given back; a plugged in one can't be turned off.
+            .when(pooled || !device.physical, |header| {
                 header.child(self.tool(
-                    "device-power-off",
+                    power_id,
                     IconName::Power,
-                    "Power off device",
+                    power,
                     idle,
                     |this, cx| {
                         if let Some(device) = this.device.clone() {
@@ -876,7 +963,14 @@ impl DeviceView {
 
     fn render_row(&self, ix: usize, device: &Device, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let mut detail = vec![device.version.clone()];
+        let sources = self.listing.as_ref().map_or(&[][..], |l| &l.sources);
+        let mut detail = Vec::new();
+        // With one source there is nothing to tell apart.
+        if !sources.is_empty() {
+            let label = sources.iter().find(|source| source.id == device.source);
+            detail.push(label.map_or_else(|| "This machine".into(), |s| s.label.clone()));
+        }
+        detail.push(device.version.clone());
         if device.physical {
             detail.push("Physical".into());
         }
@@ -948,7 +1042,8 @@ impl DeviceView {
         let Some(listing) = &self.listing else {
             return list.into_any_element();
         };
-        if listing.devices.is_empty() {
+        let loading = listing.sources.iter().any(|source| source.loading);
+        if listing.devices.is_empty() && !loading && self.busy.is_none() {
             list = list.child(note(
                 "No simulators or emulators were found on this environment.".into(),
             ));
@@ -991,7 +1086,29 @@ impl DeviceView {
                 })));
             }
         }
-        list.children(listing.warnings.iter().map(|w| note(w.clone())))
+        for (ix, source) in listing.sources.iter().enumerate() {
+            if source.loading {
+                list = list.child(note(format!("{}: Finding devices…", source.label)));
+            } else if let Some(error) = &source.error {
+                let id = source.id.clone();
+                list = list.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(note(format!("{}: {error}", source.label)).min_w_0())
+                        .child(
+                            Button::new(("device-source-retry", ix))
+                                .small()
+                                .label("Retry")
+                                .accessibility_label(format!("Retry {}", source.label))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.list_source(id.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        list.children(listing.all_warnings().map(note))
             .into_any_element()
     }
 
@@ -1000,7 +1117,7 @@ impl DeviceView {
         let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page
-            && self.devices.access().is_some()
+            && self.connected()
         {
             return body.child(page.clone()).into_any_element();
         }
@@ -1011,14 +1128,18 @@ impl DeviceView {
                 .child(text)
         };
         let body = body.items_center().justify_center().gap_2().p_3();
-        if self.devices.access().is_none() {
+        if !self.connected() {
+            let asking = self
+                .device
+                .as_ref()
+                .is_some_and(|device| self.asking.contains_key(&device.source));
             return body
                 .child(text("The device hub stopped.".into()))
                 .child(
                     Button::new("device-reconnect")
                         .small()
                         .label("Reconnect")
-                        .disabled(self.busy.is_some())
+                        .disabled(self.busy.is_some() || asking)
                         .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))),
                 )
                 .into_any_element();
