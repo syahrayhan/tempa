@@ -578,7 +578,13 @@ impl Workspace {
                                 .min_w_0()
                                 .gap_1p5()
                                 .child(icon(IconName::ListFilter))
-                                .child(div().min_w_0().truncate().child(names))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(cx.theme().sidebar_foreground)
+                                        .child(names),
+                                )
                                 .child(icon(IconName::X)),
                         ),
                 )

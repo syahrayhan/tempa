@@ -860,6 +860,7 @@ impl Workspace {
                     .flex_1()
                     .icon(IconName::ArrowLeft)
                     .label("Back")
+                    .text_color(cx.theme().sidebar_foreground)
                     .accessibility_label("Back")
                     .on_click(cx.listener(|this, _, window, cx| this.leave_list_page(window, cx)))
             }))
