@@ -2,14 +2,19 @@
 //! installs the real one, so tests and examples never touch this computer's
 //! screen, keys or permissions.
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_channel::Sender;
 
 use gpui_kit::{App, Global};
 use perihelion_core::ItemId;
 use perihelion_engine::snapshots::{
-    Accessibility, Bounds, CaptureError, FrontApp, MAX_HEIGHT, MAX_WIDTH, captured_window,
-    front_window,
+    Accessibility, Bounds, CaptureError, Chord, FrontApp, MAX_HEIGHT, MAX_WIDTH, PairWatch,
+    SnapShortcut, captured_window, chord, front_window,
 };
 
 #[cfg(test)]
@@ -46,6 +51,12 @@ pub trait System: Send + Sync {
     fn screenshot(&self, window: u32) -> Result<Vec<u8>, CaptureError>;
     /// What the window of `taken` tells screen readers, if it does in time.
     fn window_text(&self, taken: &Taken) -> Option<Accessibility>;
+    /// The modifier keys held, as flags, and how many keys were pressed
+    /// since the login. Never which keys.
+    fn modifiers(&self) -> (u64, u32);
+    /// Registers `chord` with the system until the result is dropped. Call on
+    /// the UI thread.
+    fn register(&self, chord: Chord, fire: Sender<()>) -> Result<Box<dyn Any>, ()>;
     /// Looks only: never prompts.
     fn allowed(&self, permission: Permission) -> bool;
     /// Has macOS ask for it. Only the setup's buttons call this.
@@ -69,6 +80,12 @@ impl System for Unsupported {
     }
     fn window_text(&self, _: &Taken) -> Option<Accessibility> {
         None
+    }
+    fn modifiers(&self) -> (u64, u32) {
+        (0, 0)
+    }
+    fn register(&self, _: Chord, _: Sender<()>) -> Result<Box<dyn Any>, ()> {
+        Err(())
     }
     fn allowed(&self, _: Permission) -> bool {
         false
@@ -98,6 +115,62 @@ pub(crate) fn system(cx: &App) -> Arc<dyn System> {
         || Arc::new(Unsupported) as _,
         |installed| installed.0.clone(),
     )
+}
+
+/// How often the modifier keys are looked at.
+const POLL: Duration = Duration::from_millis(50);
+
+/// The shortcut at work. Dropping it stops all of it.
+pub(crate) enum Listening {
+    Pair(Arc<AtomicBool>),
+    Chord(#[allow(dead_code)] Box<dyn Any>),
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        if let Self::Pair(stop) = self {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Sends to `fire` on each press of `shortcut`, whatever app is in front.
+pub(crate) fn listen(
+    system: &Arc<dyn System>,
+    shortcut: &SnapShortcut,
+    fire: Sender<()>,
+) -> Result<Listening, String> {
+    let taken = || shortcut.taken_message();
+    if !system.supported() {
+        return Err(taken());
+    }
+    match shortcut {
+        SnapShortcut::Chord(text) => {
+            let chord = chord(text).ok_or_else(taken)?;
+            system
+                .register(chord, fire)
+                .map(Listening::Chord)
+                .map_err(|()| taken())
+        }
+        SnapShortcut::Pair(modifier) => {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (system, stopped, modifier) = (system.clone(), stop.clone(), *modifier);
+            let mut watch = PairWatch::new(modifier, system.modifiers().1);
+            std::thread::Builder::new()
+                .name("snapshot-shortcut".into())
+                .spawn(move || {
+                    while !stopped.load(Ordering::SeqCst) && !fire.is_closed() {
+                        let (flags, keys) = system.modifiers();
+                        if watch.look(flags, keys) {
+                            let _ = fire.try_send(());
+                        }
+                        std::thread::sleep(POLL);
+                    }
+                })
+                .map_err(|_| taken())?;
+            Ok(Listening::Pair(stop))
+        }
+    }
 }
 
 /// A picture taken, in the folder pastes go to.
@@ -238,6 +311,44 @@ mod tests {
         assert_eq!(fake.lock().text_reads, 0);
         fake.lock().accessibility = true;
         assert!(app_text(&*fake, &taken, true).is_some());
+    }
+
+    #[test]
+    fn a_pair_is_listened_for_until_dropped() {
+        let fake = Fake::new(Vec::new(), (1, 1));
+        let system: Arc<dyn System> = fake.clone();
+        let (fire, fired) = async_channel::unbounded();
+        let shortcut = SnapShortcut::default();
+        let listening = listen(&system, &shortcut, fire).unwrap();
+        let wait = || std::thread::sleep(POLL * 4);
+        wait();
+        assert!(fired.try_recv().is_err());
+        fake.lock().flags = 0x6;
+        wait();
+        assert!(fired.try_recv().is_ok());
+        assert!(fired.try_recv().is_err(), "held, not pressed again");
+        drop(listening);
+        wait();
+        let looks = fake.lock().looks;
+        wait();
+        assert_eq!(fake.lock().looks, looks, "the thread is gone");
+    }
+
+    #[test]
+    fn a_chord_another_app_holds_is_told() {
+        let fake = Fake::new(Vec::new(), (1, 1));
+        let system: Arc<dyn System> = fake.clone();
+        let chord = SnapShortcut::Chord("ctrl-shift-2".into());
+        let (fire, _fired) = async_channel::unbounded();
+        let listening = listen(&system, &chord, fire.clone()).unwrap();
+        assert_eq!(fake.lock().registered.len(), 1);
+        drop(listening);
+        assert_eq!(fake.lock().released, 1);
+        fake.lock().taken = true;
+        assert_eq!(
+            listen(&system, &chord, fire).err().unwrap(),
+            "This shortcut is already used by the system or another app."
+        );
     }
 
     #[test]

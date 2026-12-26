@@ -1,8 +1,12 @@
 //! macOS: the app in front, its windows and the permissions.
 //! Never run by tests: they use `fake`.
 
+use std::any::Any;
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use async_channel::Sender;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -10,7 +14,7 @@ use objc2::{Message, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use perihelion_engine::snapshots::{
-    Accessibility, Bounds, CaptureError, Element, ElementState, FrontApp, READ_TIMEOUT,
+    Accessibility, Bounds, CaptureError, Chord, Element, ElementState, FrontApp, READ_TIMEOUT,
     SCREENCAPTURE, WALK_TIME, Window, find_window, read, read_apart, screenshot,
 };
 
@@ -217,6 +221,80 @@ fn window_text(
     read(&windows.swap_remove(at), size, WALK_TIME)
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
+}
+
+#[repr(C)]
+struct HotKeyId {
+    signature: u32,
+    id: u32,
+}
+
+#[repr(C)]
+struct EventKind {
+    class: u32,
+    kind: u32,
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn GetApplicationEventTarget() -> *mut c_void;
+    fn InstallEventHandler(
+        target: *mut c_void,
+        handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32,
+        count: usize,
+        kinds: *const EventKind,
+        data: *mut c_void,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn RegisterEventHotKey(
+        key: u32,
+        modifiers: u32,
+        id: HotKeyId,
+        target: *mut c_void,
+        options: u32,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn UnregisterEventHotKey(hot_key: *mut c_void) -> i32;
+}
+
+const COMBINED_SESSION: i32 = 0;
+const KEY_DOWN: u32 = 10;
+/// `keyb`, and its "hot key pressed".
+const HOT_KEY_PRESSED: EventKind = EventKind {
+    class: 0x6b65_7962,
+    kind: 5,
+};
+/// Fails when another app has the same chord.
+const EXCLUSIVE: u32 = 1;
+
+/// Who hears the one registered chord.
+static HOT_KEY: Mutex<Option<Sender<()>>> = Mutex::new(None);
+
+fn hears() -> std::sync::MutexGuard<'static, Option<Sender<()>>> {
+    HOT_KEY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+extern "C" fn pressed(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
+    if let Some(fire) = &*hears() {
+        let _ = fire.try_send(());
+    }
+    0
+}
+
+struct HotKey(*mut c_void);
+
+impl Drop for HotKey {
+    fn drop(&mut self) {
+        // SAFETY: registered by `register`, on this thread.
+        unsafe { UnregisterEventHotKey(self.0) };
+        *hears() = None;
+    }
+}
+
 /// Only windows on screen, without the desktop's.
 const ON_SCREEN: u32 = 1 | 16;
 
@@ -338,6 +416,52 @@ impl System for Mac {
         read_apart(READ_TIMEOUT, move || {
             window_text(pid, &title, bundle_id.as_deref(), bounds, size)
         })
+    }
+
+    fn modifiers(&self) -> (u64, u32) {
+        // SAFETY: both only read the session's state.
+        unsafe {
+            (
+                CGEventSourceFlagsState(COMBINED_SESSION),
+                CGEventSourceCounterForEventType(COMBINED_SESSION, KEY_DOWN),
+            )
+        }
+    }
+
+    fn register(&self, chord: Chord, fire: Sender<()>) -> Result<Box<dyn Any>, ()> {
+        static HANDLER: OnceLock<bool> = OnceLock::new();
+        let id = HotKeyId {
+            signature: u32::from_be_bytes(*b"Peri"),
+            id: 1,
+        };
+        let mut hot_key = std::ptr::null_mut();
+        // SAFETY: the application's own target and a handler that lives as long.
+        unsafe {
+            let installed = *HANDLER.get_or_init(|| {
+                let mut handler = std::ptr::null_mut();
+                InstallEventHandler(
+                    GetApplicationEventTarget(),
+                    pressed,
+                    1,
+                    &HOT_KEY_PRESSED,
+                    std::ptr::null_mut(),
+                    &mut handler,
+                ) == 0
+            });
+            let error = RegisterEventHotKey(
+                chord.key,
+                chord.modifiers,
+                id,
+                GetApplicationEventTarget(),
+                EXCLUSIVE,
+                &mut hot_key,
+            );
+            if !installed || error != 0 {
+                return Err(());
+            }
+        }
+        *hears() = Some(fire);
+        Ok(Box::new(HotKey(hot_key)))
     }
 
     fn allowed(&self, permission: Permission) -> bool {

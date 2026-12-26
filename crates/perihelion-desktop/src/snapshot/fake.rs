@@ -1,8 +1,11 @@
 //! A screen that is not this computer's.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::any::Any;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use perihelion_engine::snapshots::{Accessibility, Bounds, CaptureError, FrontApp, Window};
+use async_channel::Sender;
+
+use perihelion_engine::snapshots::{Accessibility, Bounds, CaptureError, Chord, FrontApp, Window};
 
 use super::{Permission, System, Taken};
 
@@ -18,9 +21,28 @@ pub(crate) struct State {
     pub(crate) text: Option<String>,
     /// How often the app's text was asked for.
     pub(crate) text_reads: usize,
+    pub(crate) flags: u64,
+    pub(crate) keys: u32,
+    /// How often the modifiers were looked at.
+    pub(crate) looks: usize,
+    pub(crate) registered: Vec<Chord>,
+    pub(crate) released: usize,
+    /// Another app holds every chord.
+    pub(crate) taken: bool,
+    pub(crate) fire: Option<Sender<()>>,
 }
 
-pub(crate) struct Fake(Mutex<State>);
+struct Registration(Weak<Fake>);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(fake) = self.0.upgrade() {
+            fake.lock().released += 1;
+        }
+    }
+}
+
+pub(crate) struct Fake(Mutex<State>, Weak<Fake>);
 
 pub(crate) fn window(id: u32, title: &str, width: f64, height: f64) -> Window {
     Window {
@@ -38,7 +60,7 @@ pub(crate) fn window(id: u32, title: &str, width: f64, height: f64) -> Window {
 
 impl Fake {
     pub(crate) fn new(windows: Vec<Window>, picture: (u32, u32)) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(State {
+        Arc::new_cyclic(|this| Self(Mutex::new(State {
             windows,
             picture,
             scale: 1.,
@@ -48,7 +70,14 @@ impl Fake {
             asked: Vec::new(),
             text: Some("Hello from the editor".into()),
             text_reads: 0,
-        })))
+            flags: 0,
+            keys: 0,
+            looks: 0,
+            registered: Vec::new(),
+            released: 0,
+            taken: false,
+            fire: None,
+        }), this.clone()))
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
@@ -92,6 +121,22 @@ impl System for Fake {
             text,
             truncated: false,
         })
+    }
+
+    fn modifiers(&self) -> (u64, u32) {
+        let mut state = self.lock();
+        state.looks += 1;
+        (state.flags, state.keys)
+    }
+
+    fn register(&self, chord: Chord, fire: Sender<()>) -> Result<Box<dyn Any>, ()> {
+        let mut state = self.lock();
+        if state.taken {
+            return Err(());
+        }
+        state.registered.push(chord);
+        state.fire = Some(fire);
+        Ok(Box::new(Registration(self.1.clone())))
     }
 
     fn allowed(&self, permission: Permission) -> bool {

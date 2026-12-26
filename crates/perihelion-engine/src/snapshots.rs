@@ -3,6 +3,7 @@
 //! `apps/desktop/src/snapShot`).
 
 mod capture;
+mod shortcut;
 mod text;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ pub use capture::{
     Bounds, CaptureError, MAX_HEIGHT, MAX_WIDTH, SCREENCAPTURE, Window, captured_window,
     front_window, screenshot,
 };
+pub use shortcut::{COOLDOWN, Chord, PairWatch, chord, system_conflict};
 pub use text::{
     Accessibility, Element, ElementState, Node, PixelRect, READ_TIMEOUT, TEXT_MAX_CHARS,
     WALK_TIME, find_window, read, read_apart,
