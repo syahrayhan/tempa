@@ -38,6 +38,21 @@ unsafe extern "C" {
     fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
     fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
     fn CGDisplayModeRelease(mode: *const c_void);
+    fn CGDisplayBounds(display: u32) -> Rect;
+}
+
+/// The display most of `bounds` is on, and where that display is.
+fn display_of(bounds: &Bounds) -> Option<u32> {
+    let rect = Rect {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+    };
+    let (mut display, mut count) = (0, 0);
+    // SAFETY: one display id and one count, as asked for.
+    let found = unsafe { CGGetDisplaysWithRect(rect, 1, &mut display, &mut count) };
+    (found == 0 && count != 0).then_some(display)
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -373,18 +388,11 @@ impl System for Mac {
     }
 
     fn scale_factor(&self, bounds: &Bounds) -> f64 {
-        let rect = Rect {
-            x: bounds.x,
-            y: bounds.y,
-            width: bounds.width,
-            height: bounds.height,
+        let Some(display) = display_of(bounds) else {
+            return 1.;
         };
-        let (mut display, mut count) = (0, 0);
-        // SAFETY: one display id and one count, as asked for.
+        // SAFETY: the mode is checked for null and released once.
         unsafe {
-            if CGGetDisplaysWithRect(rect, 1, &mut display, &mut count) != 0 || count == 0 {
-                return 1.;
-            }
             let mode = CGDisplayCopyDisplayMode(display);
             if mode.is_null() {
                 return 1.;
@@ -416,6 +424,36 @@ impl System for Mac {
         read_apart(READ_TIMEOUT, move || {
             window_text(pid, &title, bundle_id.as_deref(), bounds, size)
         })
+    }
+
+    fn screen_of(&self, bounds: &Bounds) -> Option<(u32, Bounds)> {
+        let display = display_of(bounds)?;
+        // SAFETY: reads the place of a display just found.
+        let at = unsafe { CGDisplayBounds(display) };
+        Some((
+            display,
+            Bounds {
+                x: at.x,
+                y: at.y,
+                width: at.width,
+                height: at.height,
+            },
+        ))
+    }
+
+    fn pass_clicks(&self, window: &mut gpui_kit::Window) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: the GPUI window's AppKit view is alive and this is its UI thread.
+        let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        if let Some(window) = view.window() {
+            window.setIgnoresMouseEvents(true);
+        }
     }
 
     fn modifiers(&self) -> (u64, u32) {

@@ -30,6 +30,8 @@ pub(crate) struct State {
     /// Another app holds every chord.
     pub(crate) taken: bool,
     pub(crate) fire: Option<Sender<()>>,
+    /// How many overlay windows let clicks through.
+    pub(crate) passed: usize,
 }
 
 struct Registration(Weak<Fake>);
@@ -79,6 +81,7 @@ impl Fake {
                     released: 0,
                     taken: false,
                     fire: None,
+                    passed: 0,
                 }),
                 this.clone(),
             )
@@ -102,6 +105,22 @@ impl System for Fake {
             bundle_id: Some("com.example.editor".into()),
             windows: self.lock().windows.clone(),
         })
+    }
+
+    fn screen_of(&self, _: &Bounds) -> Option<(u32, Bounds)> {
+        Some((
+            1,
+            Bounds {
+                x: 0.,
+                y: 0.,
+                width: 1440.,
+                height: 900.,
+            },
+        ))
+    }
+
+    fn pass_clicks(&self, _: &mut gpui_kit::Window) {
+        self.lock().passed += 1;
     }
 
     fn scale_factor(&self, _: &Bounds) -> f64 {

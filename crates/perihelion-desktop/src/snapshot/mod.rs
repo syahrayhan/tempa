@@ -20,11 +20,16 @@ use perihelion_engine::snapshots::{
 
 #[cfg(test)]
 pub(crate) mod fake;
+mod feedback;
 #[cfg(target_os = "macos")]
 mod mac;
 mod service;
+mod sound;
 
 pub use service::Captured;
+pub(crate) fn is_overlay(window: gpui_kit::AnyWindowHandle) -> bool {
+    window.downcast::<feedback::Overlay>().is_some()
+}
 pub(crate) use service::{restart, state, suppress, sync};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +56,10 @@ pub trait System: Send + Sync {
     fn supported(&self) -> bool;
     fn front_app(&self) -> Option<FrontApp>;
     /// Pixels per point on the screen that shows `bounds`.
+    /// The display `bounds` are on: its number and where it is.
+    fn screen_of(&self, bounds: &Bounds) -> Option<(u32, Bounds)>;
+    /// Lets clicks pass through `window`, the one that shows the flash.
+    fn pass_clicks(&self, window: &mut gpui_kit::Window);
     fn scale_factor(&self, bounds: &Bounds) -> f64;
     /// The PNG of the window `id`.
     fn screenshot(&self, window: u32) -> Result<Vec<u8>, CaptureError>;
@@ -77,6 +86,10 @@ impl System for Unsupported {
     fn front_app(&self) -> Option<FrontApp> {
         None
     }
+    fn screen_of(&self, _: &Bounds) -> Option<(u32, Bounds)> {
+        None
+    }
+    fn pass_clicks(&self, _: &mut gpui_kit::Window) {}
     fn scale_factor(&self, _: &Bounds) -> f64 {
         1.
     }

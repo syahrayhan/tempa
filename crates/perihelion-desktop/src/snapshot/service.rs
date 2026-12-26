@@ -5,10 +5,11 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::{App, AppContext as _, AsyncApp, BorrowAppContext as _, Global, Task};
-use perihelion_engine::SnapShotSettings;
 use perihelion_engine::snapshots::{COOLDOWN, CaptureError, SnapShotSource};
+use perihelion_engine::{SnapShotSettings, SnapSound};
 
-use super::{Listening, Permission, Taken, app_text, listen, system, take};
+use super::{Listening, Permission, Taken, app_text, feedback, listen, system, take};
+use crate::voice::Sound;
 use crate::workspace::{Incoming, receive};
 
 /// A picture and what is known of it, on its way to a draft.
@@ -31,6 +32,8 @@ struct Service {
     suppressed: bool,
     busy: bool,
     last: Option<Instant>,
+    /// The capture sound, stopped when dropped.
+    sound: Option<Box<dyn Sound>>,
 }
 
 impl Global for Service {}
@@ -96,6 +99,11 @@ pub(crate) fn suppress(on: bool, cx: &mut App) {
     service(cx).suppressed = on;
 }
 
+pub(crate) fn play(sound: SnapSound, cx: &mut App) {
+    let playing = crate::voice::devices(cx).play(&super::sound::wav(sound));
+    service(cx).sound = playing.ok();
+}
+
 /// The shortcut was pressed.
 fn trigger(cx: &mut App) {
     let known = service(cx);
@@ -110,7 +118,15 @@ fn trigger(cx: &mut App) {
         let taken = cx.background_spawn(async move { take(&*taking) }).await;
         let done = match taken {
             Ok(taken) => {
-                let include = cx.update(|cx| service(cx).settings.include_app_text);
+                // The picture is there: say so before its text is read.
+                let include = cx.update(|cx| {
+                    let settings = service(cx).settings.clone();
+                    if settings.play_sound {
+                        play(settings.sound, cx);
+                    }
+                    feedback::show(&taken, &settings, &system, cx);
+                    settings.include_app_text
+                });
                 let captured_at = perihelion_core::now_ms();
                 let (taken, accessibility) = cx
                     .background_spawn(async move {

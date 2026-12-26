@@ -230,6 +230,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_capture_flashes_over_its_window_unless_less_motion_is_wanted(cx: &mut TestAppContext) {
+        let fixture = open(cx);
+        let windows = cx.update(|app| app.windows().len());
+        press(&fixture.fake);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|app| app.windows().len()), windows + 1);
+        assert_eq!(fixture.fake.lock().passed, 1);
+        // It goes away by itself and takes nothing with it.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|app| app.windows().len()), windows);
+
+        cx.update(|app| app.set_reduce_motion(true));
+        press(&fixture.fake);
+        cx.run_until_parked();
+        assert_eq!(fixture.fake.lock().passed, 1);
+    }
+
+    #[gpui_kit::test]
     fn with_no_chat_open_the_project_used_last_takes_it(cx: &mut TestAppContext) {
         let fixture = open(cx);
         cx.update(|app| fixture.workspace.update(app, |ws, _| ws.open = None));

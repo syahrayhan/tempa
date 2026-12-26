@@ -56,7 +56,8 @@ pub fn opening_failed(cx: &mut App) {
 /// Hands `what` to the app's window, or keeps it until there is one. True when there is
 /// none, neither here nor on its way: the caller opens one.
 pub fn receive(what: Incoming, cx: &mut App) -> bool {
-    let none = cx.windows().is_empty();
+    // The window that shows a capture's flash is not one to take anything.
+    let none = (cx.windows().iter()).all(|window| crate::snapshot::is_overlay(*window));
     let inbox = cx.default_global::<Inbox>();
     // The browser shows one page, so a later one takes an earlier one's place.
     if matches!(what, Incoming::Page(_)) {
@@ -66,6 +67,12 @@ pub fn receive(what: Incoming, cx: &mut App) -> bool {
     let wanted = none && !inbox.opening;
     cx.defer(flush);
     wanted
+}
+
+/// The window that takes what comes in, once there is one.
+pub(crate) fn incoming_window(cx: &App) -> Option<AnyWindowHandle> {
+    let inbox = cx.try_global::<Inbox>()?;
+    inbox.window.as_ref().map(|(window, _)| *window)
 }
 
 /// `view`'s window takes what comes in from now on.

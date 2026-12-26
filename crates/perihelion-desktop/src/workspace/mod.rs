@@ -840,6 +840,7 @@ mod import;
 mod incoming;
 mod outside_calls;
 mod popout;
+pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
