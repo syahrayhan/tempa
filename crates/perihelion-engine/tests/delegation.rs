@@ -535,6 +535,39 @@ fn a_handoff_moves_the_chat_once_its_turn_ends() {
 }
 
 #[test]
+fn the_actions_of_a_worktree_an_agent_moves_to_need_full_access() {
+    for (mode, runs) in [
+        (RuntimeMode::FullAccess, true),
+        (RuntimeMode::ApprovalRequired, false),
+    ] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let action = perihelion_engine::ProjectAction {
+            id: "up".into(),
+            name: "Up".into(),
+            command: "true".into(),
+            run_on_worktree_create: true,
+            run_on_settle: true,
+            ..Default::default()
+        };
+        engine
+            .update_settings(|s| s.project_actions = vec![action])
+            .unwrap();
+        let parent = &setup.parent.id;
+        engine.set_chat_runtime_mode(parent, mode).unwrap();
+        setup
+            .tool("worktree_handoff", json!({"branch": "feature/x"}))
+            .unwrap();
+        finish(&setup, parent);
+        let moved = engine.apply_worktree_handoffs().unwrap().remove(0).thread;
+        let made = engine.take_worktree_action(parent).unwrap();
+        assert_eq!(made.is_some(), runs, "{mode:?}");
+        let settled = engine.settle_action(&moved).unwrap();
+        assert_eq!(settled.is_some(), runs, "{mode:?}");
+    }
+}
+
+#[test]
 fn an_agent_shows_the_user_words_and_returns_data_when_asked() {
     let setup = Setup::new();
     let sent = setup
