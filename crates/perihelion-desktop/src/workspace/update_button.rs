@@ -120,7 +120,7 @@ impl Workspace {
             .accessibility_label(format!("{} {}", pill.label, pill.lines.join(", ")))
             .tooltip(summary);
         let button = if pill.failed {
-            button.outline().icon(IconName::TriangleAlert)
+            super::project_filter::filled(button.icon(IconName::TriangleAlert), cx)
         } else {
             button.primary()
         };

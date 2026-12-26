@@ -5,8 +5,8 @@ use super::header::icon_button;
 use super::*;
 use crate::find_bar::menu_search;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ElementExt as _, popover::Popover};
-use gpui_kit::{ClickEvent, KeyDownEvent, MouseDownEvent, Point};
+use gpui_kit::component::{ElementExt as _, button::ButtonCustomVariant, popover::Popover};
+use gpui_kit::{ClickEvent, Hsla, KeyDownEvent, MouseDownEvent, Point};
 
 const SCOPE_KEY: &str = "sidebar_project_scope";
 /// The height of a row's buttons, which every row keeps room for.
@@ -633,10 +633,30 @@ impl Workspace {
     }
 }
 
-/// A filled button on the sidebar. It has the page's surface and so the page's
-/// text colours: the sidebar can be dark in a light theme, and the reverse.
 fn chip(id: &'static str, cx: &App) -> Button {
-    Button::new(id).outline().xsmall().bg(cx.theme().popover)
+    filled(Button::new(id).xsmall(), cx)
+}
+
+/// A filled button on the sidebar. It has the page's surface, solid also under
+/// the pointer, and so the page's text colours: the sidebar can be dark in a
+/// light theme, and the reverse. The kit's outline lets the sidebar through.
+pub(super) fn filled(button: Button, cx: &App) -> Button {
+    let [rest, hover, active] = fills(cx);
+    button
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(cx.theme().input)
+                .hover(hover)
+                .active(active),
+        )
+        .bg(rest)
+        .border_1()
+}
+
+/// A filled button's surface at rest, under the pointer and pressed.
+fn fills(cx: &App) -> [Hsla; 3] {
+    let theme = cx.theme();
+    [0., 0.5, 0.7].map(|wash| theme.popover.blend(theme.input.opacity(wash)))
 }
 
 fn names(projects: &[&ProjectEntry]) -> String {
@@ -649,6 +669,18 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    /// See-through fills would put the page's text on the sidebar's colour.
+    #[gpui_kit::test]
+    fn filled_buttons_let_no_sidebar_through(cx: &mut TestAppContext) {
+        let _window = window_with_chats(cx, &["One"]);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                theme::set_mode(mode, None, cx);
+                assert!(fills(cx).iter().all(|fill| fill.a >= 1.), "{mode:?}");
+            });
+        }
+    }
 
     #[gpui_kit::test]
     fn the_menu_picks_one_project_or_several(cx: &mut TestAppContext) {

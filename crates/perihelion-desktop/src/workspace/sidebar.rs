@@ -1304,10 +1304,13 @@ impl Workspace {
                 .gap_1()
                 .items_center()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.rename_input).small().px_2()),
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.rename_input)
+                            .small()
+                            .px_2()
+                            // Page text on the page's surface, whatever the sidebar is.
+                            .bg(cx.theme().popover),
+                    ),
                 )
                 .child(
                     Button::new(cancel)
