@@ -3,7 +3,7 @@ use gpui_kit::{
     ClipboardItem, TestAppContext,
     base::Root,
     size,
-    test::{TestQueryExt as _, TestWindowExt as _},
+    test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use perihelion_engine::Isolation;
 use std::path::Path;
@@ -181,4 +181,56 @@ fn the_menu_copies_the_picture_and_its_path(cx: &mut TestAppContext) {
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some(Path::new("red.png").display().to_string())
     );
+}
+
+fn zoomed(window: &mut Window) -> String {
+    window
+        .find("media-zoom")
+        .label()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[gpui_kit::test]
+fn a_picture_zooms_by_press_keys_and_wheel_and_arrows_pan_it(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    let width = std::cell::Cell::new(px(0.));
+    frame(cx, &fixture, |w, app| {
+        width.set(w.find("attachment-preview-image").bounds().size.width);
+        assert_eq!(zoomed(w), "100% zoom");
+        w.click("attachment-preview-image", app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert_eq!(zoomed(w), "200% zoom");
+        assert!(w.find("attachment-preview-image").bounds().size.width > width.get());
+        // Wider than the room now: arrows scroll, not leave.
+        w.press("right", app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert_eq!(label(w), "red.png (1/2)");
+        w.press("0", app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert_eq!(zoomed(w), "100% zoom");
+        w.press("+", app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert_eq!(zoomed(w), "150% zoom");
+        w.press("-", app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert_eq!(zoomed(w), "100% zoom");
+        w.change_modifiers(gpui_kit::Modifiers::control(), app);
+        w.scroll(
+            "attachment-preview-image",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(100.))),
+            app,
+        );
+    });
+    frame(cx, &fixture, |w, app| {
+        assert_ne!(zoomed(w), "100% zoom");
+        w.press("escape", app);
+    });
+    frame(cx, &fixture, |w, app| assert!(!w.has_active_dialog(app)));
 }

@@ -3,7 +3,10 @@
 //! Escape and the modal layer; the viewer draws itself over the whole window.
 
 mod items;
+mod zoom;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -20,6 +23,7 @@ use super::snapshot_card::{Shown, data_view, details};
 use super::*;
 use crate::attachment_preview::{Picture, PreviewResult, picture_of};
 use crate::menus::{self, Entry};
+use zoom::{Camera, Frame};
 
 pub(super) use items::MediaScope;
 pub(crate) use items::open_diagram;
@@ -81,6 +85,16 @@ pub(super) struct MediaViewer {
     focus: FocusHandle,
     loaded: Option<PreviewResult<Loaded>>,
     load: Task<()>,
+    camera: Camera,
+    /// The window the camera was set for: another size fits the picture again.
+    fitted_for: (f32, f32),
+    /// The fitted picture, as the last frame drew it.
+    frame: Option<Frame>,
+    /// The middle of the picture on screen.
+    middle: Rc<Cell<gpui_kit::Point<Pixels>>>,
+    /// Where a drag that pans began, and whether it has moved.
+    drag: Option<(gpui_kit::Point<Pixels>, bool)>,
+    image_focus: FocusHandle,
     /// The accessibility data of a SnapShot is shown in the picture's place.
     data: bool,
     /// A press that began on the empty area: released there too, it closes.
@@ -155,6 +169,12 @@ pub(super) fn show(
             focus: cx.focus_handle(),
             loaded: None,
             load: Task::ready(()),
+            camera: Camera::default(),
+            fitted_for: (0., 0.),
+            frame: None,
+            middle: Default::default(),
+            drag: None,
+            image_focus: cx.focus_handle().tab_stop(true),
             data: false,
             empty_press: false,
             closed: false,
@@ -196,6 +216,9 @@ impl MediaViewer {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release(window);
         self.data = false;
+        self.camera = Camera::default();
+        self.frame = None;
+        self.drag = None;
         let Some(Content::Picture(read)) = self.items.get(self.index).map(|item| &item.content)
         else {
             self.load = Task::ready(());
@@ -238,12 +261,195 @@ impl MediaViewer {
         if keys.control || keys.platform || keys.alt {
             return;
         }
+        let zoomed = self.camera.zoom > 1.;
+        let sideways = (self.frame).is_some_and(|frame| frame.scrolls_sideways(self.camera));
+        let zoom = self.camera.zoom;
         match event.keystroke.key.as_str() {
+            "left" if zoomed && sideways => self.pan((-40., 0.), cx),
+            "right" if zoomed && sideways => self.pan((40., 0.), cx),
+            "up" if zoomed => self.pan((0., -40.), cx),
+            "down" if zoomed => self.pan((0., 40.), cx),
             "left" if self.items.len() > 1 => self.navigate(-1, window, cx),
             "right" if self.items.len() > 1 => self.navigate(1, window, cx),
+            "+" | "=" => self.zoom_to(zoom * 1.5, None, cx),
+            "-" => self.zoom_to(zoom / 1.5, None, cx),
+            "0" => self.zoom_to(1., None, cx),
+            "enter" | "space" if self.image_focus.is_focused(window) => self.toggle_zoom(None, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn pan(&mut self, by: (f32, f32), cx: &mut Context<Self>) {
+        if let Some(frame) = self.frame
+            && frame.pan(&mut self.camera, by)
+        {
+            cx.notify();
+        }
+    }
+
+    /// Zooms around `at`, or around the middle.
+    fn zoom_to(&mut self, next: f32, at: Option<gpui_kit::Point<Pixels>>, cx: &mut Context<Self>) {
+        let from = at.map_or((0., 0.), |at| {
+            let from = at - self.middle.get();
+            (f32::from(from.x), f32::from(from.y))
+        });
+        if let Some(frame) = self.frame
+            && frame.zoom(&mut self.camera, next, from)
+        {
+            cx.notify();
+        }
+    }
+
+    /// A press on the picture: in twice as close, or back to fitted.
+    fn toggle_zoom(&mut self, at: Option<gpui_kit::Point<Pixels>>, cx: &mut Context<Self>) {
+        let next = if self.camera.zoom > 1. { 1. } else { 2. };
+        self.zoom_to(next, at, cx);
+    }
+
+    /// The picture, zoomed and scrolled within `room`.
+    fn zoomable(
+        &mut self,
+        natural: (f32, f32),
+        frame: Arc<gpui_kit::RenderImage>,
+        room: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, f32) {
+        let fitted = Frame::new(natural, room);
+        self.frame = Some(fitted);
+        let camera = self.camera;
+        let (content, view) = (fitted.content(camera.zoom), fitted.view(camera.zoom));
+        let middle = self.middle.clone();
+        let name = &self.items[self.index].name;
+        let owner = cx.weak_entity();
+        let element = div()
+            .id("attachment-preview-image")
+            .test_support()
+            .track_focus(&self.image_focus)
+            .relative()
+            .w(px(view.0))
+            .h(px(view.1))
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(cx.theme().background)
+            .focus_visible(|style| style.border_2().border_color(gpui_kit::white()))
+            .role(Role::Image)
+            .aria_label(SharedString::from(format!("{name}, zoomable image")))
+            .aria_description(
+                "Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or \
+                 drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.",
+            )
+            .map(|this| match (camera.zoom > 1., self.drag) {
+                (true, Some(_)) => this.cursor_grabbing(),
+                (true, None) => this.cursor_grab(),
+                (false, _) => this.cursor_pointer(),
+            })
+            .on_pinch(cx.listener(|this, event: &gpui_kit::PinchEvent, _, cx| {
+                let next = this.camera.zoom * (1. + event.delta);
+                this.zoom_to(next, Some(event.position), cx);
+            }))
+            .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(16.));
+                if event.modifiers.control {
+                    // A wheel turned away from the user zooms in.
+                    let next = this.camera.zoom * (f32::from(delta.y) * 0.01).exp();
+                    this.zoom_to(next, Some(event.position), cx);
+                } else {
+                    this.pan((-f32::from(delta.x), -f32::from(delta.y)), cx);
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    window.focus(&this.image_focus, cx);
+                    this.drag = Some((event.position, false));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-camera.x))
+                    .top(px(-camera.y))
+                    .child(img(frame).w(px(content.0)).h(px(content.1))),
+            )
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, _, _| middle.set(bounds.center()),
+                    move |_, _, window, _| {
+                        let (moving, done) = (owner.clone(), owner.clone());
+                        window.on_mouse_event(
+                            move |event: &gpui_kit::MouseMoveEvent, phase, _, cx| {
+                                if phase.bubble() {
+                                    let _ = moving.update(cx, |this, cx| this.dragged(event, cx));
+                                }
+                            },
+                        );
+                        window.on_mouse_event(
+                            move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                                if phase.bubble() {
+                                    let _ = done.update(cx, |this, cx| this.released(event, cx));
+                                }
+                            },
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .context_menu({
+                let owner = cx.weak_entity();
+                move |menu, window, cx| {
+                    let Some(rows) = owner.upgrade().map(|v| v.read(cx).menu(&owner)) else {
+                        return menu;
+                    };
+                    menus::fill(menu, &rows, window, cx)
+                }
+            });
+        // T3 Code's polite "150% zoom", for a screen reader.
+        let note = SharedString::from(format!("{:.0}% zoom", camera.zoom * 100.));
+        let element = div()
+            .child(element)
+            .child(
+                div()
+                    .id("media-zoom")
+                    .test_support()
+                    .size_0()
+                    .role(Role::Status)
+                    .aria_label(note),
+            )
+            .into_any_element();
+        (element, view.0)
+    }
+
+    fn dragged(&mut self, event: &gpui_kit::MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((from, moved)) = self.drag else {
+            return;
+        };
+        if event.pressed_button != Some(gpui_kit::MouseButton::Left) {
+            self.drag = None;
+            return cx.notify();
+        }
+        let by = event.position - from;
+        let by = (f32::from(by.x), f32::from(by.y));
+        // A press that barely moves is still a press.
+        if !moved && by.0.hypot(by.1) <= 4. {
+            return;
+        }
+        self.drag = Some((event.position, true));
+        if self.camera.zoom > 1. {
+            self.pan((-by.0, -by.1), cx);
+        }
+    }
+
+    fn released(&mut self, event: &gpui_kit::MouseUpEvent, cx: &mut Context<Self>) {
+        if let Some((_, moved)) = self.drag.take() {
+            if !moved && event.click_count < 2 {
+                self.toggle_zoom(Some(event.position), cx);
+            }
+            cx.notify();
+        }
     }
 
     fn fail(&self, context: &'static str, error: String, cx: &mut Context<Self>) {
@@ -453,30 +659,9 @@ impl MediaViewer {
             ),
             Some(Err(error)) => (message("attachment-preview-error", error), max.0.min(512.)),
             Some(Ok(loaded)) => {
-                let picture = &loaded.picture;
-                let fit = (max.0 / picture.width as f32)
-                    .min(max.1 / picture.height as f32)
-                    .min(1.);
-                let (width, height) = (picture.width as f32 * fit, picture.height as f32 * fit);
-                let owner = cx.weak_entity();
-                let view = div()
-                    .id("attachment-preview-image")
-                    .test_support()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .role(Role::Image)
-                    .aria_label(item.name.clone())
-                    .bg(cx.theme().background)
-                    .child(img(picture.frame.clone()).w(px(width)).h(px(height)))
-                    .context_menu(move |menu, window, cx| {
-                        let Some(rows) = owner.upgrade().map(|v| v.read(cx).menu(&owner)) else {
-                            return menu;
-                        };
-                        menus::fill(menu, &rows, window, cx)
-                    });
-                (view.into_any_element(), width)
+                let natural = (loaded.picture.width as f32, loaded.picture.height as f32);
+                let frame = loaded.picture.frame.clone();
+                self.zoomable(natural, frame, max, cx)
             }
         }
     }
@@ -503,6 +688,10 @@ impl Render for MediaViewer {
             (w * 0.92 - if w >= 640. { NAV_SPACE } else { 0. }).max(1.),
             (h * 0.86).min(h - 160.).max(1.),
         );
+        if self.fitted_for != (w, h) {
+            self.fitted_for = (w, h);
+            self.camera = Camera::default();
+        }
         let header = self.header(cx);
         let (body, width) = self.body(max, window, cx);
         let column = v_flex()
