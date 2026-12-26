@@ -31,12 +31,14 @@ mod patch;
 mod pr;
 mod pr_actions;
 mod pr_activity;
+mod pr_artifacts;
 mod pr_checkout;
 mod pr_detail;
 mod pr_diff;
 mod pr_list;
 mod pr_review;
 mod pr_stack;
+mod pr_workflows;
 mod publish;
 mod push_hooks;
 mod reactions;
@@ -109,6 +111,7 @@ pub use pr::{
 };
 pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
+pub use pr_artifacts::{ArtifactContent, PrArtifact, PrArtifacts, pr_artifacts};
 pub use pr_checkout::export_pr_head;
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
@@ -128,7 +131,9 @@ pub use pr_stack::{
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use push_hooks::{asks_to_push, pre_push_hook};
-pub use reactions::{IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions};
+pub use reactions::{
+    IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions, pr_reactions,
+};
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
 };
