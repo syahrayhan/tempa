@@ -51,6 +51,9 @@ fn max_wait(tool: &str) -> Duration {
         _ => MAX_WAIT,
     }
 }
+/// How often a waiting request looks whether its caller is still there.
+#[cfg(unix)]
+const HANG_UP_CHECK: Duration = Duration::from_millis(250);
 /// The longest a client may take to send its request.
 const READ_LIMIT: Duration = Duration::from_secs(5);
 /// Bytes a socket's path may have, the shortest of the systems'.
@@ -71,8 +74,23 @@ pub struct BridgeCall {
     pub args: Value,
     /// When the caller stops waiting.
     pub deadline: Instant,
-    reply: SyncSender<BridgeReply>,
+    reply: SyncSender<Delivery>,
     stopped: Arc<AtomicBool>,
+}
+
+/// An answer on its way. Files made for it are removed unless it reaches the
+/// caller, however it goes astray.
+struct Delivery {
+    reply: BridgeReply,
+    files: Vec<PathBuf>,
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 impl BridgeCall {
@@ -82,7 +100,12 @@ impl BridgeCall {
     }
 
     pub fn answer(self, reply: BridgeReply) {
-        let _ = self.reply.try_send(reply);
+        self.answer_with_files(reply, Vec::new());
+    }
+
+    /// [`Self::answer`] with an answer that names `files` made for this caller.
+    pub(crate) fn answer_with_files(self, reply: BridgeReply, files: Vec<PathBuf>) {
+        let _ = self.reply.try_send(Delivery { reply, files });
     }
 }
 
@@ -438,8 +461,13 @@ fn serve(
     registry: &Shared,
 ) {
     let _ = stream.set_write_timeout(Some(READ_LIMIT));
-    let reply = first.and_then(|line| handle(&line, registry));
-    let mut line = match reply {
+    let mut delivery = first
+        .and_then(|line| handle(&line, stream, registry))
+        .unwrap_or_else(|error| Delivery {
+            reply: Err(error),
+            files: Vec::new(),
+        });
+    let mut line = match &delivery.reply {
         Ok(content) => json!({"content": content}),
         Err(error) => json!({"error": error}),
     }
@@ -449,7 +477,24 @@ fn serve(
     }
     line.push('\n');
     let mut stream = stream;
-    let _ = stream.write_all(line.as_bytes());
+    if stream.write_all(line.as_bytes()).is_ok() {
+        // The caller has the answer, so what it names stays.
+        delivery.files.clear();
+    }
+}
+
+/// Whether the caller has gone. It sends nothing after its one line.
+#[cfg(unix)]
+fn hung_up(mut stream: &std::os::unix::net::UnixStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let read = stream.read(&mut [0]);
+    let _ = stream.set_nonblocking(false);
+    match read {
+        Ok(read) => read == 0,
+        Err(error) => error.kind() != std::io::ErrorKind::WouldBlock,
+    }
 }
 
 /// The request's one line. The limit is for all of it, so a client that drips
@@ -482,7 +527,12 @@ pub(crate) fn first_line(
 }
 
 #[cfg(unix)]
-fn handle(line: &[u8], registry: &Shared) -> BridgeReply {
+#[cfg(unix)]
+fn handle(
+    line: &[u8],
+    stream: &std::os::unix::net::UnixStream,
+    registry: &Shared,
+) -> Result<Delivery, String> {
     let request: Value =
         serde_json::from_slice(line).map_err(|_| "The request is not valid.".to_owned())?;
     let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
@@ -525,14 +575,26 @@ fn handle(line: &[u8], registry: &Shared) -> BridgeReply {
             stopped: stopped.clone(),
         });
     }
-    let answered = match answer.recv_timeout(wait) {
-        Ok(reply) => reply,
-        Err(RecvTimeoutError::Timeout) => Err(format!(
-            "Perihelion did not answer within {} seconds.",
-            wait.as_secs()
-        )),
-        Err(RecvTimeoutError::Disconnected) => {
-            Err("Perihelion stopped working on this request.".into())
+    let deadline = Instant::now() + wait;
+    let answered = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match answer.recv_timeout(left.min(HANG_UP_CHECK)) {
+            Ok(delivery) => break Ok(delivery),
+            Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                break Err(format!(
+                    "Perihelion did not answer within {} seconds.",
+                    wait.as_secs()
+                ));
+            }
+            // Whoever works on it stops, and a card for it closes.
+            Err(RecvTimeoutError::Timeout) if hung_up(stream) => {
+                stopped.store(true, Ordering::SeqCst);
+                break Err("The caller is gone.".into());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                break Err("Perihelion stopped working on this request.".into());
+            }
         }
     };
     if let Some(open) = lock(registry).open.get_mut(&chat) {
@@ -678,6 +740,54 @@ mod tests {
             Duration::from_secs(2),
         );
         assert!(refused(after).contains("may not"));
+    }
+
+    #[test]
+    fn a_secret_saved_for_a_caller_that_left_leaves_no_file() {
+        let data = folder();
+        let bridge = Bridge::listen(data.path()).unwrap();
+        let calls = bridge.calls();
+        let chat = ThreadId::from("a".to_owned());
+        let session = bridge.session(&chat);
+        let ask = || {
+            let mut stream = UnixStream::connect(&session.socket).unwrap();
+            let line = json!({"token": session.token, "chat": "a",
+                "tool": REQUEST_SECRET_TOOL, "args": {}});
+            writeln!(stream, "{line}").unwrap();
+            stream
+        };
+        let file = data.path().join("value");
+        let saved = || json!({"status": "saved", "file": file});
+
+        let caller = ask();
+        let call = calls.recv_blocking().unwrap();
+        let stopped = call.stop_flag();
+        drop(caller);
+        for _ in 0..200 {
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(stopped.load(Ordering::SeqCst), "the card is not told");
+        std::fs::write(&file, "secret").unwrap();
+        call.answer_secret(saved());
+        for _ in 0..200 {
+            if !file.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!file.exists(), "nobody was told of it");
+
+        let caller = ask();
+        let call = calls.recv_blocking().unwrap();
+        std::fs::write(&file, "secret").unwrap();
+        call.answer_secret(saved());
+        let mut line = String::new();
+        BufReader::new(caller).read_line(&mut line).unwrap();
+        assert!(line.contains("saved"), "{line}");
+        assert!(file.exists());
     }
 
     #[test]

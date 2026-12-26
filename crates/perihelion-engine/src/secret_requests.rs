@@ -200,6 +200,23 @@ impl Unsaved {
     }
 }
 
+impl crate::BridgeCall {
+    /// Answers a card. The files a saved answer names are removed when it can't
+    /// reach the agent.
+    pub fn answer_secret(self, answer: Value) {
+        let files = answer["files"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::values)
+            .chain([&answer["file"]])
+            .filter_map(Value::as_str)
+            .map(PathBuf::from)
+            .collect();
+        let text = json!({"type": "text", "text": answer.to_string()});
+        self.answer_with_files(Ok(vec![text]), files);
+    }
+}
+
 /// The tool's definition.
 pub(crate) fn tool() -> Value {
     json!({

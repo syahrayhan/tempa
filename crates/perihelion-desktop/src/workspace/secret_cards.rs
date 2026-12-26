@@ -32,12 +32,6 @@ struct Card {
     _subscriptions: Vec<Subscription>,
 }
 
-fn reply(call: BridgeCall, answer: Value) {
-    call.answer(Ok(vec![
-        json!({"type": "text", "text": answer.to_string()}),
-    ]));
-}
-
 impl Workspace {
     pub(super) fn on_secret_request(
         &mut self,
@@ -134,7 +128,7 @@ impl Workspace {
             return;
         };
         if let Some(call) = self.secret_cards.cards.remove(ix).call {
-            reply(call, why.answer());
+            call.answer_secret(why.answer());
         }
         cx.notify();
     }
@@ -177,7 +171,7 @@ impl Workspace {
                     if let Some(ix) = cards.iter().position(|card| card.id == id)
                         && let Some(call) = cards.remove(ix).call
                     {
-                        reply(call, answer);
+                        call.answer_secret(answer);
                     }
                     cx.notify();
                 }
