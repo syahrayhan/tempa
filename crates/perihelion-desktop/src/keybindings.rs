@@ -10,7 +10,7 @@ use gpui_kit::{
 use perihelion_engine::SendShortcut;
 
 use crate::browser_view::keys::{FindInPage, FocusAddress, ReloadPage, ResetZoom, ZoomIn, ZoomOut};
-use crate::terminal_view::{NextTerminal, PreviousTerminal};
+use crate::terminal_view::{NextTerminal, PreviousTerminal, SplitTerminal, SplitTerminalVertical};
 use crate::workspace::*;
 use crate::zoom::{ActualSize, ZoomInApp, ZoomOutApp};
 
@@ -538,6 +538,20 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Terminal: Previous",
         per_os("mod-{", "ctrl-alt-["),
         &PreviousTerminal,
+    ),
+    on(
+        Place::Terminal,
+        "terminal.split",
+        "Terminal: Split",
+        "mod-d",
+        &SplitTerminal,
+    ),
+    on(
+        Place::Terminal,
+        "terminal.splitVertical",
+        "Terminal: Split Vertical",
+        "mod-shift-d",
+        &SplitTerminalVertical,
     ),
     on(
         Place::Anywhere,
@@ -1523,8 +1537,11 @@ mod tests {
             ] {
                 assert_eq!(resolved(key, contexts, app), Some(id), "{key} {contexts:?}");
             }
-            // Nothing in Perihelion splits a terminal, so the shell keeps the key.
-            assert_eq!(resolved("mod-d", terminal, app), None);
+            assert_eq!(resolved("mod-d", terminal, app), Some("terminal.split"));
+            assert_eq!(
+                resolved("mod-shift-d", terminal, app),
+                Some("terminal.splitVertical")
+            );
             assert_eq!(resolved("mod-k", terminal, app), None);
             // Another text field keeps what is meant for the message box.
             for key in [

@@ -1484,13 +1484,13 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
-                if !this.covered(cx) {
-                    this.cycle_terminal_tab(1, window, cx);
+                if !this.covered(cx) && !this.cycle_terminal_tab(1, window, cx) {
+                    cx.propagate()
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
-                if !this.covered(cx) {
-                    this.cycle_terminal_tab(-1, window, cx);
+                if !this.covered(cx) && !this.cycle_terminal_tab(-1, window, cx) {
+                    cx.propagate()
                 }
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.start_chat(window, cx)))

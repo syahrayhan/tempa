@@ -482,6 +482,119 @@ mod tests {
         (groups, active, focused)
     }
 
+    fn press(
+        cx: &mut TestAppContext,
+        owner: &Entity<Workspace>,
+        window: AnyWindowHandle,
+        key: &str,
+    ) -> (Vec<(Vec<usize>, bool)>, usize, bool) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press(key, app);
+            window.render_frame(app);
+            state(owner.read(app), window, app)
+        })
+        .unwrap()
+    }
+
+    fn mod_key(key: &str) -> String {
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        format!("{main}-{key}")
+    }
+
+    #[gpui_kit::test]
+    fn keys_split_move_and_close(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        let next = if cfg!(target_os = "macos") {
+            "cmd-}"
+        } else {
+            "ctrl-alt-]"
+        };
+        let mut key = |key: &str| press(cx, &owner, window, key);
+        assert_eq!(key(&mod_key("d")), (vec![(vec![0, 1], false)], 1, true));
+        assert_eq!(
+            key(&mod_key("shift-d")),
+            (vec![(vec![0, 1, 2], true)], 2, true)
+        );
+        assert_eq!(
+            key(&mod_key("d")),
+            (vec![(vec![0, 1, 2, 3], false)], 3, true)
+        );
+        // A full group takes no fifth shell.
+        assert_eq!(
+            key(&mod_key("d")),
+            (vec![(vec![0, 1, 2, 3], false)], 3, true)
+        );
+        assert_eq!(
+            key(&mod_key("n")),
+            (vec![(vec![0, 1, 2, 3], false), (vec![4], false)], 4, true)
+        );
+        assert_eq!(key(next).1, 0);
+        assert_eq!(key(next).1, 1);
+        // The closed shell's neighbour in the group takes over.
+        assert_eq!(
+            key(&mod_key("w")),
+            (vec![(vec![0, 1, 2], false), (vec![3], false)], 1, true)
+        );
+        key(&mod_key("w"));
+        key(&mod_key("w"));
+        // The last of the group goes, and the group with it.
+        assert_eq!(key(&mod_key("w")), (vec![(vec![0], false)], 0, true));
+    }
+
+    #[gpui_kit::test]
+    fn a_press_moves_typing_to_the_pane_and_the_shells_stay(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        press(cx, &owner, window, &mod_key("shift-d"));
+        let shells = cx.read(|app| {
+            let view = owner.read(app);
+            view.terminals[&view.terminal_dir()].clone()
+        });
+        let pressed = cx
+            .update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click("terminal-pane-0", app);
+                window.render_frame(app);
+                app.write_to_clipboard(gpui_kit::ClipboardItem::new_string("typed\n".into()));
+                window.dispatch_action(Box::new(crate::terminal_view::PasteClipboard), app);
+                state(owner.read(app), window, app)
+            })
+            .unwrap();
+        assert_eq!(pressed, (vec![(vec![0, 1], true)], 0, true));
+        cx.run_until_parked();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !cx.read(|app| shells[0].read(app).recent_text(10).contains("typed")) {
+            assert!(std::time::Instant::now() < deadline, "nothing was typed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cx.read(|app| assert!(!shells[1].read(app).recent_text(10).contains("typed")));
+        // Hiding the drawer, the panel and back ends and starts no shell.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.toggle_terminal(window, cx);
+                view.toggle_terminal(window, cx);
+                view.open_surface(Surface::Terminal, window, cx);
+            });
+            window.render_frame(app);
+            assert!(window.try_find("terminal-pane-1").is_some());
+            // The tab of the panel closes it there.
+            assert!(window.try_find("terminal-close").is_none());
+        })
+        .unwrap();
+        cx.read(|app| {
+            let view = owner.read(app);
+            assert_eq!(view.terminals[&view.terminal_dir()], shells);
+            assert!(shells.iter().all(|shell| shell.read(app).is_alive()));
+        });
+        // In the panel the keys work as in the drawer.
+        let split = press(cx, &owner, window, &mod_key("d"));
+        assert_eq!(split, (vec![(vec![0, 2, 1], false)], 2, true));
+    }
+
     #[gpui_kit::test]
     fn the_list_shows_from_two_shells_on(cx: &mut TestAppContext) {
         let (owner, window, _ids, _dirs) = window_with_cat(cx);

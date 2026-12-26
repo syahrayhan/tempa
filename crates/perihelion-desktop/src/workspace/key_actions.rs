@@ -60,6 +60,8 @@ impl Workspace {
         keys!(root,
             NewTerminalTab => |this, window, cx| this.add_terminal_tab(window, cx),
             CloseTerminalTab => |this, window, cx| this.close_active_terminal(window, cx),
+            SplitTerminal => |this, window, cx| this.split_from_key(false, window, cx),
+            SplitTerminalVertical => |this, window, cx| this.split_from_key(true, window, cx),
             ToggleModelPicker => |this, window, cx| this.toggle_model_menu(window, cx),
             PreviousModelProvider => |this, _window, cx| this.step_model_rail(false, cx),
             NextModelProvider => |this, _window, cx| this.step_model_rail(true, cx),
@@ -127,6 +129,13 @@ impl Workspace {
             .as_ref()
             .filter(|_| self.panel == Panel::Chat)
             .map(|open| open.thread.id.clone())
+    }
+
+    /// With no terminal in focus, or a full group, the key goes on to the shell.
+    fn split_from_key(&mut self, stacked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_focused(window, cx) || !self.split_terminal(stacked, window, cx) {
+            cx.propagate()
+        }
     }
 
     pub(super) fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
