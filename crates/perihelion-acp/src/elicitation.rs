@@ -564,8 +564,16 @@ pub(crate) fn parse_form(
         if kind == QuestionKind::Many && (max == 0 || min > max || min > field.options.len()) {
             return refuse("a list whose limits can't be met");
         }
-        let secret = property.get("format").and_then(Value::as_str) == Some("password")
-            || property.pointer("/_meta/codex/isSecret") == Some(&Value::Bool(true));
+        // Words typed here go to the folded field too, so either one marks it.
+        let marked = |property: &Value| {
+            property.get("format").and_then(Value::as_str) == Some("password")
+                || property.pointer("/_meta/codex/isSecret") == Some(&Value::Bool(true))
+        };
+        let secret = marked(property)
+            || field
+                .field
+                .companion
+                .is_some_and(|c| marked(parsed[c.field].property));
         let default = match property.get("default") {
             Some(Value::String(text)) => Some(text.clone()),
             Some(Value::Number(n)) => Some(n.to_string()),
@@ -865,6 +873,21 @@ mod tests {
             Some(json!({"db": "pg\n\nAttached file"}))
         );
         assert_eq!(content(&form, &[("db", &["pg"], None)]), Some(json!({"db": "pg"})));
+    }
+
+    #[test]
+    fn a_secret_own_answer_field_makes_its_question_secret() {
+        for mark in [
+            json!({"type": "string", "format": "password"}),
+            json!({"type": "string", "_meta": {"codex": {"isSecret": true}}}),
+        ] {
+            let form = form(json!({"type": "object", "properties": {
+                "key": {"type": "string", "enum": ["stored"]},
+                "key_other": mark,
+            }}));
+            assert_eq!(form.questions.len(), 1);
+            assert!(form.questions[0].secret);
+        }
     }
 
     #[test]
