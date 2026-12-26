@@ -5,6 +5,7 @@ use super::focus::Area;
 use super::*;
 use crate::menus::{self, Entry};
 use crate::motion::FadeIn as _;
+use crate::pr_view::PanelState;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ElementExt as _, WindowExt as _, kbd::Kbd, menu::PopupMenu, tooltip::Tooltip,
@@ -315,11 +316,15 @@ impl Workspace {
 
     /// Whether the right panel is on screen.
     pub(super) fn right_panel_shown(&self) -> bool {
-        self.shown_tabs().is_some()
+        self.page_panel()
+            .map_or_else(|| self.shown_tabs().is_some(), |panel| panel.shown)
     }
 
     pub(super) fn right_panel_maximized(&self) -> bool {
-        self.shown_tabs().is_some_and(|tabs| tabs.maximized)
+        self.page_panel().map_or_else(
+            || self.shown_tabs().is_some_and(|tabs| tabs.maximized),
+            |panel| panel.maximized,
+        )
     }
 
     /// The surface on screen in the right panel.
@@ -635,6 +640,11 @@ impl Workspace {
 
     /// Hides the panel; its tabs stay for the next time.
     pub(super) fn close_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.shown_page().cloned() {
+            page.update(cx, |page, cx| page.show_panel(false, cx));
+            self.focus_content(window, cx);
+            return cx.notify();
+        }
         self.float_panel_browser(window, cx);
         if let Some(tabs) = self.tabs_mut() {
             tabs.open = false;
@@ -646,11 +656,21 @@ impl Workspace {
     }
 
     pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel != Panel::Chat {
+        if self.panel == Panel::Settings {
             return;
         }
         if self.right_panel_shown() {
             self.close_right_panel(window, cx);
+            return;
+        }
+        if let Some(page) = self.shown_page().cloned() {
+            page.update(cx, |page, cx| page.show_panel(true, cx));
+            if self.chat_covered(window) {
+                self.areas.dock.focus(window, cx);
+            }
+            return cx.notify();
+        }
+        if self.panel != Panel::Chat {
             return;
         }
         let Some(tabs) = self.tabs_mut() else { return };
@@ -668,6 +688,15 @@ impl Workspace {
     }
 
     pub(super) fn toggle_panel_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.shown_page().cloned()
+            && self.panel != Panel::Settings
+        {
+            page.update(cx, |page, cx| page.toggle_panel_size(cx));
+            if self.chat_covered(window) && !self.areas.dock.contains_focused(window, cx) {
+                self.areas.dock.focus(window, cx);
+            }
+            return cx.notify();
+        }
         if !self.right_panel_shown() || self.panel != Panel::Chat {
             return;
         }
@@ -681,6 +710,9 @@ impl Workspace {
 
     /// Makes room for the message box when the panel covers it.
     pub(super) fn uncover_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_panel().is_some() {
+            return;
+        }
         if self.right_panel_maximized() {
             self.toggle_panel_size(window, cx);
         }
@@ -696,6 +728,12 @@ impl Workspace {
             return self.close_settings(window, cx);
         }
         if self.covered(cx) {
+            return;
+        }
+        if let Some(page) = self.shown_page().cloned() {
+            if self.right_panel_shown() {
+                page.update(cx, |page, cx| page.close_active_tab(window, cx));
+            }
             return;
         }
         match self.surface() {
@@ -731,7 +769,7 @@ impl Workspace {
         let shown = self
             .open
             .as_ref()
-            .filter(|_| self.right_panel_shown())
+            .filter(|_| self.shown_tabs().is_some())
             .map(|open| &open.thread.id);
         let stale = self
             .right
@@ -788,6 +826,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(panel) = self.page_panel().filter(|panel| panel.shown) {
+            return self.render_page_panel(panel, window, cx);
+        }
         Some(self.render_tabs(self.shown_tabs()?, window, cx))
     }
 
@@ -798,6 +839,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(panel) = self.page_panel() {
+            return (panel.any && !panel.shown)
+                .then(|| self.render_page_panel(panel, window, cx))
+                .flatten();
+        }
         let tabs = self.right.tabs.get(&self.open.as_ref()?.thread.id)?;
         if tabs.open
             || matches!(
@@ -813,6 +859,19 @@ impl Workspace {
             return None;
         }
         Some(self.render_tabs(tabs, window, cx))
+    }
+
+    /// What was opened from the page on screen.
+    fn render_page_panel(
+        &self,
+        panel: PanelState,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self.shown_page()?.clone();
+        let (strip, content) =
+            page.update(cx, |page, cx| (page.render_tabs(cx), page.render_detail()));
+        Some(self.panel_column(strip, content, panel.maximized, window, cx))
     }
 
     fn render_tabs(&self, tabs: &Tabs, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -853,7 +912,19 @@ impl Workspace {
             Some(Surface::Subagents) => self.render_subagents(cx),
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
         };
-        let maximized = tabs.maximized;
+        let strip = self.render_tab_strip(tabs, cx).into_any_element();
+        self.panel_column(strip, content, tabs.maximized, window, cx)
+    }
+
+    /// The panel's header with the tabs `strip`, over `content`.
+    fn panel_column(
+        &self,
+        strip: AnyElement,
+        content: AnyElement,
+        maximized: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let size_label = if maximized {
             "Restore panel size"
         } else {
@@ -863,7 +934,7 @@ impl Workspace {
             .when(maximized && !self.sidebar_open, |this| {
                 this.child(self.sidebar_toggle(cx))
             })
-            .child(self.render_tab_strip(tabs, cx))
+            .child(strip)
             .child(
                 header::icon_button(
                     "panel-size",
