@@ -94,7 +94,8 @@ impl Engine {
     /// agent learns about the merged work. A fork that produced nothing
     /// changes nothing.
     ///
-    /// Fails when `child` is not a fork or when the parent is busy.
+    /// Fails when `child` is not a fork, when the parent is busy, or when one of
+    /// them is a subagent's chat: nothing is ever sent from there.
     pub fn merge_back(&self, child: &ThreadId) -> Result<MergeBack> {
         let store = &self.inner.store;
         let child = self.thread_of(child)?;
@@ -104,6 +105,8 @@ impl Engine {
                 child.id
             ))
         })?;
+        self.refuse_subagent(&child.id)?;
+        self.refuse_subagent(&parent_id)?;
         let parent = self.thread_of(&parent_id)?;
         if matches!(
             parent.status,

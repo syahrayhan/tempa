@@ -291,18 +291,29 @@ impl Engine {
         Ok(linked)
     }
 
-    /// Links the pull request at `url`, found on the chat's branch or opened by it.
+    /// Links the pull request at `url`, found on the chat's branch or opened by
+    /// it, to the chat whose folder that is.
     pub(crate) fn auto_link(&self, thread_id: &ThreadId, url: &str, title: &str) {
         let Some(item) = ItemRef::parse(url) else {
             return;
         };
-        if let Err(error) = self.add_link(thread_id, &item, title, false) {
+        let chat = self.linking_chat(thread_id);
+        if let Err(error) = self.add_link(&chat, &item, title, false) {
             log::warn!("couldn't link {url} to {thread_id}: {error}");
         }
     }
 
+    /// The chat that keeps the links made from `thread_id`: a subagent's go to
+    /// the chat it works for.
+    fn linking_chat(&self, thread_id: &ThreadId) -> ThreadId {
+        let owner = |thread| Ok(self.folder_owner(&thread)?.id.clone());
+        let owner: Result<_> = self.thread_of(thread_id).and_then(owner);
+        owner.unwrap_or_else(|_| thread_id.clone())
+    }
+
     /// [`Engine::auto_link`] for the pull request of the chat's branch.
     pub(crate) fn auto_link_branch(&self, thread_id: &ThreadId, url: &str, title: &str) {
+        let thread_id = &self.linking_chat(thread_id);
         let known = |engine: &Self| engine.pull_links(thread_id).unwrap_or_default().len();
         let before = known(self);
         self.auto_link(thread_id, url, title);
@@ -460,6 +471,39 @@ mod tests {
         let item = ItemRef::parse(url).unwrap();
         engine.add_link(&id, &item, "One", true).unwrap();
         assert_eq!(engine.linked_items(&id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_is_opened_from_a_subagents_chat_is_linked_to_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Chat", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let mut child = chat.clone();
+        child.id = ThreadId::from("child".to_owned());
+        child.parent_thread_id = Some(chat.id.clone());
+        let store = &engine.inner.store;
+        store.insert_thread(&child).unwrap();
+        store
+            .save_subagent(&perihelion_store::Subagent {
+                thread_id: child.id.clone(),
+                agent_session: "a".into(),
+                description: None,
+                model: None,
+                status: perihelion_store::SubagentStatus::Ended,
+                started_at: 0,
+                ended_at: None,
+            })
+            .unwrap();
+        engine.auto_link(&child.id, "https://github.com/o/r/pull/1", "One");
+        engine.auto_link_branch(&child.id, "https://github.com/o/r/pull/2", "Two");
+        assert!(engine.linked_items(&child.id).unwrap().is_empty());
+        let links = engine.pull_links(&chat.id).unwrap();
+        let of_branch: Vec<_> = links.iter().map(|(_, link)| link.from_branch).collect();
+        assert_eq!(of_branch, [false, true]);
     }
 
     #[test]

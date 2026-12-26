@@ -575,6 +575,8 @@ pub struct Workspace {
     native_subagents: HashMap<ThreadId, usize>,
     /// What is known of the chat on screen when it is a subagent's.
     open_subagent: Option<perihelion_engine::Subagent>,
+    /// The chat on screen was made from a subagent's, which takes nothing back.
+    beside_subagent: bool,
     /// The chats shown in tabs of the panel, followed like a split pane.
     tab_panes: HashMap<ThreadId, split::SplitPane>,
     subagent_list: subagents_panel::SubagentList,
@@ -1364,6 +1366,7 @@ impl Workspace {
             working_since: HashMap::new(),
             native_subagents: HashMap::new(),
             open_subagent: None,
+            beside_subagent: false,
             tab_panes: HashMap::new(),
             subagent_list: Default::default(),
             details_rows: Default::default(),
@@ -1693,7 +1696,10 @@ impl Workspace {
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
         self.check_folder(&view.thread.id, &workdir);
-        self.open_subagent = self.engine.subagent(&view.thread.id).ok().flatten();
+        let subagent = |id| self.engine.subagent(id).ok().flatten();
+        self.beside_subagent = (view.thread.parent_thread_id.as_ref())
+            .is_some_and(|parent| subagent(parent).is_some());
+        self.open_subagent = subagent(&view.thread.id);
         self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self

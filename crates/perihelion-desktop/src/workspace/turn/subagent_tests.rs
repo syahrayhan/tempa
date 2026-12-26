@@ -126,6 +126,19 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
         assert_eq!(open.thread.id, fake.thread);
         assert!(!ws.viewing_subagent(open));
     });
+    // Only a chat made from the parent can give its work back.
+    for (of, gives_back) in [(&child, false), (&fake.thread, true)] {
+        let fork = engine.fork_thread(of, None, "Fork").unwrap().id;
+        fake.act(cx, |ws, window, cx| ws.open_thread(&fork, window, cx));
+        cx.update_window(fake.frame, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(window.try_find("merge-back").is_some(), gives_back);
+        })
+        .unwrap();
+        fake.act(cx, |ws, window, cx| {
+            ws.open_thread(&fake.thread, window, cx)
+        });
+    }
     // The parent's own message keeps the button.
     let own = engine.thread_view(&fake.thread).unwrap().items;
     let own = own

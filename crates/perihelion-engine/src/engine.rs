@@ -1023,8 +1023,15 @@ impl Engine {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         perihelion_git::checkout_branch(&dir, branch)?;
-        self.inner.store.modify_thread(thread_id, |thread| {
-            thread.branch = Some(branch.strip_prefix("origin/").unwrap_or(branch).to_owned());
+        self.keep_branch(thread_id, branch.strip_prefix("origin/").unwrap_or(branch))
+    }
+
+    /// Notes the branch checked out from `thread_id` on the chat whose folder it is.
+    fn keep_branch(&self, thread_id: &perihelion_core::ThreadId, branch: &str) -> Result<()> {
+        let thread = self.thread_of(thread_id)?;
+        let owner = self.folder_owner(&thread)?;
+        self.inner.store.modify_thread(&owner.id, |thread| {
+            thread.branch = Some(branch.to_owned());
             thread.updated_at = now_ms();
         })?;
         Ok(())
@@ -1040,11 +1047,7 @@ impl Engine {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         perihelion_git::create_branch(&dir, name, start_point)?;
-        self.inner.store.modify_thread(thread_id, |thread| {
-            thread.branch = Some(name.to_owned());
-            thread.updated_at = now_ms();
-        })?;
-        Ok(())
+        self.keep_branch(thread_id, name)
     }
 
     /// Stages and commits all working-tree changes with `message`.

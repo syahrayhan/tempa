@@ -232,12 +232,19 @@ impl Store {
         })
     }
 
-    /// Puts the thread in another project, at that project's root.
+    /// Puts the thread, with its agent's own subagents, in another project, at
+    /// that project's root.
     pub fn move_thread(&self, id: &ThreadId, project_id: &ProjectId) -> Result<()> {
         self.with_conn(|conn| {
             let changed = conn.execute(
-                "UPDATE threads SET project_id = ?2, worktree_path = NULL, branch = NULL
-                 WHERE id = ?1",
+                "WITH RECURSIVE moved(id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT s.thread_id FROM subagents s
+                     JOIN threads t ON t.id = s.thread_id
+                     JOIN moved ON t.parent_thread_id = moved.id)
+                 UPDATE threads SET project_id = ?2, worktree_path = NULL, branch = NULL
+                 WHERE id IN (SELECT id FROM moved)",
                 params![id.as_str(), project_id.as_str()],
             )?;
             expect_changed(changed, "thread", id.as_str())
