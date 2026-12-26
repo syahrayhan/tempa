@@ -3,14 +3,15 @@
 //! copied, stored and exported stays the real text. Terminals are left as they
 //! are, as in T3 Code. macOS only: the painting lives in `vendor/gpui-pre-macos`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use gpui_kit::component::input::{EditorState, InputState, TextareaState};
-use gpui_kit::{App, BorrowAppContext as _, Context, EntityId, Font, Global, SharedString};
+use gpui_kit::{App, Context, EntityId, Font, Global, SharedString, Task};
 use memchr::memmem::Finder;
 use regex::Regex;
 
@@ -33,6 +34,8 @@ static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
 const PIECE_FROM: usize = 4;
 /// A row that holds nothing but a piece of a match, and is shorter than this,
 /// may as well be a label with the same word.
+// shortcut: such a row stays readable unless it ends a match with a digit in
+// it, so a key in a column narrower than this shows. No input is that narrow.
 const ALONE_FROM: usize = 12;
 
 /// A text that was searched whole. It is kept only when it holds matches.
@@ -77,9 +80,6 @@ impl Source {
                 let part = whole.start.max(at)..whole.end.min(end);
                 let beside = [&self.text[at..part.start], &self.text[part.end..end]];
                 let alone = !beside.concat().contains(char::is_alphanumeric);
-                // shortcut: the last row of a wrapped match without a digit
-                // stays readable when it is this short and stands alone, until
-                // inputs can say which rows are theirs.
                 let ends_a_key = part.end == whole.end
                     && self.text[whole.clone()].contains(|c: char| c.is_ascii_digit());
                 if !alone || part.len() >= ALONE_FROM || ends_a_key {
@@ -96,47 +96,13 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Texts that are drawn again and again: the one used last is at the end, and
-/// the first ones go when there are too many.
-struct Recent<K> {
-    kept: VecDeque<(K, Source)>,
-    bytes: usize,
-}
-
-impl<K> Default for Recent<K> {
-    fn default() -> Self {
-        Self {
-            kept: VecDeque::new(),
-            bytes: 0,
-        }
-    }
-}
-
-impl<K: PartialEq> Recent<K> {
-    const MOST: usize = 1024;
-    const MOST_BYTES: usize = 4 << 20;
-    /// More than fit on screen: what is visible never goes, so the search of
-    /// one visible text can't undo that of another in each draw.
-    const LEAST: usize = 64;
-
-    fn take(&mut self, key: &K) -> Option<Source> {
-        let at = self.kept.iter().rposition(|(kept, _)| kept == key)?;
-        let (_, source) = self.kept.remove(at)?;
-        self.bytes -= source.text.len();
-        Some(source)
-    }
-
-    fn put(&mut self, key: K, source: Source) {
-        self.bytes += source.text.len();
-        self.kept.push_back((key, source));
-        while self.kept.len() > Self::LEAST
-            && (self.kept.len() > Self::MOST || self.bytes > Self::MOST_BYTES)
-        {
-            if let Some((_, gone)) = self.kept.pop_front() {
-                self.bytes -= gone.text.len();
-            }
-        }
-    }
+/// What a drawn text is kept under.
+#[derive(PartialEq, Eq, Hash)]
+enum Drawn {
+    /// A message by its id: each draw notes it again.
+    Message(String),
+    /// A line laid out whole by its hash: the rows of a reply are cut from it.
+    Line(u64),
 }
 
 /// The texts found while broadcasting, in memory only. An input wraps its text
@@ -145,9 +111,11 @@ impl<K: PartialEq> Recent<K> {
 #[derive(Default)]
 struct Seen {
     inputs: HashMap<EntityId, Source>,
-    messages: Recent<String>,
-    /// Lines laid out whole, which the rows of a reply are cut from.
-    lines: Recent<u64>,
+    /// With the round each was last drawn in.
+    drawn: HashMap<Drawn, (Source, u64)>,
+    round: u64,
+    /// How much may be kept before the next round.
+    limit: usize,
 }
 
 impl Seen {
@@ -166,18 +134,41 @@ impl Seen {
 
     /// The same for a message, which each draw notes again.
     fn note_message(&mut self, id: &str, text: &str) -> bool {
-        let id = id.to_owned();
-        let before = self.messages.take(&id);
-        let (source, new) = match before {
-            Some(source) if source.hash == hash(text) => (source, false),
-            before => {
-                let source = Source::new(text);
-                let new = source.adds_to(before.as_ref());
-                (source, new)
-            }
-        };
-        self.messages.put(id, source);
+        let key = Drawn::Message(id.to_owned());
+        let before = self.drawn.get_mut(&key);
+        if let Some((source, last)) = before
+            && source.hash == hash(text)
+        {
+            *last = self.round;
+            return false;
+        }
+        let source = Source::new(text);
+        let new = source.adds_to(self.drawn.get(&key).map(|(source, _)| source));
+        self.drawn.insert(key, (source, self.round));
         new
+    }
+
+    /// Starts a new round when a lot is kept, and drops what the last one did
+    /// not draw. `true` when all has to be laid out again for that: GPUI does
+    /// not ask for a line it still holds, so only then is a line that was not
+    /// asked for again one that nothing shows.
+    fn sweep(&mut self) -> bool {
+        // One for each text and for each 4 KB of it.
+        let weight = |drawn: &HashMap<Drawn, (Source, u64)>| -> usize {
+            let sources = drawn.values();
+            sources
+                .map(|(source, _)| 1 + source.text.len() / 4096)
+                .sum()
+        };
+        if weight(&self.drawn) <= self.limit.max(1024) {
+            return false;
+        }
+        self.drawn.retain(|_, (_, last)| *last == self.round);
+        // What is on screen may be more than that; it must not start a round
+        // each time.
+        self.limit = 2 * weight(&self.drawn);
+        self.round += 1;
+        true
     }
 
     /// The byte ranges of `line` to paint over, sorted and apart.
@@ -188,15 +179,14 @@ impl Seen {
         if row.len() >= PIECE_FROM {
             let shift = line.len() - line.trim_start().len();
             let row = Finder::new(row);
-            let sources = self.inputs.values();
-            let sources = sources.chain(self.messages.kept.iter().map(|(_, source)| source));
-            for source in sources.chain(self.lines.kept.iter().map(|(_, source)| source)) {
+            let drawn = self.drawn.values().map(|(source, _)| source);
+            for source in self.inputs.values().chain(drawn) {
                 source.pieces(&row, shift, &mut found);
             }
         }
         if !source.found.is_empty() {
-            self.lines.take(&source.hash);
-            self.lines.put(source.hash, source);
+            self.drawn
+                .insert(Drawn::Line(source.hash), (source, self.round));
         }
         found.sort_by_key(|range| range.start);
         found.dedup_by(|next, kept| {
@@ -221,15 +211,20 @@ fn covered(line: &str) -> Vec<Range<usize>> {
     seen().covered(line)
 }
 
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
+
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// Set on each change, which the inputs watch.
-struct Switched;
+/// Set on each change, which the inputs watch. Holds what sweeps while on.
+#[derive(Default)]
+struct Switched {
+    _sweeps: Option<Task<()>>,
+}
 impl Global for Switched {}
 
 /// Watches every input, so that what is typed or opened is searched whole.
 pub fn install(cx: &mut App) {
-    cx.set_global(Switched);
+    cx.set_global(Switched::default());
     watch::<InputState>(cx, |input| input.value());
     watch::<TextareaState>(cx, |input| input.value());
     watch::<EditorState>(cx, |input| input.value());
@@ -269,7 +264,17 @@ pub fn apply(on: bool, cx: &mut App) {
     #[cfg(target_os = "macos")]
     gpui_macos::set_text_cover(on.then_some(covered));
     if cx.has_global::<Switched>() {
-        cx.update_global::<Switched, _>(|_, _| {});
+        let sweeps = on.then(|| {
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(SWEEP_EVERY).await;
+                    if seen().sweep() {
+                        cx.update(relayout);
+                    }
+                }
+            })
+        });
+        cx.set_global(Switched { _sweeps: sweeps });
     }
     relayout(cx);
 }
@@ -380,12 +385,26 @@ mod tests {
         let input = EntityId::from(1);
         let key = ["hf", "abcdefghij0123456789KLMNOPqrst"].join("_");
         assert!(seen.note_input(input, &format!("use {key} now")));
+        // A reply that stays on screen: its line is laid out once in a round.
+        let reply = "Set KEY to ghp_abcdefgh12345678 before you start.";
+        seen.covered(reply);
         // A log that scrolls by, and messages that were drawn once.
-        for n in 0..3_000 {
+        let mut rounds = 0;
+        for n in 0..6_000 {
             seen.covered(&format!("GET / from user{n}@example.com"));
             seen.note_message(&n.to_string(), &format!("ask user{n}@example.com"));
+            if n % 100 == 0 && seen.sweep() {
+                rounds += 1;
+                seen.covered(reply);
+            }
         }
-        assert!(seen.lines.kept.len() <= 1024 && seen.messages.kept.len() <= 1024);
+        assert!((3..20).contains(&rounds), "{rounds}");
+        assert!(seen.drawn.len() < 8_000, "{}", seen.drawn.len());
+        assert_eq!(hidden(&mut seen, "Set KEY to ghp_abcd"), ["ghp_abcd"]);
+        assert_eq!(
+            hidden(&mut seen, "efgh12345678 before you start."),
+            ["efgh12345678"]
+        );
         assert!(!seen.note_input(input, &format!("use {key} now")));
         assert_eq!(hidden(&mut seen, "use hf_abcd"), ["hf_abcd"]);
         assert_eq!(hidden(&mut seen, "efghij0123456789 "), ["efghij0123456789"]);
@@ -402,14 +421,14 @@ mod tests {
     fn texts_on_screen_are_searched_once_even_when_they_are_huge() {
         let mut seen = Seen::default();
         let huge = |n: usize| format!("a{n}@example.com {}", "word ".repeat(100_000));
-        let screen: Vec<_> = (0..20).map(huge).collect();
+        let screen: Vec<_> = (0..80).map(huge).collect();
         let mut draw = || {
             let texts = screen.iter().enumerate();
-            texts
-                .filter(|(n, text)| seen.note_message(&n.to_string(), text))
-                .count()
+            let new = texts.filter(|(n, text)| seen.note_message(&n.to_string(), text));
+            (new.count(), seen.sweep())
         };
-        assert_eq!((draw(), draw()), (20, 0));
+        assert_eq!(draw(), (80, true));
+        assert_eq!((draw(), draw()), ((0, false), (0, false)));
     }
 
     #[test]
@@ -477,6 +496,13 @@ mod tests {
         typed(window, "mail later@example.com");
         assert!(knows("later@example.com"));
         assert!(!knows("early@example.com"));
+        // What is no longer drawn goes while the mode is on.
+        for n in 0..3_000 {
+            super::covered(&format!("from user{n}@example.com"));
+        }
+        window.executor().advance_clock(super::SWEEP_EVERY * 2);
+        window.run_until_parked();
+        assert!(seen().round > 0);
         window.update(|_, cx| apply(false, cx));
         assert!(seen().inputs.is_empty());
     }

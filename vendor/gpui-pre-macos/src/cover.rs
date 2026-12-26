@@ -162,9 +162,31 @@ impl PlatformTextSystem for Covering {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn a_line_in_uncovered_fonts_alone_is_not_searched() {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        set_text_cover(Some(|_| {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        }));
+        let system = Covering::new(Arc::new(gpui::NoopTextSystem::new()));
+        let mut font = gpui::font("Any");
+        let line = |id| {
+            let runs = [FontRun { len: 4, font_id: id }];
+            system.layout_line("text", gpui::px(14.), &runs);
+            ASKED.load(Ordering::Relaxed)
+        };
+        let id = system.font_id(&font).unwrap();
+        assert_eq!(line(id), 1);
+        font.features = gpui::FontFeatures(Arc::new(vec![(UNCOVERED_FEATURE.into(), 1)]));
+        assert_eq!(line(system.font_id(&font).unwrap()), 1);
+        set_text_cover(None);
+    }
 
     #[test]
     fn a_long_line_full_of_matches_is_painted_quickly() {
