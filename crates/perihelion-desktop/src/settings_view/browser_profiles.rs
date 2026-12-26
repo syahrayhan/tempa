@@ -21,8 +21,7 @@ use perihelion_engine::{
 use super::{Look, SettingsView, setting_row};
 use crate::motion::Button;
 
-const PROFILE_LIMIT: &str =
-    "You've reached the profile limit. Delete a profile or import into an existing one.";
+const PROFILE_LIMIT: &str = "You've reached the profile limit. Delete a profile first.";
 
 #[derive(Default)]
 pub(super) struct ProfilesUi {

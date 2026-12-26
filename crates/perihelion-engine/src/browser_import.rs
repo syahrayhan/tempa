@@ -11,6 +11,12 @@ use rusqlite::{Connection, OpenFlags};
 const APPLE_EPOCH: i64 = 978_307_200;
 /// Chromium counts microseconds from 1601-01-01.
 const WEBKIT_EPOCH: i64 = 11_644_473_600;
+/// The most cookies a Safari file may list.
+const MAX_SAFARI_COOKIES: usize = 100_000;
+/// A Safari cookie record's fixed fields.
+const SAFARI_RECORD: usize = 56;
+/// An expiry past this is not a date.
+const MAX_EXPIRY: f64 = 1e11;
 /// The largest Safari cookie file read into memory.
 const MAX_SAFARI_FILE: u64 = 64 * 1024 * 1024;
 
@@ -342,7 +348,7 @@ fn read_chromium(file: &Path, key: &[u8; 16]) -> Result<ImportedCookies, String>
                 value,
                 domain,
                 path: row.get(4)?,
-                expires: (expires > 0).then_some(expires - WEBKIT_EPOCH),
+                expires: (expires > 0).then_some(expires.saturating_sub(WEBKIT_EPOCH)),
                 secure: row.get::<_, i64>(6)? != 0,
                 http_only: row.get::<_, i64>(7)? != 0,
                 same_site: match row.get::<_, i64>(8)? {
@@ -505,12 +511,33 @@ fn parse_binary_cookies(bytes: &[u8]) -> Option<Vec<ImportedCookie>> {
             Some(u32::from_le_bytes(from.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
         };
         let count = le(page, 4)?;
+        // Tag, count, one offset each, and a closing zero.
+        let table = count.checked_mul(4)?.checked_add(12)?;
+        if table > page.len() || cookies.len().saturating_add(count) > MAX_SAFARI_COOKIES {
+            return None;
+        }
+        let mut records = Vec::with_capacity(count);
         for index in 0..count {
-            let at = le(page, 8usize.checked_add(index.checked_mul(4)?)?)?;
+            let at = le(page, 8 + index * 4)?;
             let length = le(page, at)?;
-            let cookie = page.get(at..at.checked_add(length)?)?;
+            if at < table || length < SAFARI_RECORD {
+                return None;
+            }
+            records.push((at, at.checked_add(length).filter(|&end| end <= page.len())?));
+        }
+        // Records over one another would make cookies the file does not hold.
+        records.sort_unstable();
+        if records.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+            return None;
+        }
+        for (at, end) in records {
+            let cookie = &page[at..end];
             let text = |field: usize| {
-                let from = cookie.get(le(cookie, field)?..)?;
+                let at = le(cookie, field)?;
+                if at < SAFARI_RECORD || at >= cookie.len() {
+                    return None;
+                }
+                let from = &cookie[at..];
                 let end = from
                     .iter()
                     .position(|&byte| byte == 0)
@@ -527,7 +554,8 @@ fn parse_binary_cookies(bytes: &[u8]) -> Option<Vec<ImportedCookie>> {
                 value: text(28)?,
                 secure: flags & 1 != 0,
                 http_only: flags & 4 != 0,
-                expires: (expiry > 0.).then(|| expiry as i64 + APPLE_EPOCH),
+                // An expiry that is not a date leaves a session cookie.
+                expires: (expiry > 0. && expiry < MAX_EXPIRY).then(|| expiry as i64 + APPLE_EPOCH),
                 // Safari's flag is undocumented; guessing None would widen the cookie.
                 same_site: Some("Lax"),
             });
@@ -672,6 +700,29 @@ mod tests {
         assert_eq!((&*cookies[0].name, &*cookies[0].value), ("sid", "abc"));
         assert!(cookies[0].secure && cookies[0].http_only);
         assert_eq!(cookies[0].expires, Some(1_000_000_000 + APPLE_EPOCH));
+        // Where the record begins in the file: magic, page count and size, then its page.
+        let start = 12 + 16;
+        for expiry in [f64::INFINITY, f64::NAN, 1e300] {
+            let mut odd = file.clone();
+            odd[start + 40..start + 48].copy_from_slice(&expiry.to_le_bytes());
+            assert_eq!(
+                parse_binary_cookies(&odd).unwrap()[0].expires,
+                None,
+                "{expiry}"
+            );
+        }
+        // The same record listed twice overlaps itself.
+        let mut page = vec![0, 0, 1, 0];
+        page.extend(2u32.to_le_bytes());
+        page.extend(20u32.to_le_bytes());
+        page.extend(20u32.to_le_bytes());
+        page.extend(0u32.to_le_bytes());
+        page.extend(&record);
+        let mut twice = b"cook".to_vec();
+        twice.extend(1u32.to_be_bytes());
+        twice.extend((page.len() as u32).to_be_bytes());
+        twice.extend(&page);
+        assert!(parse_binary_cookies(&twice).is_none());
         assert!(parse_binary_cookies(&file[..file.len() - 3]).is_none());
         assert!(parse_binary_cookies(b"nope").is_none());
     }
