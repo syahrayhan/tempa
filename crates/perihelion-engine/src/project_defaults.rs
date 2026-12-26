@@ -127,7 +127,7 @@ fn saved_entries(
     Some((serde_json::from_value(read.into()).ok()?, kept))
 }
 
-fn project_key(id: &ProjectId) -> String {
+pub(crate) fn project_key(id: &ProjectId) -> String {
     format!("project_defaults:{id}")
 }
 

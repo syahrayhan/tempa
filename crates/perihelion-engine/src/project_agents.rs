@@ -8,6 +8,7 @@ use perihelion_core::ProjectId;
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
+use crate::project_defaults::project_key;
 use crate::settings::{AppSettings, CustomProviderConfig};
 
 /// Whether Settings turns `agent` off.
@@ -35,6 +36,13 @@ impl Engine {
             .flatten()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect()
+    }
+
+    /// Deletes what a removed project chose for itself, its MCP servers too.
+    pub(crate) fn forget_project_choices(&self, project: &ProjectId) -> Result<()> {
+        self.store().delete_setting(&key(project))?;
+        self.store().delete_setting(&project_key(project))?;
+        self.forget_project_servers(project)
     }
 
     /// The agents to choose from in a chat of `project`.
@@ -99,7 +107,51 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Isolation;
+    use crate::{EnvVar, Isolation, McpServerConfig};
+
+    #[test]
+    fn a_removed_project_takes_its_servers_their_secrets_and_its_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("one");
+        std::fs::create_dir_all(&folder).unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(&folder).unwrap().id;
+        for (name, token) in [("clean", "t0ken"), ("stuck", crate::secrets::FAIL_DELETE)] {
+            engine
+                .save_mcp_server(McpServerConfig {
+                    name: name.into(),
+                    command: "tool".into(),
+                    enabled: true,
+                    project: Some(id.to_string()),
+                    env: vec![EnvVar {
+                        name: "TOKEN".into(),
+                        value: token.into(),
+                        sensitive: true,
+                        ..EnvVar::default()
+                    }],
+                    ..McpServerConfig::default()
+                })
+                .unwrap();
+        }
+        engine.set_instance_enabled("codex", false).unwrap();
+        engine.set_project_agent(&id, "codex", true).unwrap();
+        engine
+            .set_project_agent(&id, "perihelion-demo", false)
+            .unwrap();
+        assert_eq!(engine.fake_secret_count(), 2);
+
+        engine.remove_project(&id).unwrap();
+
+        assert!(engine.projects().unwrap().is_empty());
+        for gone in [key(&id), project_key(&id)] {
+            assert!(engine.store().get_setting(&gone).unwrap().is_none());
+        }
+        // Only the server whose secret is still there stays, switched off.
+        let left = engine.settings().unwrap().mcp_servers;
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].name.as_str(), left[0].enabled), ("stuck", false));
+        assert_eq!(engine.fake_secret_count(), 1);
+    }
 
     #[test]
     fn a_project_turns_an_agent_off_or_on_without_touching_another() {

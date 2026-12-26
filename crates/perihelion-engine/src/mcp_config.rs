@@ -443,6 +443,40 @@ impl Engine {
         Ok(settings)
     }
 
+    /// Removes the servers a removed project added, with their secrets. One
+    /// whose secret cannot be removed stays listed, switched off, as the note
+    /// of what is left: removing it there tries again.
+    pub(crate) fn forget_project_servers(&self, project: &ProjectId) -> Result<()> {
+        let _secrets = self.secrets_write();
+        let own = |s: &McpServerConfig| s.project.as_deref() == Some(project.as_str());
+        let mut gone = Vec::new();
+        for server in self.settings()?.mcp_servers.iter().filter(|s| own(s)) {
+            let oauth = server.oauth.as_ref().map(|o| &o.client_secret[..]);
+            let removed = self
+                .delete_secrets(&env_scope(&server.id), &server.env)
+                .and_then(|()| self.delete_secrets(&header_scope(&server.id), &server.headers))
+                .and_then(|()| {
+                    self.delete_secrets(&oauth_scope(&server.id), oauth.unwrap_or_default())
+                })
+                .map_err(|error| error.to_string())
+                .and_then(|()| match server.url.is_empty() {
+                    true => Ok(()),
+                    false => self.sign_out_mcp(server),
+                });
+            match removed {
+                Ok(()) => gone.push(server.id.clone()),
+                Err(error) => log::warn!("MCP server {} stays listed: {error}", server.name),
+            }
+        }
+        self.update_settings(|s| {
+            s.mcp_servers.retain(|m| !gone.contains(&m.id));
+            for server in s.mcp_servers.iter_mut().filter(|m| own(m)) {
+                server.enabled = false;
+            }
+        })?;
+        Ok(())
+    }
+
     /// `server` as saved, its secrets read; references are not filled in yet.
     fn mcp_spec(&self, server: &McpServerConfig) -> std::result::Result<McpServerSpec, String> {
         let load = |scope: String, vars: &[EnvVar]| {

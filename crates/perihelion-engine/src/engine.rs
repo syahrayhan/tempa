@@ -549,6 +549,7 @@ impl Engine {
             self.forget_project_meta(project_id)?;
             let approval = crate::worktree_setup::trust_key(project_id);
             self.inner.store.delete_setting(&approval)?;
+            self.forget_project_choices(project_id)?;
             self.sweep_kept_files();
             Ok(())
         } else {
