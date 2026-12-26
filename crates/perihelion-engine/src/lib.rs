@@ -176,6 +176,7 @@ mod window_state;
 mod workspace_choice;
 mod workspace_folder;
 mod worktree_setup;
+mod worktree_tools;
 
 pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
@@ -447,6 +448,7 @@ pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,
 };
+pub use worktree_tools::MovedChat;
 
 /// Offline, text-only history archive operations used by the desktop CLI.
 pub use perihelion_store::{database_path, history_backup, is_there};

@@ -189,7 +189,11 @@ impl Workspace {
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
-        if open.running.is_some() || self.preparing.contains(&thread_id) {
+        if open.running.is_some()
+            || self.preparing.contains(&thread_id)
+            // It goes out once the chat is in its worktree.
+            || self.engine.worktree_handoff_pending(&thread_id)
+        {
             return;
         }
         let Some(item) = self.queue.pop_next(&thread_id) else {

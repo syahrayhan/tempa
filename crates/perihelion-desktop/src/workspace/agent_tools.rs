@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use super::turn::catalog_scope;
 use super::*;
+use perihelion_core::Thread;
+use perihelion_engine::WorktreeScripts;
 
 impl Workspace {
     pub(super) fn on_agent_tool(
@@ -69,6 +71,32 @@ impl Workspace {
         }
         cx.notify();
         Ok(vec![json!({"type": "text", "text": reply.to_string()})])
+    }
+
+    /// Shows the chats that moved to a worktree where they now are, runs
+    /// their setup scripts and lets their queues go.
+    pub(super) fn after_handoffs(
+        &mut self,
+        moved: Vec<(Thread, Option<WorktreeScripts>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (thread, scripts) in moved {
+            let open = (self.open.as_ref()).is_some_and(|open| open.thread.id == thread.id);
+            if open {
+                self.open_thread(&thread.id, window, cx);
+            }
+            if let Some((scripts, path)) = scripts.zip(thread.worktree_path.as_ref()) {
+                if open {
+                    self.start_setup(&scripts, window, cx);
+                } else {
+                    self.start_setup_in(&thread.id, path.into(), &scripts, window, cx);
+                }
+            }
+            if open {
+                self.dispatch_queued(window, cx);
+            }
+        }
     }
 
     /// Settings and chats as the engine now has them.

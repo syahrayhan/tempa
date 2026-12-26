@@ -40,14 +40,34 @@ impl Workspace {
                     if let Err(error) = guides.settle_delegated_tasks() {
                         log::warn!("couldn't wake a chat for its delegated tasks: {error}");
                     }
-                    guides.close_finished_chats().unwrap_or_else(|error| {
+                    let closed = guides.close_finished_chats().unwrap_or_else(|error| {
                         log::warn!("couldn't close a chat at its turn's end: {error}");
                         false
-                    })
+                    });
+                    let moved = guides.apply_worktree_handoffs().unwrap_or_else(|error| {
+                        log::warn!("couldn't move a chat to its worktree: {error}");
+                        Vec::new()
+                    });
+                    // Read here: it looks at files of the project.
+                    let moved: Vec<_> = moved
+                        .into_iter()
+                        .map(|chat| {
+                            let scripts = chat
+                                .run_setup
+                                .then(|| guides.worktree_scripts(&chat.thread).ok())
+                                .flatten();
+                            (chat.thread, scripts)
+                        })
+                        .collect();
+                    (closed, moved)
                 });
-                if closed.await
+                let (closed, moved) = closed.await;
+                if (closed || !moved.is_empty())
                     && this
-                        .update(cx, |this, _| this.reload_after_agent())
+                        .update_in(cx, |this, window, cx| {
+                            this.reload_after_agent();
+                            this.after_handoffs(moved, window, cx);
+                        })
                         .is_err()
                 {
                     break;

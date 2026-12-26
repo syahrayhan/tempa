@@ -466,3 +466,47 @@ fn a_scheduled_task_is_never_looser_than_its_maker() {
         assert!(error.contains("allows more"), "{tool}: {error}");
     }
 }
+
+#[test]
+fn a_handoff_moves_the_chat_once_its_turn_ends() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    assert_eq!(
+        setup.tool("worktree_status", json!({})).unwrap()["attached"],
+        false
+    );
+    let made = setup
+        .tool("worktree_handoff", json!({"branch": "feature/x"}))
+        .unwrap();
+    assert_eq!(made["setupScript"]["status"], "skipped");
+    let again = setup
+        .tool("worktree_handoff", json!({"branch": "feature/y"}))
+        .unwrap_err();
+    assert!(again.contains("in progress"), "{again}");
+    assert!(
+        engine.apply_worktree_handoffs().unwrap().is_empty(),
+        "running"
+    );
+
+    let run = engine
+        .store()
+        .latest_run(&setup.parent.id)
+        .unwrap()
+        .unwrap();
+    engine
+        .store()
+        .finish_run(&run.id, perihelion_core::RunStatus::Completed, 1)
+        .unwrap();
+    let moved = engine.apply_worktree_handoffs().unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].thread.branch.as_deref(), Some("feature/x"));
+    assert_eq!(
+        moved[0].thread.worktree_path.as_deref(),
+        made["worktreePath"].as_str()
+    );
+    let waiting = engine.pending_agent_requests().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].user, "it needs no leave to manage chats");
+    assert!(waiting[0].text.contains("feature/x"));
+    assert!(!engine.worktree_handoff_pending(&setup.parent.id));
+}

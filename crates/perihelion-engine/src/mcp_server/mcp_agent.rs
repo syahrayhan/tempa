@@ -255,5 +255,36 @@ fn all() -> Vec<Value> {
             json!({"scheduledTaskId": id()}),
             &["scheduledTaskId"],
         ),
+        tool(
+            "worktree_status",
+            true,
+            "Report this chat's worktree: attached or not, path, branch, project root, and the `startFromOrigin` default. Check before `worktree_handoff`.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "worktree_list",
+            true,
+            "List branch refs and checkout paths for a chat's workspace. Omit `chat_id` for this chat.",
+            json!({
+                "chat_id": id(), "query": id(),
+                "cursor": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "refKind": {"type": "string", "enum": ["all", "local", "remote"]},
+            }),
+            &[],
+        ),
+        tool(
+            "worktree_handoff",
+            false,
+            "Move THIS chat to a new git worktree and branch. Runs setup by default. Call last in your turn. The next turn resumes the task there automatically. Uncommitted changes stay behind. For a separate agent, use `delegate_task` with `isolation:'worktree'`. Fails if already in a worktree.",
+            json!({
+                "branch": id(),
+                "baseRef": text("Default: checked-out branch."),
+                "startFromOrigin": {"type": "boolean", "description": "True: fetch, start from the remote ref; check `startedFromOrigin`. Default: the project's setting."},
+                "runSetupScript": {"type": "boolean", "description": "Default true."},
+            }),
+            &["branch"],
+        ),
     ]
 }
