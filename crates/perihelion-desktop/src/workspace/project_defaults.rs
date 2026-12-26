@@ -31,7 +31,10 @@ impl Editor {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
-        let renamed = owner.read(cx).engine.rename_project(&self.project.id, &typed);
+        let renamed = owner
+            .read(cx)
+            .engine
+            .rename_project(&self.project.id, &typed);
         match renamed {
             Ok(()) => {
                 self.project.name = typed;
@@ -196,16 +199,15 @@ impl Workspace {
                 }
             });
             let name = cx.new(|cx| InputState::new(window, cx));
-            name.update(cx, |name, cx| name.set_value(project.name.clone(), window, cx));
-            let named = cx.subscribe_in(
-                &name,
-                window,
-                |this: &mut Editor, _, event, window, cx| {
+            name.update(cx, |name, cx| {
+                name.set_value(project.name.clone(), window, cx)
+            });
+            let named =
+                cx.subscribe_in(&name, window, |this: &mut Editor, _, event, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         this.rename(window, cx);
                     }
-                },
-            );
+                });
             Editor {
                 name,
                 _named: named,
@@ -588,7 +590,11 @@ mod tests {
             })
             .unwrap();
             cx.run_until_parked();
-            assert_eq!(engine.projects().unwrap()[0].name, "Storefront", "{typed:?}");
+            assert_eq!(
+                engine.projects().unwrap()[0].name,
+                "Storefront",
+                "{typed:?}"
+            );
         }
     }
 

@@ -849,7 +849,12 @@ impl PrView {
                             .child(format!("-{deletions}")),
                     )
                     .when(changed, |this| {
-                        this.child(div().flex_none().text_color(palette.warning).child("Changed"))
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_color(palette.warning)
+                                .child("Changed"),
+                        )
                     })
                     .child(
                         Button::new(SharedString::from(format!("pr-viewed:{path}")))

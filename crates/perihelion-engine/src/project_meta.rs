@@ -205,7 +205,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let id = engine.add_project(folder.path()).unwrap().id;
         engine.rename_project(&id, "  Storefront  ").unwrap();
-        assert_eq!(engine.add_project(folder.path()).unwrap().name, "Storefront");
+        assert_eq!(
+            engine.add_project(folder.path()).unwrap().name,
+            "Storefront"
+        );
         assert!(engine.rename_project(&id, "   ").is_err());
         assert!(engine.rename_project(&id, "two\nlines").is_err());
         assert_eq!(engine.projects().unwrap()[0].name, "Storefront");
