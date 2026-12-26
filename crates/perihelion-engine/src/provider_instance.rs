@@ -206,7 +206,7 @@ impl Engine {
                 .filter(|v| v.keep_saved && v.value.is_empty())
             {
                 if let Some(saved) = shown.iter().find(|o| o.sensitive && o.name == var.name) {
-                    let loaded = self.load_vars(&scope(owner), std::slice::from_ref(saved))?;
+                    let loaded = self.saved_vars(&scope(owner), std::slice::from_ref(saved))?;
                     var.value = loaded
                         .into_iter()
                         .next()
@@ -427,8 +427,8 @@ impl Engine {
                 .collect()
         };
         if shape(own) != shape(&theirs)
-            || self.load_vars(&scope(instance), own)?
-                != self.load_vars(&scope(provider), &theirs)?
+            || self.saved_vars(&scope(instance), own)?
+                != self.saved_vars(&scope(provider), &theirs)?
         {
             return Ok(());
         }

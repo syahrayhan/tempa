@@ -129,6 +129,7 @@ mod schedule;
 mod scheduled_tasks;
 mod scratch;
 mod secret_keys;
+mod secret_provider;
 mod secret_requests;
 mod secrets;
 mod settings;
@@ -213,6 +214,7 @@ pub use provider_instance::{
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+pub use secret_provider::{SecretProvider, is_secret_reference};
 pub use secrets::EnvVar;
 pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};

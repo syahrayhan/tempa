@@ -378,9 +378,19 @@ impl Engine {
         Ok(())
     }
 
-    /// The `(name, value)` pairs behind `vars`, secrets filled in. Only for
-    /// handing to an agent: never save or log the result.
+    /// The `(name, value)` pairs behind `vars`, secrets filled in and
+    /// references read. Only for handing to an agent: never save or log the
+    /// result.
     pub(crate) fn load_vars(&self, scope: &str, vars: &[EnvVar]) -> Result<Vec<(String, String)>> {
+        self.saved_vars(scope, vars)?
+            .into_iter()
+            .map(|(name, value)| Ok((name, self.resolve_secret(value)?)))
+            .collect()
+    }
+
+    /// [`Engine::load_vars`] with references left as saved, for copying and
+    /// comparing rows.
+    pub(crate) fn saved_vars(&self, scope: &str, vars: &[EnvVar]) -> Result<Vec<(String, String)>> {
         vars.iter()
             .map(|var| {
                 if !var.sensitive {

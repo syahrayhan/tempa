@@ -922,6 +922,8 @@ pub struct AppSettings {
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
     /// One row per GitHub host with a saved token; see [`Engine::set_github_token`].
     pub github_tokens: Vec<crate::EnvVar>,
+    /// The 1Password account `op://` references are read from.
+    pub secret_provider: Option<crate::SecretProvider>,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// Per provider scope; see [`Engine::set_instance`].
@@ -1099,6 +1101,7 @@ impl Default for AppSettings {
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
+            secret_provider: None,
             github_logins: BTreeMap::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),

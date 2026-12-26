@@ -51,6 +51,7 @@ pub(crate) struct Inner {
     /// Sessions that began with an agent command and so have no preamble yet.
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
+    pub(crate) onepassword: Mutex<crate::secret_provider::OnePassword>,
     pub(crate) secrets: crate::secrets::Secrets,
     /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
@@ -382,6 +383,10 @@ impl Engine {
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
+                onepassword: Mutex::new(match &secrets {
+                    Secrets::Keychain => crate::secret_provider::OnePassword::real(),
+                    Secrets::Memory(_) => Default::default(),
+                }),
                 secrets,
                 writer_clis: Mutex::default(),
                 task_owner: OnceLock::new(),
