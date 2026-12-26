@@ -27,7 +27,7 @@ fn asked(cx: &mut TestAppContext) -> Fake {
 
 fn asked_by(cx: &mut TestAppContext, agent: &str) -> Fake {
     let fake = Fake::with_agent(cx, agent);
-    cx.update(|app| crate::workspace::init(app));
+    cx.update(crate::workspace::init);
     let target = TurnTarget {
         thread_id: fake.thread.clone(),
         workdir: fake.folder.path().into(),

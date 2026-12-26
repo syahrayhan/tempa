@@ -210,7 +210,7 @@ fn files_of_an_answer_go_with_the_messages_and_the_chat() {
     };
     asked.recorder.close_question(&asked.request, outcome);
     let record = QuestionRecord::of(&asked.question_item()).unwrap();
-    assert_eq!(record.entries[0].files, [copy.clone()]);
+    assert_eq!(record.entries[0].files, std::slice::from_ref(&copy));
     asked.finish();
 
     // Rewinding past the message takes them; the user's own file stays.

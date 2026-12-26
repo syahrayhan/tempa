@@ -3,6 +3,7 @@
 //! the composer's own, and hands the answers to its owner once.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -520,7 +521,7 @@ impl QuestionCard {
         }
         let ix = self.current;
         let key = (window.window_handle().window_id(), ix);
-        if !self.fields.contains_key(&key) {
+        if let Entry::Vacant(slot) = self.fields.entry(key) {
             let entry = if secret {
                 let input = cx.new(|cx| {
                     InputState::new(window, cx)
@@ -553,7 +554,7 @@ impl QuestionCard {
                 shows: String::new(),
                 _typing: typing,
             };
-            self.fields.insert(key, drawn);
+            slot.insert(drawn);
         }
         let drawn = self.fields.get_mut(&key)?;
         // Another window, or a pick, changed the draft. What the user is typing
