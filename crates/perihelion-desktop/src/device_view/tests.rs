@@ -20,7 +20,7 @@ fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let requests = seen.clone();
     std::thread::spawn(move || {
-        let mut booted = false;
+        let (mut booted, mut closed) = (false, false);
         for mut stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(&mut stream);
             let mut first = String::new();
@@ -32,7 +32,8 @@ fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
                 }
                 line.clear();
             }
-            let _ = reader.read_exact(&mut vec![0; length]);
+            let mut sent = vec![0; length];
+            let _ = reader.read_exact(&mut sent);
             if first.starts_with("POST /api/devices/boot") {
                 booted = true;
             }
@@ -42,7 +43,17 @@ fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
                 booted = false;
             }
             requests.lock().unwrap().push(first.trim().to_owned());
-            let body = if first.starts_with("GET /api/devices") {
+            if first.starts_with("POST /vendor/serve-emu/api/fold") {
+                closed = String::from_utf8_lossy(&sent).contains("closed");
+            }
+            let mut status = "200 OK";
+            let body = if first.contains("api/fold?device=broken") && first.starts_with("POST") {
+                status = "500 Broken";
+                r#"{"error":"no hinge sensor"}"#.into()
+            } else if first.contains("api/fold") {
+                let posture = if closed { "closed" } else { "opened" };
+                format!(r#"{{"ok":true,"fold":{{"supported":true,"posture":"{posture}"}}}}"#)
+            } else if first.starts_with("GET /api/devices") {
                 format!(
                     r#"{{"simulators":[{{"id":"AAA","name":"Fixture","version":"iOS 27.0","platform":"ios","booted":{booted},"physical":false}}],"emulators":[]}}"#
                 )
@@ -51,7 +62,7 @@ fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
             };
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -422,4 +433,44 @@ fn the_tools_drawer_shows_what_the_device_has(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!std::fs::exists(bin.join("calls")).unwrap(), "{}", calls());
+}
+
+#[gpui_kit::test]
+fn a_foldable_emulator_folds_unfolds_and_says_why_not(cx: &mut TestAppContext) {
+    let h = harness(cx, true);
+    let emulator = |id: &str| Device {
+        id: id.into(),
+        name: "Fold".into(),
+        version: "Android 16".into(),
+        platform: perihelion_engine::Platform::Android,
+        booted: true,
+        physical: false,
+    };
+    let show = |cx: &mut TestAppContext, id: &str| {
+        h.view.update(cx, |view, cx| {
+            view.forget_device();
+            view.device = Some(emulator(id));
+            view.read_fold(cx);
+        });
+        cx.run_until_parked();
+    };
+    let closed = |cx: &mut TestAppContext| {
+        h.view
+            .read_with(cx, |view, _| view.hinge.fold.and_then(|fold| fold.closed))
+    };
+    show(cx, "emulator-5554");
+    assert_eq!(closed(cx), Some(false));
+    h.click(cx, "device-fold");
+    assert_eq!(closed(cx), Some(true));
+    h.click(cx, "device-unfold");
+    assert_eq!(closed(cx), Some(false));
+    show(cx, "broken");
+    h.click(cx, "device-fold");
+    assert_eq!(closed(cx), Some(false));
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.status.clone()),
+        Some(("no hinge sensor".into(), true))
+    );
+    h.view.update(cx, |view, _| view.forget_device());
+    assert!(h.view.read_with(cx, |view, _| view.hinge.fold.is_none()));
 }

@@ -109,6 +109,7 @@ function sized(width, height) {
   if (width === frame.width && height === frame.height) return;
   frame = { width, height };
   layout();
+  if (!ios && window.ipc) window.ipc.postMessage(JSON.stringify({ kind: "resized" }));
 }
 new ResizeObserver(layout).observe(area);
 

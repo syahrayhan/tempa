@@ -29,7 +29,7 @@ pub use capture::clear_screenshot_files;
 pub use host::{AndroidSdk, Env, HostReport};
 pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
 pub use tools::{
-    ColorFilter, Decision, DeviceAction, DeviceDetail, DeviceEventLine, DeviceSettings,
+    ColorFilter, Decision, DeviceAction, DeviceDetail, DeviceEventLine, DeviceSettings, Fold,
     Orientation, Permission, ScreenFrame, TextSize, Toggle,
 };
 

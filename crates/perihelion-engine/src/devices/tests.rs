@@ -1018,3 +1018,48 @@ fn reads_the_app_in_front_the_frames_and_the_events_from_the_hub() {
             .all(|request| request.ends_with("|auth") && request.starts_with("GET "))
     );
 }
+
+#[test]
+fn reads_and_moves_the_hinge_of_a_foldable() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Devices::with_env(dir.path(), env(dir.path()));
+    let fold = |posture: &str| {
+        format!(r#"{{"ok":true,"fold":{{"supported":true,"posture":{posture},"hingeAngle":90}}}}"#)
+    };
+    let (port, seen) = fake_hub(move |request| {
+        if request.contains("device=broken") {
+            (500, r#"{"error":"no hinge sensor"}"#.to_owned())
+        } else if request.contains("device=silent") {
+            (502, "gateway".to_owned())
+        } else if request.contains("device=odd") {
+            (200, r#"{"ok":true}"#.to_owned())
+        } else if request.starts_with("POST") {
+            (200, fold(r#""closed""#))
+        } else {
+            (200, fold(r#""half_opened""#))
+        }
+    });
+    devices.attach(port, "secret");
+    let device = |id: &str| Device {
+        id: id.into(),
+        ..android()
+    };
+    let read = devices.fold(&android(), None).unwrap();
+    assert!(read.supported);
+    assert_eq!(read.closed, None);
+    let moved = devices.fold(&android(), Some(true)).unwrap();
+    assert_eq!(moved.closed, Some(true));
+    let refused = |id: &str| devices.fold(&device(id), Some(false)).unwrap_err();
+    assert_eq!(refused("broken"), "no hinge sensor");
+    assert_eq!(refused("silent"), "Fold command failed (502).");
+    assert_eq!(refused("odd"), "Unexpected Android fold response.");
+    assert!(devices.fold(&device("a&b"), None).is_err());
+    let seen = seen.lock().unwrap();
+    let path = "/vendor/serve-emu/api/fold?device=emulator-5554";
+    assert_eq!(seen[0], format!("GET {path} |auth"));
+    assert_eq!(
+        seen[1],
+        format!(r#"POST {path} {{"posture":"closed"}}|auth"#)
+    );
+    assert_eq!(seen.len(), 5, "an odd id never reaches the hub");
+}

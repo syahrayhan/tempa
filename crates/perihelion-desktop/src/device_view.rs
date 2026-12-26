@@ -33,6 +33,7 @@ use perihelion_engine::{
 use crate::motion::{Button, Surface};
 use crate::theme;
 
+mod fold;
 mod tools;
 
 /// The video page. It gets the hub's address and token from an init script.
@@ -58,6 +59,13 @@ pub enum DeviceEvent {
 struct Shot {
     path: PathBuf,
     image: Arc<Image>,
+}
+
+/// What the video page says.
+enum FromPage {
+    Reconnect,
+    /// The stream has a new size, as after folding.
+    Resized,
 }
 
 pub struct DeviceView {
@@ -92,8 +100,9 @@ pub struct DeviceView {
     /// Element frames are drawn over the screen.
     frames_on: bool,
     frames_poll: Task<()>,
+    hinge: fold::Hinge,
     /// The page asked for a new connection.
-    reconnects: Sender<()>,
+    from_page: Sender<FromPage>,
     _listen: Task<()>,
     _task: Task<()>,
 }
@@ -121,10 +130,14 @@ impl DeviceView {
         screenshot_dir: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (reconnects, asked) = async_channel::unbounded();
+        let (from_page, asked) = async_channel::unbounded();
         let listen = cx.spawn(async move |this, cx| {
-            while asked.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.reconnect(cx)).is_err() {
+            while let Ok(asked) = asked.recv().await {
+                let heard = this.update(cx, |this, cx| match asked {
+                    FromPage::Reconnect => this.reconnect(cx),
+                    FromPage::Resized => this.read_fold(cx),
+                });
+                if heard.is_err() {
                     break;
                 }
             }
@@ -152,7 +165,8 @@ impl DeviceView {
             wide: false,
             frames_on: false,
             frames_poll: Task::ready(()),
-            reconnects,
+            hinge: fold::Hinge::default(),
+            from_page,
             _listen: listen,
             _task: Task::ready(()),
         }
@@ -225,7 +239,7 @@ impl DeviceView {
             self.device = None;
             self.busy = None;
             self._task = Task::ready(());
-            self.close_tools();
+            self.forget_device();
             self.drop_page();
         } else if !was_set_up && self.set_up() {
             self.refresh(cx);
@@ -332,11 +346,12 @@ impl DeviceView {
             },
             |this, device, cx| {
                 cx.emit(DeviceEvent::Opened(device.id.clone()));
-                this.close_tools();
+                this.forget_device();
                 this.drop_page();
                 this.shot = None;
                 this.landscape = false;
                 this.device = Some(device);
+                this.read_fold(cx);
             },
         );
     }
@@ -353,7 +368,7 @@ impl DeviceView {
             |this, listing, cx| {
                 this.listing = listing;
                 if this.device.take().is_some() {
-                    this.close_tools();
+                    this.forget_device();
                     this.drop_page();
                     cx.emit(DeviceEvent::Close);
                 }
@@ -460,11 +475,12 @@ impl DeviceView {
         let _ = (script, cx);
     }
 
-    /// Closes the drawer and ends what it was waiting for.
-    fn close_tools(&mut self) {
+    /// Closes the drawer and ends what it and the hinge were waiting for.
+    fn forget_device(&mut self) {
         self.drawer = None;
         self.frames_on = false;
         self.frames_poll = Task::ready(());
+        self.hinge = fold::Hinge::default();
     }
 
     fn drop_page(&mut self) {
@@ -511,15 +527,18 @@ impl DeviceView {
             "bg": css(cx.theme().background),
             "fg": css(cx.theme().foreground),
         });
-        let reconnects = self.reconnects.clone();
+        let from_page = self.from_page.clone();
         let only = url.clone();
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
             .with_accept_first_mouse(true)
             .with_initialization_script(format!("window.perihelionDevice = {config};"))
             .with_ipc_handler(move |request| {
-                if request.body().contains("\"reconnect\"") {
-                    let _ = reconnects.try_send(());
+                let body = request.body();
+                if body.contains("\"reconnect\"") {
+                    let _ = from_page.try_send(FromPage::Reconnect);
+                } else if body.contains("\"resized\"") {
+                    let _ = from_page.try_send(FromPage::Resized);
                 }
             })
             .with_navigation_handler(move |to| to == only)
@@ -652,7 +671,7 @@ impl DeviceView {
                 .into_any_element();
         };
         let android = device.platform == Platform::Android;
-        header
+        let header = header
             .child(self.tool(
                 "device-home",
                 IconName::House,
@@ -687,7 +706,8 @@ impl DeviceView {
                 idle && (WEB_VIEW || android),
                 Self::rotate,
                 cx,
-            ))
+            ));
+        self.fold_buttons(header, cx)
             .child(
                 self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
                     .selected(self.drawer.is_some())

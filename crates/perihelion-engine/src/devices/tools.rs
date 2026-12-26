@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -19,8 +19,18 @@ const ADB_DEADLINE: Duration = Duration::from_secs(10);
 /// The first `simctl spawn` after a boot is slow.
 const SIMCTL_DEADLINE: Duration = Duration::from_secs(20);
 const HUB_DEADLINE: Duration = Duration::from_secs(5);
+/// The hinge moves before the emulator answers.
+const FOLD_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_FRAMES: usize = 500;
 const MAX_EVENTS: usize = 100;
+
+/// A foldable emulator's hinge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub supported: bool,
+    /// `None` while it is at neither end, or unknown.
+    pub closed: Option<bool>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextSize {
@@ -913,5 +923,48 @@ impl Devices {
                 }
             })
             .collect())
+    }
+
+    /// Reads an Android device's hinge, or folds (`Some(true)`) or unfolds it.
+    pub fn fold(&self, device: &Device, close: Option<bool>) -> Result<Fold, String> {
+        let id = segment(&device.id)?;
+        let path = format!("/vendor/serve-emu/api/fold?device={id}");
+        let body = close
+            .map(|close| json!({ "posture": if close { "closed" } else { "opened" } }).to_string());
+        let hub = self.running()?;
+        let started = Instant::now();
+        let answer = http::request(
+            hub.port,
+            if body.is_some() { "POST" } else { "GET" },
+            &path,
+            Some(&hub.token),
+            body.as_deref(),
+            FOLD_DEADLINE,
+        )
+        .map_err(|error| {
+            if started.elapsed() >= FOLD_DEADLINE {
+                "Fold command timed out.".into()
+            } else {
+                error
+            }
+        })?;
+        let value: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+        if !(200..300).contains(&answer.status) {
+            return Err(value["error"].as_str().map_or_else(
+                || format!("Fold command failed ({}).", answer.status),
+                |error| error.chars().take(500).collect(),
+            ));
+        }
+        match value["fold"]["supported"].as_bool() {
+            Some(supported) if value["ok"] == true => Ok(Fold {
+                supported,
+                closed: match value["fold"]["posture"].as_str() {
+                    Some("closed") => Some(true),
+                    Some("opened") => Some(false),
+                    _ => None,
+                },
+            }),
+            _ => Err("Unexpected Android fold response.".into()),
+        }
     }
 }
