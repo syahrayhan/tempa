@@ -87,7 +87,21 @@ impl Workspace {
         revert: Revert,
         cx: &mut Context<Self>,
     ) {
-        let round = self.undo.push(verb, revert);
+        self.offer_undos(verb, [revert], cx);
+    }
+
+    /// [`Self::offer_undo`] for several changes made at once.
+    pub(super) fn offer_undos(
+        &mut self,
+        verb: &'static str,
+        reverts: impl IntoIterator<Item = Revert>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut round = None;
+        for revert in reverts {
+            round = Some(self.undo.push(verb, revert));
+        }
+        let Some(round) = round else { return };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |this, cx| {
@@ -108,14 +122,23 @@ impl Workspace {
     pub(super) fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reverts = std::mem::take(&mut self.undo.reverts);
         // Newest first, so each chat goes back to where it was before.
+        let places: Vec<_> = reverts
+            .iter()
+            .rev()
+            .filter_map(|revert| match revert {
+                Revert::Place(id, place) => Some((id.as_str(), *place)),
+                _ => None,
+            })
+            .collect();
+        if !places.is_empty() {
+            match self.engine.restore_placements(&places) {
+                Ok(settings) => self.settings = settings,
+                Err(error) => self.fail("Couldn't undo", error),
+            }
+        }
         for revert in reverts.into_iter().rev() {
             match revert {
-                Revert::Place(id, place) => {
-                    match self.engine.restore_placement(id.as_str(), place) {
-                        Ok(settings) => self.settings = settings,
-                        Err(error) => self.fail("Couldn't undo", error),
-                    }
-                }
+                Revert::Place(..) => {}
                 Revert::Draft(id, draft) => self.recover_draft(&id, *draft, window, cx),
                 Revert::Archive(id, was_open, status, updated_at) => {
                     match self.engine.undo_archive(&id, status, updated_at) {

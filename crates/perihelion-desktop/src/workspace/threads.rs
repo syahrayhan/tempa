@@ -488,27 +488,55 @@ impl Workspace {
         settled: bool,
         cx: &mut Context<Self>,
     ) {
-        let before = self.settings.placement(thread_id.as_str());
-        let onward = settled.then(|| self.onward(thread_id, true)).flatten();
-        if settled {
-            self.engine.unwatch_all(thread_id);
-        }
-        match self.engine.settle_threads(&[thread_id.as_str()], settled) {
-            Ok(settings) => {
-                self.settings = settings;
-                if settled {
-                    let revert = undo::Revert::Place(thread_id.clone(), before);
-                    self.offer_undo("Settled", revert, cx);
-                } else {
-                    self.undo.forget(thread_id);
+        self.settle_all(std::slice::from_ref(thread_id), settled, cx);
+    }
+
+    /// [`Self::settle_thread`] for several chats, with one Undo for all.
+    pub(super) fn settle_all(&mut self, ids: &[ThreadId], settled: bool, cx: &mut Context<Self>) {
+        for group in self.open_last(ids) {
+            // Asked once the others moved, so it does not lead to one of them.
+            let onward = settled.then(|| self.onward(&group[0], true)).flatten();
+            let mut sidebar = self.settings.clone();
+            let reverts: Vec<_> = group
+                .iter()
+                .map(|id| {
+                    if settled {
+                        self.engine.unwatch_all(id);
+                    }
+                    let before = sidebar.placement(id.as_str());
+                    // Settling unpins, so the next chat's place among the pins moves up.
+                    sidebar.pinned_threads.retain(|other| other != id.as_str());
+                    undo::Revert::Place(id.clone(), before)
+                })
+                .collect();
+            let listed: Vec<_> = group.iter().map(|id| id.as_str()).collect();
+            match self.engine.settle_threads(&listed, settled) {
+                Ok(settings) => {
+                    self.settings = settings;
+                    if settled {
+                        self.offer_undos("Settled", reverts, cx);
+                    } else {
+                        group.iter().for_each(|id| self.undo.forget(id));
+                    }
+                    if let Some(onward) = onward {
+                        self.go_onward(onward, cx);
+                    }
                 }
-                if let Some(onward) = onward {
-                    self.go_onward(onward, cx);
-                }
+                Err(error) => self.fail("Couldn't settle the thread", error),
             }
-            Err(error) => self.fail("Couldn't settle the thread", error),
         }
         cx.notify();
+    }
+
+    /// `ids` in two goes, the chat on screen on its own at the end.
+    pub(super) fn open_last(&self, ids: &[ThreadId]) -> Vec<Vec<ThreadId>> {
+        let open = self.open.as_ref().map(|open| &open.thread.id);
+        let (shown, others): (Vec<_>, Vec<_>) =
+            ids.iter().cloned().partition(|id| Some(id) == open);
+        [others, shown]
+            .into_iter()
+            .filter(|group| !group.is_empty())
+            .collect()
     }
 
     /// Keeps the window title on the open chat and what it is doing, whether
@@ -784,19 +812,57 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let removal = match self.start_removal(thread_id, delete, window, cx) {
+            Ok(removal) => removal,
+            Err(refused) => {
+                self.notice = refused.or_else(|| self.notice.take());
+                cx.notify();
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = removal.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Some(said)) => this.notice = Some(said.into()),
+                    Ok(None) => {}
+                    Err(error) => {
+                        let what = if delete {
+                            "Couldn't delete the thread"
+                        } else {
+                            "Couldn't archive the thread"
+                        };
+                        this.fail(what, error)
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// [`Self::remove_thread`] for a caller that says what came of it: the note
+    /// about what stays on disk, or why it failed. `Err` when it did not start,
+    /// with the reason unless it was said already.
+    pub(super) fn start_removal(
+        &mut self,
+        thread_id: ThreadId,
+        delete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<gpui_kit::Task<Result<Option<String>, String>>, Option<SharedString>> {
         let busy = self.preparing.contains(&thread_id)
             || self
                 .live
                 .values()
                 .any(|live| live.thread_id == thread_id && live.recorder.is_some());
         if busy {
-            self.notice = Some("Stop the agent before removing this thread.".into());
-            cx.notify();
-            return;
+            return Err(Some("Stop the agent before removing this thread.".into()));
         }
         // Nothing works in the folders that go, nor starts there meanwhile.
         let hold = match delete.then(|| self.hold_worktrees_of(&thread_id, cx)) {
-            Some(None) => return,
+            // Why is in `notice`, or was shown as an error.
+            Some(None) => return Err(self.notice.take()),
             hold => hold.flatten(),
         };
         // A folder another chat shares was not taken, so it stays, also when
@@ -808,7 +874,7 @@ impl Workspace {
             .open
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
-        cx.spawn_in(window, async move |this, cx| {
+        Ok(cx.spawn_in(window, async move |this, cx| {
             let (before, note, warned, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
@@ -833,16 +899,13 @@ impl Workspace {
             if let Some(hold) = hold {
                 hold.release(cx);
             }
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
+            this.update_in(cx, |this, window, cx| {
+                let outcome = match result {
                     Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
                         let said = sidebar::after_delete(note, &kept);
                         let said: Vec<_> = said.into_iter().chain(warned).collect();
-                        if !said.is_empty() {
-                            this.notice = Some(said.join(" ").into());
-                        }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
@@ -856,21 +919,16 @@ impl Workspace {
                             );
                             this.offer_undo("Archived", revert, cx);
                         }
+                        Ok((!said.is_empty()).then(|| said.join(" ")))
                     }
-                    Err(error) => this.fail(
-                        if delete {
-                            "Couldn't delete the thread"
-                        } else {
-                            "Couldn't archive the thread"
-                        },
-                        error,
-                    ),
-                }
+                    Err(error) => Err(error.to_string()),
+                };
                 this.sync_archived(cx);
                 cx.notify();
-            });
-        })
-        .detach();
+                outcome
+            })
+            .unwrap_or(Ok(None))
+        }))
     }
 
     pub(super) fn thread_removed(
