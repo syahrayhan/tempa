@@ -444,6 +444,7 @@ impl Engine {
             }
         }
         add("GitHub", &settings.github_tokens);
+        add("OpenTelemetry export", &settings.otlp.headers);
         for source in &settings.usage.limit_sources {
             add(
                 &format!("Usage provider {}", source.name()),

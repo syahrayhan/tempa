@@ -431,7 +431,7 @@ impl Group {
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
-                "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
+                "local diagnostics operations performance copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
             ),
             Self::Labs => (
                 SettingsTab::Labs,
@@ -656,7 +656,12 @@ impl Group {
             Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
-            Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::Diagnostics => &[
+                "Export to an OpenTelemetry receiver",
+                "Receiver endpoint",
+                "Receiver headers",
+                "Collect local operation diagnostics",
+            ],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
                 "Version",

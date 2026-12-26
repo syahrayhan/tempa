@@ -191,6 +191,7 @@ impl SettingsView {
                 .rounded(look.radius).bg(look.surface).p_3().font_family(look.mono.clone())
                 .text_xs().text_color(look.muted)
                 .child(summary.map(DiagnosticSummary::redacted_text).unwrap_or_else(|| if busy { "Loading local diagnostic summary…".into() } else { "Refresh to view the redacted summary.".into() })))
+            .child(card(look, self.otlp_rows(look, cx)))
             .into_any_element();
         section_with_action(look, Group::Diagnostics.title(), None, body)
     }

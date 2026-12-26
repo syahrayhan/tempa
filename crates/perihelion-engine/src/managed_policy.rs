@@ -52,13 +52,14 @@ const MAX_BYTES: u64 = 256 * 1024;
 const USER_SET_KEY: &str = "managed_policy_user_set";
 /// Kept by their own methods, with secrets, so no policy value could be laid
 /// over them.
-const NOT_MANAGEABLE: [&str; 6] = [
+const NOT_MANAGEABLE: [&str; 7] = [
     "mcp_servers",
     "provider_env",
     "text_generators",
     "github_tokens",
     "github_logins",
     "secret_provider",
+    "otlp",
 ];
 
 #[derive(Clone, Debug, Deserialize)]

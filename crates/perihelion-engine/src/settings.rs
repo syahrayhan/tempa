@@ -574,6 +574,7 @@ pub fn merge_settings(
             || key == "text_generators"
             || key == "github_tokens"
             || key == "secret_provider"
+            || key == "otlp"
             || key == "github_logins"
         {
             continue;
@@ -928,6 +929,8 @@ pub struct AppSettings {
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
     pub managed_launch: bool,
+    /// Where the local diagnostics are also sent; see [`Engine::set_otlp_export`].
+    pub otlp: crate::diagnostics::OtlpExport,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// Per provider scope; see [`Engine::set_instance`].
@@ -1107,6 +1110,7 @@ impl Default for AppSettings {
             github_tokens: Vec::new(),
             secret_provider: None,
             managed_launch: false,
+            otlp: Default::default(),
             github_logins: BTreeMap::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),

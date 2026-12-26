@@ -18,6 +18,7 @@ mod mcp;
 mod navigation;
 mod navigation_entries;
 mod new_projects;
+mod otlp;
 mod outside_agents;
 mod pages;
 mod palette;
@@ -595,6 +596,7 @@ pub struct SettingsView {
     command_line: command_line::CommandLine,
     outside: outside_agents::OutsideAgents,
     secrets: secrets::SecretsPage,
+    otlp: otlp::OtlpRows,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -674,6 +676,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut settings = engine.settings().unwrap_or_default();
+        let otlp_endpoint = settings.otlp.endpoint.clone();
         let saved_settings = settings.clone();
         // Not in `saved_settings`: what the launch could not save goes out with the next save.
         theme::update_older_settings(&engine, &mut settings);
@@ -902,6 +905,7 @@ impl SettingsView {
             command_line: Default::default(),
             outside: outside_agents::OutsideAgents::new(window, cx),
             secrets: secrets::SecretsPage::new(window, cx),
+            otlp: otlp::OtlpRows::new(&otlp_endpoint, window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
