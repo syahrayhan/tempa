@@ -740,9 +740,6 @@ impl Workspace {
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
-        if !settings.queue_follow_ups {
-            self.queue.clear();
-        }
         self.transcript_scroll.remeasure();
         let fetched_every = perihelion_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
@@ -1260,7 +1257,7 @@ impl Workspace {
     pub(super) fn save_memory(
         &mut self,
         text: String,
-        restore_composer: Option<String>,
+        restore_composer: Option<(String, Vec<references::ChatReference>)>,
         clear_panel_input: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1301,9 +1298,8 @@ impl Workspace {
                         this.refresh_side_data(cx);
                     }
                     Err(error) => {
-                        if let Some(text) = restore_composer {
-                            this.composer
-                                .update(cx, |state, cx| state.set_value(text, window, cx));
+                        if let Some((text, cites)) = restore_composer {
+                            this.write_with_cites(text, cites, window, cx);
                         }
                         if let Some(text) = restore_panel {
                             this.memory_text

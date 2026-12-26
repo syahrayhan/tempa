@@ -647,6 +647,8 @@ pub struct AppSettings {
     pub chat_width: u16,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
+    /// The effort in the composer as bars rather than its name.
+    pub effort_bars: bool,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
     pub file_view: FileViewSettings,
@@ -701,6 +703,14 @@ pub struct AppSettings {
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
+    /// "Open file links in": the side panel, else a dialog over the chat.
+    pub open_file_links_in_panel: bool,
+    /// Offer skills in the `/` menu too; `$` always does.
+    pub show_skills_in_slash_menu: bool,
+    /// Scale attached pictures to at most 2000px on the longest edge.
+    pub resize_image_attachments: bool,
+    /// "Follow-up behavior": a message sent while the agent works waits for
+    /// the turn ("Queue"), else it stops the turn and goes now ("Steer").
     pub queue_follow_ups: bool,
     /// Ask an agent that can predict the next message to do so after a turn.
     pub suggest_next_prompt: bool,
@@ -914,6 +924,7 @@ impl Default for AppSettings {
             panel_animation_ms: 0,
             chat_width: 736,
             composer_context: false,
+            effort_bars: false,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
             file_view: FileViewSettings::default(),
@@ -946,7 +957,10 @@ impl Default for AppSettings {
             browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
-            queue_follow_ups: true,
+            open_file_links_in_panel: false,
+            show_skills_in_slash_menu: true,
+            resize_image_attachments: true,
+            queue_follow_ups: false,
             suggest_next_prompt: true,
             rich_text_composer: true,
             recover_composer_drafts: false,
@@ -1126,6 +1140,11 @@ impl Engine {
                 // could be followed keep the mode they chose.
                 if !raw.contains("\"follow_system_appearance\"") {
                     settings.follow_system_appearance = false;
+                }
+                // New installs steer; settings saved before the choice existed
+                // queued.
+                if !raw.contains("\"queue_follow_ups\"") {
+                    settings.queue_follow_ups = true;
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -2022,7 +2041,7 @@ mod tests {
         assert!(!s.render_math);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
-        assert!(s.default_worktree.is_none() && s.show_slash_menu && s.queue_follow_ups);
+        assert!(s.default_worktree.is_none() && s.show_slash_menu);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
@@ -2031,6 +2050,20 @@ mod tests {
         let d = AppSettings::default();
         assert_eq!(d.theme_preset, "perihelion");
         assert!(d.dark_mode && !d.onboarding_completed);
+    }
+
+    #[test]
+    fn only_new_installs_steer_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert!(!engine.settings().unwrap().queue_follow_ups);
+        let queues = |saved: &str| {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            engine.settings().unwrap().queue_follow_ups
+        };
+        assert!(queues(r#"{"dark_mode":true}"#), "saved before the choice");
+        assert!(queues(r#"{"queue_follow_ups":true}"#));
+        assert!(!queues(r#"{"queue_follow_ups":false}"#));
     }
 
     #[test]
@@ -2275,7 +2308,11 @@ mod tests {
             streaming_mode: StreamingMode::OnFinish,
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
-            queue_follow_ups: false,
+            open_file_links_in_panel: true,
+            effort_bars: true,
+            show_skills_in_slash_menu: false,
+            resize_image_attachments: false,
+            queue_follow_ups: true,
             suggest_next_prompt: false,
             rich_text_composer: false,
             recover_composer_drafts: true,
