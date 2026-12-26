@@ -5,6 +5,7 @@
 //! database, a log, an export or a command line.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 #[cfg(target_os = "macos")]
@@ -105,6 +106,24 @@ pub(crate) enum Secrets {
 }
 
 impl Secrets {
+    /// The Keychain, but not for a data folder in a temporary folder, which only
+    /// tests and trial runs have: their values would stay in the user's Keychain
+    /// after the folder is gone.
+    pub(crate) fn for_data(data_dir: &Path) -> Self {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let data = real(data_dir);
+        let temporary = |temp: &Path| {
+            let temp = real(temp);
+            // Every path is in "/", and in "", which an empty TMPDIR gives.
+            temp.components().count() > 1 && data.starts_with(temp)
+        };
+        if temporary(&std::env::temp_dir()) || temporary(Path::new("/tmp")) {
+            Self::Memory(Mutex::default())
+        } else {
+            Self::Keychain
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
         match self {
@@ -514,6 +533,14 @@ pub(crate) mod tests {
     fn values(engine: &Engine) -> Vec<(String, String)> {
         let rows = engine.settings().unwrap().provider_env["codex"].clone();
         engine.load_vars("env/codex", &rows).unwrap()
+    }
+
+    #[test]
+    fn a_temporary_data_folder_keeps_its_secrets_out_of_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(Secrets::for_data(dir.path()), Secrets::Memory(_)));
+        let home = Path::new("/home/someone/perihelion");
+        assert!(matches!(Secrets::for_data(home), Secrets::Keychain));
     }
 
     #[test]
