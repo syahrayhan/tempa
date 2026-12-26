@@ -65,6 +65,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod github_accounts;
 mod history_import;
 mod history_swipe;
 mod html_render;
@@ -171,6 +172,7 @@ pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
     DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
 };
+pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use outside_agents::{
@@ -179,6 +181,7 @@ pub use outside_agents::{
 pub use pages::{
     PageSource, PrEntry, PrGroup, Viewers, group_prs, partial_matches, review_requested, says,
 };
+pub use perihelion_git::HostLogins;
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{

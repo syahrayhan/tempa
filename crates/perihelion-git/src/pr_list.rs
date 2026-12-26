@@ -137,7 +137,8 @@ pub fn list_pr_rows(
     json_array(&out.stdout)?.iter().map(parse).collect()
 }
 
-/// Who the host's CLI is signed in as on the server of `repo`.
+/// Who the host's CLI acts as for `repo`; the same for all with its
+/// [`gh_account_key`](crate::gh_account_key).
 ///
 /// # Errors
 /// As [`list_pr_rows`].
@@ -148,6 +149,7 @@ pub fn viewer_login(dir: &Path, repo: &RepoId) -> Result<String> {
     } else {
         ("glab", "username")
     };
+    let _acting = (repo.host == PrHost::GitHub).then(|| crate::gh_auth::acting_on(repo));
     let args = ["api", "--hostname", &repo.domain, "user"].map(String::from);
     let out = run_cli(&dir, program, &args)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;

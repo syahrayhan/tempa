@@ -366,13 +366,14 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
-        // OpenCode takes a stricter mode only by starting again.
+        // OpenCode takes a stricter mode only by starting again, and Claude a changed GitHub
+        // account.
         let chat_mode = self.engine.chat_runtime_mode(&thread_id);
-        if self
-            .live
-            .get(&key)
-            .is_some_and(|live| plan_hold::acts_unasked(live, chat_mode))
-            && let Some(live) = self.live.remove(&key)
+        if self.live.get(&key).is_some_and(|live| {
+            plan_hold::acts_unasked(live, chat_mode)
+                || (live.recorder.is_none()
+                    && self.engine.github_login_changed(live.connection.pid()))
+        }) && let Some(live) = self.live.remove(&key)
         {
             live.connection.shutdown();
         }
