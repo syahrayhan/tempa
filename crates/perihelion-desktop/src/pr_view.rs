@@ -57,8 +57,8 @@ use gpui_kit::{
 };
 use perihelion_engine::{Engine, PrDrafts, PrRef};
 use perihelion_git::{
-    IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrStack, PrState,
-    PrimaryControl, PullRequestInfo, RepoId, primary_control,
+    IssueInfo, IssueReactions, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost,
+    PrStack, PrState, PrimaryControl, PullRequestInfo, RepoId, primary_control,
 };
 use time::OffsetDateTime;
 
@@ -252,6 +252,10 @@ pub struct PrView {
     picker: Option<pickers::Picker>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
+    /// Comments being edited, by the host's id of the comment.
+    note_editors: HashMap<String, Editor>,
+    /// The reactions of the pull request at this address, and which comments may be edited.
+    reactions: (String, IssueReactions),
     /// By [`PrDrafts::key`], which names the repository and the number.
     parked: HashMap<String, Parked>,
     /// Parsed Markdown by what it belongs to.
@@ -478,6 +482,8 @@ impl PrView {
             line_boxes: HashMap::new(),
             picker: None,
             editors: HashMap::new(),
+            note_editors: HashMap::new(),
+            reactions: Default::default(),
             parked: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -599,6 +605,7 @@ impl PrView {
             || self.pending.is_some()
             || self.checking_out.is_some()
             || !self.editors.is_empty()
+            || !self.note_editors.is_empty()
             || !self.line_boxes.is_empty()
             || !self.parked.is_empty()
             || self
@@ -652,6 +659,7 @@ impl PrView {
             || self
                 .editors
                 .values()
+                .chain(self.note_editors.values())
                 .chain(
                     self.parked
                         .values()
@@ -973,17 +981,19 @@ impl PrView {
             return;
         };
         let (repository, number) = (detail.repository.clone(), detail.info.number);
+        let url = detail.info.url.clone();
         self.activity_revision += 1;
         let revision = self.activity_revision;
         self.activity_at = Some(Instant::now());
         let dir = self.worktree.clone();
         self._activity_task = cx.spawn(async move |this, cx| {
+            let (at, of) = (dir.clone(), repository.clone());
             let result = cx
                 .background_spawn(async move {
-                    perihelion_git::pr_activity(&dir, &repository, number).map_err(error_text)
+                    perihelion_git::pr_activity(&at, &of, number).map_err(error_text)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let shown = this.update(cx, |this, cx| {
                 if this.activity_revision != revision {
                     return;
                 }
@@ -994,6 +1004,23 @@ impl PrView {
                     },
                     cx,
                 );
+            });
+            if shown.is_err() {
+                return;
+            }
+            // After the conversation, which never waits for them.
+            let read = cx
+                .background_spawn(
+                    async move { perihelion_git::pr_reactions(&dir, &repository, number) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| match read {
+                Ok(read) if this.activity_revision == revision => {
+                    this.reactions = (url, read);
+                    cx.notify();
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("could not read the reactions of #{number}: {error}"),
             });
         });
     }
@@ -1124,6 +1151,12 @@ impl PrView {
                 }
                 PrAction::SetTitle(sent) => self.close_editor((number, true), &sent, cx),
                 PrAction::SetBody(sent) => self.close_editor((number, false), &sent, cx),
+                PrAction::EditComment { id, body, .. } => {
+                    let saved = |editor: &Editor| editor.state.read(cx).value().trim() == body;
+                    if self.note_editors.get(&id).is_some_and(saved) {
+                        self.note_editors.remove(&id);
+                    }
+                }
                 PrAction::Merge { .. } => self.merge_check = Some(number),
                 PrAction::DeleteBranch(branch) => {
                     note = Some((false, format!("Branch {branch} deleted.")));
@@ -1164,6 +1197,8 @@ impl PrView {
                 PrAction::ApproveWorkflows { .. } => {
                     format!("Could not approve workflows. {error}")
                 }
+                PrAction::EditComment { .. } => format!("Could not save the comment. {error}"),
+                PrAction::React { .. } => format!("Could not react. {error}"),
                 _ if unsure => format!(
                     "The host gave no clear answer, so this may have been done. Check before you \
                      try again. {error}"

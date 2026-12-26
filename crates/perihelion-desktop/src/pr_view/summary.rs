@@ -291,11 +291,17 @@ impl PrView {
                 .child(self.markdown("body".to_string(), &detail.body, cx))
                 .into_any_element()
         };
+        let held = self.reactions_of(detail).map(|read| read.issue.clone());
+        let reactions = held
+            .filter(|on| !on.id.is_empty() && !editing)
+            .map(|on| self.reactions_bar("body".into(), &on, cx));
         v_flex()
             .px_4()
             .pb_3()
+            .gap_1()
             .min_w_0()
             .child(body)
+            .children(reactions)
             .into_any_element()
     }
 

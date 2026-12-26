@@ -1450,6 +1450,70 @@ fn waiting_workflows_are_approved_only_after_a_question(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn an_edited_comment_keeps_its_text_when_the_host_refuses(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+    });
+    cx.run_until_parked();
+    let note = |id: &str| perihelion_git::PrNote {
+        id: id.into(),
+        author: "me".into(),
+        is_bot: false,
+        trusted: true,
+        body: "As it was".into(),
+        url: String::new(),
+        at: String::new(),
+    };
+    let edit = PrAction::EditComment {
+        id: "IC_1".into(),
+        line: false,
+        body: "As it is".into(),
+    };
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            let read = perihelion_git::IssueReactions {
+                comments: [("IC_1", true), ("IC_2", false)]
+                    .map(|(id, editable)| {
+                        let on = perihelion_git::Reactable {
+                            id: id.into(),
+                            editable,
+                            ..Default::default()
+                        };
+                        (id.to_string(), on)
+                    })
+                    .into(),
+                ..Default::default()
+            };
+            view.reactions = (detail(NUMBER, "a").info.url, read);
+            let activity = perihelion_git::PrActivity {
+                comments: vec![note("IC_1"), note("IC_2")],
+                ..Default::default()
+            };
+            view.show_activity(Load::Ready(activity), cx);
+        });
+        window.render_frame(app);
+        // Only the reader's own.
+        assert!(window.try_find("pr-edit-note-IC_2").is_none());
+        window.click("pr-edit-note-IC_1", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            let state = view.note_editors["IC_1"].state.clone();
+            state.update(cx, |state, cx| state.set_value("As it is", window, cx));
+            assert!(view.has_unsaved_text(cx));
+            fail(view, edit.clone(), cx);
+            assert_eq!(state.read(cx).value(), "As it is");
+            assert!(view.note_editors.contains_key("IC_1"));
+            assert!(matches!(view.status, Some((_, true, _))));
+            view.finish(NUMBER, vec![edit.clone()], None, cx);
+            assert!(view.note_editors.is_empty());
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn a_review_that_ends_late_leaves_the_next_composer_open(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
     update(window, cx, |_, app| {

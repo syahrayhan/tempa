@@ -129,7 +129,9 @@ pub use pr_stack::{
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use push_hooks::{asks_to_push, pre_push_hook};
-pub use reactions::{IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions};
+pub use reactions::{
+    IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions, pr_reactions,
+};
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
 };

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::git::{NETWORK_TIMEOUT, absolute};
 use crate::pr::{CliOutput, PrHost, opt_str, parse_json, run_cli_input, write_failed};
 use crate::pr_detail::{MergeMethod, RepoId, read_cli};
+use crate::reactions::{Reaction, reaction_call, refusal};
 use crate::{Error, Result, is_protected_branch};
 
 /// One change to a pull request / merge request.
@@ -62,6 +63,21 @@ pub enum PrAction {
     /// `trunk` or `develop`, and no open pull request uses it as head or base. The host deletes
     /// it only if it still ends at that commit.
     DeleteBranch(String),
+    /// Adds or takes back the reader's reaction on the pull request or one of its comments,
+    /// `subject` being the id [`pr_reactions`](crate::pr_reactions) gave.
+    React {
+        subject: String,
+        content: Reaction,
+        on: bool,
+    },
+    /// Replaces the text of one of the reader's comments, `id` being its
+    /// [`PrNote`](crate::PrNote)'s. `line` is set for a comment on the diff (GitHub keeps
+    /// those apart).
+    EditComment {
+        id: String,
+        line: bool,
+        body: String,
+    },
 }
 
 /// One call of a host CLI.
@@ -237,6 +253,32 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
         ))
     };
     Ok(match action {
+        PrAction::React {
+            subject,
+            content,
+            on,
+        } => reaction_call(repo, subject, *content, *on)?,
+        PrAction::EditComment { id, line, body } => {
+            let (name, field) = if *line {
+                (
+                    "updatePullRequestReviewComment",
+                    "pullRequestReviewCommentId",
+                )
+            } else {
+                ("updateIssueComment", "id")
+            };
+            let query = format!(
+                "mutation($id: ID!, $body: String!) {{ {name}(input: {{{field}: $id, body: $body}}) {{ clientMutationId }} }}"
+            );
+            graphql_call(
+                repo,
+                &query,
+                &[
+                    format!("id={}", thread_id(id)?),
+                    format!("body={}", filled(body, "comment body")?),
+                ],
+            )
+        }
         // Not one call: see `pr_workflows`.
         PrAction::ApproveWorkflows { .. } => {
             return Err(invalid("workflows are approved run by run"));
@@ -456,6 +498,21 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
             format!("{base}/discussions/{}?resolved={resolved}", thread_id(id)?),
             None,
         ),
+        PrAction::React {
+            subject,
+            content,
+            on,
+        } => reaction_call(repo, subject, *content, *on)?,
+        PrAction::EditComment { id, body, .. } => {
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid("unsupported comment id"));
+            }
+            api(
+                "PUT",
+                format!("{base}/notes/{id}"),
+                Some(json!({ "body": filled(body, "comment body")? })),
+            )
+        }
         PrAction::Revert => return Err(invalid("revert is not supported on GitLab")),
         PrAction::ApproveWorkflows { .. } => {
             return Err(invalid("only GitHub holds workflows back for approval"));
@@ -701,7 +758,13 @@ pub fn run_pr_change_with(
         }
         _ => {}
     }
-    run_call(&dir, &call)?;
+    let out = run_call(&dir, &call)?;
+    // GitLab refuses a reaction with a 200.
+    if matches!(action, PrAction::React { .. })
+        && let Some(why) = refusal(&out.stdout)
+    {
+        return Err(Error::InvalidInput(why));
+    }
     Ok(())
 }
 

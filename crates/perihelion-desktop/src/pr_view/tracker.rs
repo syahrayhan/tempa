@@ -688,6 +688,7 @@ mod tests {
                                 count: 2,
                                 mine: true,
                             }],
+                            editable: false,
                         },
                         comments: Default::default(),
                     }),

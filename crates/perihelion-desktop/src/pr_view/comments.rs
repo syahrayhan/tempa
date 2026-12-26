@@ -3,22 +3,29 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _, h_flex, popover::Popover, spinner::Spinner, switch::Switch,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Textarea, TextareaState},
+    popover::Popover,
+    spinner::Spinner,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
     PrRef, ReviewComments, chat_note_prompt, chat_thread_prompt, fix_note_prompt, fix_thread_prompt,
 };
 use perihelion_git::{
-    PrAction, PrActivity, PrDetail, PrHost, PrNote, PrReview, PrThread, ReviewOutcome,
+    IssueReactions, PrAction, PrActivity, PrDetail, PrHost, PrNote, PrReview, PrThread, Reactable,
+    ReviewOutcome,
 };
 
+use super::reactions::reaction_bar;
 use super::summary::avatar;
-use super::{Load, PrLayout, PrView, PrViewEvent, age};
+use super::{Editor, Load, PrLayout, PrView, PrViewEvent, age};
 use crate::motion::Button;
 use crate::theme;
 
@@ -485,12 +492,13 @@ impl PrView {
             head = head.child(div().flex_none().text_color(color).child(word));
         }
         let actions = self.conversation_actions(detail, conversation, &pr, cx);
-        let body = (!first.body.trim().is_empty())
-            .then(|| self.markdown(format!("note:{}", first.id), &first.body, cx));
+        let number = detail.info.number;
+        let on_line = matches!(conversation, Conversation::Thread(_));
+        let body = self.note_body(detail, first, on_line, cx);
         let mut reply_rows = Vec::new();
         for reply in replies {
             let head = self.note_head(detail.repository.host, reply, cx);
-            let body = self.markdown(format!("note:{}", reply.id), &reply.body, cx);
+            let body = self.note_body(detail, reply, on_line, cx);
             reply_rows.push(
                 v_flex()
                     .ml_2()
@@ -499,11 +507,11 @@ impl PrView {
                     .border_color(border)
                     .gap_1()
                     .child(head)
-                    .child(div().text_sm().child(body)),
+                    .child(body),
             );
         }
         let reply = match conversation {
-            Conversation::Thread(thread) => self.render_reply(detail.info.number, &thread.id, cx),
+            Conversation::Thread(thread) => self.render_reply(number, &thread.id, cx),
             _ => None,
         };
         let collapse = settled.map(|word| self.settled_line(id, word.to_string(), true, cx));
@@ -546,7 +554,7 @@ impl PrView {
                                 .when(outdated, |this| this.child("Outdated")),
                         )
                     })
-                    .when_some(body, |this, body| this.child(div().text_sm().child(body)))
+                    .child(body)
                     .children(reply_rows)
                     .children(reply),
             )
@@ -590,6 +598,154 @@ impl PrView {
                 }
                 cx.notify();
             }))
+            .into_any_element()
+    }
+
+    /// A note's text or its editor, then its reactions and, on the reader's own, Edit.
+    fn note_body(
+        &mut self,
+        detail: &PrDetail,
+        note: &PrNote,
+        on_line: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let held = self
+            .reactions_of(detail)
+            .and_then(|read| read.comments.get(&note.id))
+            .cloned();
+        let column = v_flex().min_w_0().gap_1();
+        if self.note_editors.contains_key(&note.id) {
+            let editor = self.render_note_editor(detail.info.number, &note.id, on_line, cx);
+            return column.child(editor).into_any_element();
+        }
+        let text = (!note.body.trim().is_empty())
+            .then(|| self.markdown(format!("note:{}", note.id), &note.body, cx));
+        let column = column.when_some(text, |this, text| this.child(div().text_sm().child(text)));
+        let Some(held) = held else {
+            return column.into_any_element();
+        };
+        let (id, was) = (note.id.clone(), note.body.clone());
+        let edit = held.editable.then(|| {
+            Button::new(SharedString::from(format!("pr-edit-note-{id}")))
+                .ghost()
+                .xsmall()
+                .label("Edit")
+                .accessibility_label("Edit your comment")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_note(id.clone(), was.clone(), window, cx)
+                }))
+        });
+        let bar = self.reactions_bar(format!("note-{}", note.id).into(), &held, cx);
+        column
+            .child(h_flex().flex_wrap().gap_1().child(bar).children(edit))
+            .into_any_element()
+    }
+
+    /// The reactions read for `detail`, not for another pull request shown before it.
+    pub(super) fn reactions_of(&self, detail: &PrDetail) -> Option<&IssueReactions> {
+        let (url, read) = &self.reactions;
+        (*url == detail.info.url).then_some(read)
+    }
+
+    pub(super) fn reactions_bar(
+        &self,
+        of: SharedString,
+        on: &Reactable,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (owner, subject) = (cx.entity().downgrade(), on.id.clone());
+        reaction_bar(of, &on.reactions, self.busy(cx), move |content, on, app| {
+            let subject = subject.clone();
+            let _ = owner.update(app, |this, cx| {
+                this.run(
+                    PrAction::React {
+                        subject,
+                        content,
+                        on,
+                    },
+                    cx,
+                )
+            });
+        })
+    }
+
+    pub(super) fn edit_note(
+        &mut self,
+        id: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).auto_grow(3, 14);
+            state.set_value(text.clone(), window, cx);
+            state
+        });
+        state.update(cx, |state, cx| state.focus(window, cx));
+        self.note_editors.insert(id, Editor { state, was: text });
+        cx.notify();
+    }
+
+    /// A comment being edited, with Cancel and Save. The text stays when the host refuses.
+    fn render_note_editor(
+        &self,
+        number: u64,
+        id: &str,
+        on_line: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(editor) = self.note_editors.get(id) else {
+            return div().into_any_element();
+        };
+        let saving = matches!(
+            &self.pending,
+            Some((_, PrAction::EditComment { id: of, .. })) if of == id
+        );
+        let (cancelled, saved) = (id.to_string(), id.to_string());
+        v_flex()
+            .gap_2()
+            // Locked while saving because success closes it.
+            .child(Textarea::new(&editor.state).readonly(saving))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new(SharedString::from(format!("pr-note-cancel-{id}")))
+                            .ghost()
+                            .xsmall()
+                            .label("Cancel")
+                            .disabled(saving)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.note_editors.remove(&cancelled);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("pr-note-save-{id}")))
+                            .primary()
+                            .xsmall()
+                            .label(if saving { "Saving..." } else { "Save" })
+                            .disabled(self.busy(cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(editor) = this.note_editors.get(&saved) else {
+                                    return;
+                                };
+                                let body = editor.state.read(cx).value().trim().to_string();
+                                if body.is_empty() || this.shown_number() != Some(number) {
+                                    return;
+                                }
+                                this.run(
+                                    PrAction::EditComment {
+                                        id: saved.clone(),
+                                        line: on_line,
+                                        body,
+                                    },
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 

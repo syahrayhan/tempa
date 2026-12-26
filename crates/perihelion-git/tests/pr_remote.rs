@@ -274,6 +274,24 @@ fn drive(fake: &Path) {
         assert!(!calls(fake).contains("mutation"), "{other}");
     }
 
+    calls(fake);
+    change(&PrAction::EditComment {
+        id: "IC_1".to_string(),
+        line: false,
+        body: "@not-a-file".to_string(),
+    })
+    .unwrap();
+    change(&PrAction::React {
+        subject: "PR_5".to_string(),
+        content: perihelion_git::Reaction::Rocket,
+        on: true,
+    })
+    .unwrap();
+    let log = calls(fake);
+    assert!(log.contains("updateIssueComment"), "{log}");
+    assert!(log.contains("[-f] [body=@not-a-file]"), "{log}");
+    assert!(log.contains("addReaction"), "{log}");
+
     // A log past the output limit keeps its end.
     let failed = PrCheck {
         name: "build".into(),
