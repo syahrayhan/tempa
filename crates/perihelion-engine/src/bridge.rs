@@ -567,6 +567,8 @@ fn handle(
             let allowed = match tool.as_str() {
                 // Every session may ask the user for a secret.
                 REQUEST_SECRET_TOOL => true,
+                // The app checks the user's switch and the chat's turn on each.
+                _ if crate::agent_tools::is_agent_tool(&tool) => true,
                 _ if device => grant.devices,
                 _ => grant.browser,
             };
@@ -633,6 +635,9 @@ pub(crate) fn call(
         REQUEST_SECRET_TOOL => "The Perihelion app isn't running, so it can't ask.".to_owned(),
         _ if tool.starts_with("device_") => {
             "The Perihelion app isn't running, so its devices can't be used.".to_owned()
+        }
+        _ if crate::agent_tools::is_agent_tool(tool) => {
+            "The Perihelion app isn't running.".to_owned()
         }
         _ => "The Perihelion app isn't running, so its browser can't be used.".to_owned(),
     };

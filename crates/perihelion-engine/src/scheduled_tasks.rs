@@ -2,8 +2,8 @@
 //! while it is open. They are kept in the store, one document each with a
 //! revision, so two Perihelion processes on one data folder agree on who runs what.
 //!
-//! Only the user makes, changes or starts one: Perihelion's MCP server has no tool
-//! for them.
+//! The user makes them, and an agent can through `schedule_task` (see
+//! `schedule_tools`), never looser than itself.
 
 use std::path::Path;
 
@@ -326,7 +326,7 @@ impl Engine {
             return Ok(task);
         }
         let id = task.id.clone();
-        self.change_task(&id, |stored| {
+        let saved = self.change_task(&id, |stored| {
             let same_slot = stored.schedule == task.schedule
                 && stored.enabled == task.enabled
                 && stored.next_run_at.is_some();
@@ -371,8 +371,12 @@ impl Engine {
             }
             *stored = edited;
             true
-        })?
-        .ok_or_else(|| Error::Invalid("This scheduled task no longer exists.".into()))
+        })?;
+        let saved =
+            saved.ok_or_else(|| Error::Invalid("This scheduled task no longer exists.".into()))?;
+        // Saved again, so it is the user's words, unless an agent's tool says so.
+        self.forget_task_author(&id)?;
+        Ok(saved)
     }
 
     /// Pauses or resumes a task.

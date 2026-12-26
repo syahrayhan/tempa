@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
 - Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.
 - Thread groups in the sidebar (Labs).
+- Agents can hand tasks to other agents and are woken when those finish. A child agent never gets more permissions than its parent.
+- Agents can interrupt, configure, organize and rename chats, queue messages in them, and answer the questions other chats ask.
+- Agents can schedule tasks, move their chat to a new worktree, show you a message while they work, and return data.
 - Publish a repository to any source host that can create one.
 - GitCafe, TanStack Source and Cursor Origin work as source control hosts.
 - `perihelion --version` prints the version.
@@ -295,6 +298,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Stop on a question card ends the whole turn, with the tasks it handed out.
+- A chat with tasks still running at other agents can't be archived.
 - Grouping threads by project, pop-out windows and fast worktree checkout moved to Settings → Labs.
 - Several terminals are listed at the side instead of in a tab bar.
 - Provider handoffs now allow for attachments and unreported context.

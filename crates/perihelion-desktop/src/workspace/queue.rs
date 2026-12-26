@@ -18,6 +18,8 @@ pub(super) struct QueuedPrompt {
     pub draft: ComposerDraft,
     /// Sent with `/clear` armed: it starts a fresh session.
     pub fresh: bool,
+    /// The chat whose agent rewrote it; it is held to that chat's permissions.
+    pub agent: Option<ThreadId>,
 }
 
 impl QueuedPrompt {
@@ -66,8 +68,29 @@ impl FollowUpQueue {
             thread_id,
             draft,
             fresh: false,
+            agent: None,
         });
         id
+    }
+
+    /// Gives the follow-up `id` the words an agent wrote. Its attachments stay.
+    pub fn rewrite(&mut self, id: u64, text: String, agent: Option<ThreadId>) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.draft.text = text;
+            item.draft.references.clear();
+            item.agent = agent;
+        }
+    }
+
+    /// Moves `id` before `before` of the same chat, or to its end.
+    pub fn move_before(&mut self, id: u64, before: Option<u64>) {
+        let Some(item) = self.remove(id) else { return };
+        let ix = self
+            .items
+            .iter()
+            .position(|q| Some(q.id) == before && q.thread_id == item.thread_id)
+            .unwrap_or(self.items.len());
+        self.items.insert(ix, item);
     }
 
     /// Makes the follow-up `id` start a fresh session.
@@ -497,6 +520,7 @@ mod tests {
             id: 1,
             thread_id: ThreadId::generate(),
             fresh: false,
+            agent: None,
             draft: ComposerDraft {
                 comments: vec![comment],
                 ..ComposerDraft::default()
@@ -513,6 +537,7 @@ mod tests {
             id: 1,
             thread_id: ThreadId::generate(),
             fresh: false,
+            agent: None,
             draft: ComposerDraft {
                 text: "\n\n  fix the test  \nmore".into(),
                 ..ComposerDraft::default()

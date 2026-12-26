@@ -648,6 +648,9 @@ impl Workspace {
         if call.tool == perihelion_engine::REQUEST_SECRET_TOOL {
             return self.on_secret_request(call, window, cx);
         }
+        if perihelion_engine::is_agent_tool(&call.tool) {
+            return self.on_agent_tool(call, window, cx);
+        }
         if call.tool.starts_with("device_") {
             return self.on_device_call(call, window, cx);
         }
