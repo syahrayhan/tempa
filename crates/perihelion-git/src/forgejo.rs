@@ -26,7 +26,7 @@ use crate::pr_actions::{PrAction, encode};
 use crate::pr_activity::{PrActivity, PrNote, PrReview, PrThread};
 use crate::pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
-    PrState, RepoId, ReviewDecision, ReviewOutcome, Reviewer, checks_state,
+    PrState, RepoId, ReviewOutcome, Reviewer, checks_state,
 };
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
@@ -68,10 +68,30 @@ struct Login {
     key: String,
 }
 
-static FOUND: Mutex<Option<(Instant, Vec<Login>)>> = Mutex::new(None);
+/// The sign-ins last found. The lock is never held while a program runs.
+struct Found {
+    /// Goes up when the settings change, so that a scan started before is not kept.
+    round: u64,
+    /// When they were read; `None` once they must be read again.
+    at: Option<Instant>,
+    logins: Vec<Login>,
+}
 
+static FOUND: Mutex<Found> = Mutex::new(Found {
+    round: 0,
+    at: None,
+    logins: Vec::new(),
+});
+
+fn found() -> std::sync::MutexGuard<'static, Found> {
+    FOUND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The next use reads the sign-ins again; until then the old ones still name their servers.
 pub(crate) fn forget_logins() {
-    *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let mut found = found();
+    found.round += 1;
+    found.at = None;
 }
 
 /// `domain` and mount path of a server address.
@@ -189,18 +209,42 @@ fn gt_logins(dir: &Path) -> Vec<Login> {
         .collect()
 }
 
-/// Every sign-in of both programs, asked at most every [`FRESH`].
+/// Every sign-in of both programs, asked at most every [`FRESH`]. It runs them, so only call
+/// it off the UI thread.
 fn logins() -> Vec<Login> {
-    let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((at, logins)) = found.as_ref()
-        && at.elapsed() < FRESH
-    {
-        return logins.clone();
+    if crate::forge::is_off(PrHost::Forgejo) {
+        return Vec::new();
     }
+    let round = {
+        let found = found();
+        if found.at.is_some_and(|at| at.elapsed() < FRESH) {
+            return found.logins.clone();
+        }
+        found.round
+    };
     let mut all = fj_logins();
     all.extend(gt_logins(&std::env::temp_dir()));
-    *found = Some((Instant::now(), all.clone()));
+    let mut found = found();
+    if found.round == round {
+        found.at = Some(Instant::now());
+        found.logins = all.clone();
+    }
     all
+}
+
+/// The sign-ins already found: nothing is run, so text can be read on the UI thread.
+fn known_logins() -> Vec<Login> {
+    if crate::forge::is_off(PrHost::Forgejo) {
+        return Vec::new();
+    }
+    found().logins.clone()
+}
+
+/// Reads the sign-ins again if they are old. Nothing before the app has said what Settings hold.
+pub(crate) fn refresh_logins() {
+    if crate::forge::source_hosts().is_some() {
+        logins();
+    }
 }
 
 /// Who `fj` and `gt` are signed in as, for Settings.
@@ -229,7 +273,7 @@ pub(crate) fn sign_in() -> HostSignIn {
 
 /// Whether a sign-in names the server `domain`.
 pub(crate) fn knows_server(domain: &str) -> bool {
-    logins()
+    known_logins()
         .iter()
         .any(|login| address(&login.url).0.eq_ignore_ascii_case(domain))
 }
@@ -237,7 +281,7 @@ pub(crate) fn knows_server(domain: &str) -> bool {
 /// The web host an `ssh` remote's `host` stands for, by the sign-ins' `ssh` names.
 pub(crate) fn web_host_of_ssh(host: &str) -> Option<String> {
     crate::forge::source_hosts()?;
-    let logins = logins();
+    let logins = known_logins();
     logins
         .iter()
         .find(|login| login.ssh.iter().any(|name| name.eq_ignore_ascii_case(host)))
@@ -1194,12 +1238,6 @@ impl Forge for Forgejo {
         };
         let (reviews, _) = server.list(&format!("{}/pulls/{number}/reviews", server.repo))?;
         let reviewers = reviewers(&pull, &reviews, &info.head_sha);
-        let said = |wanted| reviewers.iter().any(|r| r.outcome == Some(wanted));
-        let decision = if said(ReviewOutcome::ChangesRequested) {
-            Some(ReviewDecision::ChangesRequested)
-        } else {
-            said(ReviewOutcome::Approved).then_some(ReviewDecision::Approved)
-        };
         let (statuses, checks_truncated) = if info.head_sha.is_empty() {
             (Vec::new(), false)
         } else {
@@ -1272,11 +1310,11 @@ impl Forge for Forgejo {
                 })
                 .collect(),
             reviewers,
-            decision,
+            // As T3 Code: the server says of no approval whether it counts.
+            decision: None,
+            // `false` also stands for drafts and checks of conflicts that have not finished.
             mergeable: match pull["mergeable"].as_bool() {
                 Some(true) if open_now => Mergeability::Mergeable,
-                // A draft is not mergeable either, which says nothing of conflicts.
-                Some(false) if state == PrState::Open => Mergeability::Conflicting,
                 _ => Mergeability::Unknown,
             },
             behind_base: open_now

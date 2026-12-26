@@ -113,8 +113,19 @@ pub enum HostSignIn {
     Unknown(String),
 }
 
+/// Reads the Forgejo and Gitea sign-ins that addresses are told apart by. It runs `gt`, so run
+/// it off the UI thread.
+pub fn refresh_sign_ins() {
+    crate::forgejo::refresh_logins();
+}
+
 /// Asks `host`'s program who is signed in, so run it off the UI thread.
 pub fn host_sign_in(host: PrHost) -> HostSignIn {
+    // A host switched off has no program run and no request sent for it. `gh` and `glab` are
+    // refused where they are started.
+    if is_off(host) && !matches!(host, PrHost::GitHub | PrHost::GitLab) {
+        return HostSignIn::SignedOut;
+    }
     let accounts = |accounts: Vec<String>| {
         if accounts.is_empty() {
             HostSignIn::SignedOut

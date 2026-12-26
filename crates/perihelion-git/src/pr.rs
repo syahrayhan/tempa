@@ -90,7 +90,11 @@ pub fn detect_pr_host(dir: &Path) -> PrHost {
     };
     Git::new(&dir, ["remote", "get-url", "origin"])
         .run()
-        .map_or(PrHost::Other, |o| crate::items::remote_host(&o.text()))
+        .map_or(PrHost::Other, |o| {
+            let remote = o.text();
+            crate::items::learn_server(&remote);
+            crate::items::remote_host(&remote)
+        })
 }
 
 pub(crate) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {

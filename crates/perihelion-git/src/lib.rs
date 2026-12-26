@@ -90,7 +90,7 @@ pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
 pub use forge::{
     BitbucketAccounts, BitbucketToken, HostSignIn, ReadBitbucketToken, SOURCE_HOSTS, SourceHosts,
-    host_sign_in, set_source_hosts,
+    host_sign_in, refresh_sign_ins, set_source_hosts,
 };
 pub use gh_auth::{
     GhAccounts, GhLogin, HostLogins, ReadToken, check_github_token, env_token_variable,

@@ -123,7 +123,7 @@ mod fakes {
     fn pull(at: &str) -> Value {
         json!({
             "number": 3, "title": "Add x", "body": "why", "state": "open", "merged": false,
-            "draft": false, "mergeable": true,
+            "draft": false, "mergeable": false,
             "html_url": format!("http://{at}/o/r/pulls/3"),
             "user": {"login": "ana"},
             "head": {"ref": "feat", "sha": "abc1234", "repo": {"full_name": "o/r"}},
@@ -145,7 +145,10 @@ mod fakes {
             })),
             ("GET", "/api/v1/repos/o/r/pulls") => ok(json!([pull(at)])),
             ("GET", "/api/v1/repos/o/r/pulls/3") => ok(pull(at)),
-            ("GET", "/api/v1/repos/o/r/pulls/3/reviews") => ok(json!([])),
+            ("GET", "/api/v1/repos/o/r/pulls/3/reviews") => ok(json!([
+                {"id": 1, "state": "APPROVED", "body": "", "official": false,
+                 "user": {"login": "bo"}, "comments_count": 0},
+            ])),
             ("GET", "/api/v1/repos/o/r/statuses/abc1234") => {
                 ok(json!([{"context": "ci", "status": "pending"}]))
             }
@@ -236,6 +239,9 @@ mod fakes {
         let detail = crate::pr_detail(&dir, 3).unwrap();
         assert_eq!(detail.info.state, "OPEN");
         assert_eq!(detail.viewer, "me");
+        // Neither an approval nor `mergeable: false` is proof.
+        assert_eq!(detail.decision, None);
+        assert_eq!(detail.mergeable, crate::Mergeability::Unknown);
         assert_eq!(
             detail.merge_methods,
             [MergeMethod::Merge, MergeMethod::Squash]
@@ -389,4 +395,71 @@ esac"#;
             r#"{"body":"--body"}"#
         );
     }
+}
+
+/// A `gt` that is slow to answer and notes every time it is run.
+const SLOW_GT: &str = r#"
+echo "$@" >> "$HOME/gt-calls"
+sleep 4
+case "$*" in
+  *"auth status"*) echo '[{"host":"https://git.internal.test","user":"me","active":true}]' ;;
+esac
+"#;
+
+#[cfg(unix)]
+#[test]
+fn reading_an_address_neither_runs_a_program_nor_waits_for_one() {
+    let Some(home) = crate::fake_server::in_child(
+        "forgejo::tests::reading_an_address_neither_runs_a_program_nor_waits_for_one",
+        &[("gt", SLOW_GT)],
+    ) else {
+        return;
+    };
+    let calls = home.join("gt-calls");
+    let quick = |what: &str, run: &dyn Fn()| {
+        let started = Instant::now();
+        run();
+        assert!(started.elapsed() < Duration::from_secs(1), "{what}");
+    };
+    // An issue's address alone does not say which host it is.
+    let issue = "https://git.internal.test/o/r/issues/4";
+    let forgejo =
+        || crate::ItemRef::parse(issue).is_some_and(|item| item.repo.host == PrHost::Forgejo);
+    crate::set_source_hosts(Some(crate::SourceHosts::default()));
+    quick("parsing", &|| {
+        assert!(!forgejo());
+        let commit = crate::parse_commit_url("https://git.internal.test/o/r/commit/abcdef0");
+        assert!(commit.is_none_or(|(repo, _)| repo.host != PrHost::Forgejo));
+    });
+    assert!(!calls.exists());
+
+    // A scan in the background does not hold up the settings.
+    let scan = std::thread::spawn(crate::refresh_sign_ins);
+    while !calls.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    quick("applying the settings", &|| {
+        crate::set_source_hosts(Some(crate::SourceHosts::default()));
+    });
+    scan.join().unwrap();
+    // What was scanned before the settings changed is not kept.
+    assert!(!forgejo());
+    crate::refresh_sign_ins();
+    quick("parsing a known server", &|| {
+        assert!(forgejo());
+    });
+
+    // Switched off, nothing is run for it and the server is not known.
+    std::fs::remove_file(&calls).unwrap();
+    crate::set_source_hosts(Some(crate::SourceHosts {
+        off: vec![PrHost::Forgejo],
+        ..crate::SourceHosts::default()
+    }));
+    crate::refresh_sign_ins();
+    assert_eq!(
+        crate::host_sign_in(PrHost::Forgejo),
+        crate::HostSignIn::SignedOut
+    );
+    assert!(!forgejo());
+    assert!(!calls.exists());
 }

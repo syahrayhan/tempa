@@ -204,6 +204,14 @@ pub(crate) fn remote_host(remote: &str) -> PrHost {
     }
 }
 
+/// A remote whose name says nothing may be a server a sign-in knows. Only for callers that have
+/// just run `git`: parsing text never starts a program.
+pub(crate) fn learn_server(remote: &str) {
+    if pr_host_from_url(remote) == PrHost::Other {
+        crate::forge::refresh_sign_ins();
+    }
+}
+
 /// The web host an ssh remote's `host` reaches, by a sign-in's ssh name or as ssh says.
 fn web_host_of(host: &str) -> Option<String> {
     crate::forgejo::web_host_of_ssh(host).or_else(|| web_host(host))
@@ -280,6 +288,7 @@ pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
 pub fn origin_repo(dir: &Path) -> Option<RepoId> {
     let dir = absolute(dir).ok()?;
     let out = Git::new(&dir, ["remote", "get-url", "origin"]).run().ok()?;
+    learn_server(&out.text());
     repo_of_remote(&out.text())
 }
 
