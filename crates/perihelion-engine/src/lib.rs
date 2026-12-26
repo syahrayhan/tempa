@@ -153,6 +153,7 @@ mod subagents;
 mod task_clock;
 mod task_results;
 mod text_generation;
+mod thread_groups;
 pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
@@ -433,6 +434,7 @@ pub use theme_palettes::{
     EMBER_DARK, EMBER_LIGHT, GROVE_DARK, GROVE_LIGHT, IRIS_DARK, IRIS_LIGHT, OCEAN_DARK,
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
+pub use thread_groups::{ThreadGroup, thread_group_name};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};

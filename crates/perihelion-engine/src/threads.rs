@@ -98,8 +98,12 @@ impl Engine {
         if isolation == Isolation::Worktree {
             self.refuse_agent_layout(project_id, from)?;
         }
-        self.create_thread_inner(project_id, title, isolation, false, None, from)
-            .map(|(thread, _)| thread)
+        let (thread, _) =
+            self.create_thread_inner(project_id, title, isolation, false, None, from)?;
+        if let Some(from) = from {
+            self.group_started_thread(from, &thread.id);
+        }
+        Ok(thread)
     }
 
     /// A new thread under `parent`, in its project, with `isolation`. The

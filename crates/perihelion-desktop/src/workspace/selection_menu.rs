@@ -132,6 +132,7 @@ impl Workspace {
                 },
             ))
         };
+        let grouping = self.group_entries(owner, &ids);
         let delete = {
             let owner_ = owner.clone();
             Entry::new(format!("Delete ({count})"))
@@ -144,12 +145,18 @@ impl Workspace {
                 .flatten()
                 .collect(),
             vec![regenerate],
+            grouping,
             vec![delete],
         ])
     }
 
     /// Asks once when there are several and unpinning is asked about.
-    fn unpin_picked(&mut self, ids: &[ThreadId], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn unpin_picked(
+        &mut self,
+        ids: &[ThreadId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selection.clear();
         cx.notify();
         if let [one] = ids {
@@ -187,7 +194,7 @@ impl Workspace {
         }
     }
 
-    fn settle_picked(&mut self, ids: &[ThreadId], cx: &mut Context<Self>) {
+    pub(super) fn settle_picked(&mut self, ids: &[ThreadId], cx: &mut Context<Self>) {
         self.selection.clear();
         let (busy, free): (Vec<_>, Vec<_>) = ids
             .iter()
@@ -401,6 +408,11 @@ mod tests {
             ]
         );
         let snooze = outline(&rows);
+        // With Thread groups on, its rows stand before "Delete".
+        cx.update(|app| owner.update(app, |view, _| view.settings.thread_groups_enabled = true));
+        let grouping = outline(&entries(cx, &owner));
+        let at = grouping.iter().position(|row| row == "Add to group…");
+        assert_eq!(at.map(|at| grouping[at + 2].as_str()), Some("Delete (3)"));
         assert!(snooze.contains(&"Snooze (3) > Custom…".to_owned()));
         assert!(!snooze.iter().any(|row| row.ends_with("Indefinitely")));
         // A chat that waits for approval holds the whole selection back from Snooze.

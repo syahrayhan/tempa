@@ -824,6 +824,13 @@ pub struct AppSettings {
     pub open_file_links_in_panel: bool,
     /// "Open subagents and side chats in": the main view, else the side panel.
     pub open_side_threads_in_main: bool,
+    /// Thread groups (beta) are offered and listed in the sidebar.
+    pub thread_groups_enabled: bool,
+    /// A group and its chats are tinted with the group's color.
+    pub thread_group_tint: bool,
+    /// Which group headings were opened or closed, by list and group. One not
+    /// named is as its list starts it.
+    pub thread_group_open: BTreeMap<String, bool>,
     /// Offer skills in the `/` menu too; `$` always does.
     pub show_skills_in_slash_menu: bool,
     /// Scale attached pictures to at most 2000px on the longest edge.
@@ -1114,6 +1121,9 @@ impl Default for AppSettings {
             show_slash_menu: true,
             open_file_links_in_panel: false,
             open_side_threads_in_main: false,
+            thread_groups_enabled: false,
+            thread_group_tint: false,
+            thread_group_open: BTreeMap::new(),
             show_skills_in_slash_menu: true,
             resize_image_attachments: true,
             queue_follow_ups: false,
@@ -2608,6 +2618,9 @@ mod tests {
             show_slash_menu: false,
             open_file_links_in_panel: true,
             open_side_threads_in_main: true,
+            thread_groups_enabled: true,
+            thread_group_tint: true,
+            thread_group_open: [("active:g".to_owned(), false)].into(),
             effort_bars: true,
             show_skills_in_slash_menu: false,
             resize_image_attachments: false,

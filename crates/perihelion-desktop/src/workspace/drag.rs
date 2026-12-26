@@ -139,7 +139,9 @@ impl Workspace {
         section_of(
             thread.status,
             self.thread_flags(thread),
-            self.settings.working_section && !self.settings.project_folders,
+            self.settings.working_section
+                && !self.settings.project_folders
+                && self.group_of(thread_id).is_none(),
         )
         .list()
     }
@@ -154,6 +156,7 @@ impl Workspace {
         let order = self.list_order(list);
         let order = moved_to(order, moved.as_str(), target.as_str());
         self.move_thread(moved, list, &order, cx);
+        self.follow_group(moved, target, cx);
     }
 
     /// Puts `thread_id` in `list`, which then reads as `order`.

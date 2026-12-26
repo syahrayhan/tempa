@@ -578,6 +578,7 @@ pub struct Workspace {
     tab_panes: HashMap<ThreadId, split::SplitPane>,
     subagent_list: subagents_panel::SubagentList,
     details_rows: details_rows::DetailsRows,
+    thread_groups: Vec<perihelion_engine::ThreadGroup>,
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
@@ -974,6 +975,7 @@ mod subagent_view;
 mod subagents_panel;
 mod suggestions;
 mod thread_find;
+mod thread_groups;
 mod thread_menu;
 mod thread_repos;
 pub(crate) mod thread_row;
@@ -1344,6 +1346,7 @@ impl Workspace {
             tab_panes: HashMap::new(),
             subagent_list: Default::default(),
             details_rows: Default::default(),
+            thread_groups: Vec::new(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),
@@ -1547,6 +1550,7 @@ impl Workspace {
     }
 
     fn reload_projects(&mut self) {
+        self.load_thread_groups();
         match self.engine.projects() {
             Ok(projects) => {
                 self.archived = projects

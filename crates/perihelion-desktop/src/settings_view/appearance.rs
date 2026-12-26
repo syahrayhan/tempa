@@ -1917,6 +1917,24 @@ impl SettingsView {
                 |s, v| s.composer_context = v,
                 cx,
             ),
+            self.switch_row(
+                &look,
+                "thread-groups",
+                "Thread groups",
+                "Beta. In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
+                self.settings.thread_groups_enabled,
+                |s, v| s.thread_groups_enabled = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
+                "thread-group-tint",
+                "Group color background",
+                "Tint a thread group and its threads with the group's color.",
+                self.settings.thread_group_tint,
+                |s, v| s.thread_group_tint = v,
+                cx,
+            ),
         ];
         let section_interface = section_with_action(
             &look,

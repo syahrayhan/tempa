@@ -216,6 +216,8 @@ impl Workspace {
             .iter()
             .filter(|thread| {
                 self.is_unsent(thread)
+                    // One started in a group is that group's.
+                    && self.group_of(&thread.id).is_none()
                     && Some(&thread.id) != open
                     && self.waiting_draft(&thread.id).is_none()
                     && !self.dictates_in(&thread.id)
@@ -339,6 +341,8 @@ impl Workspace {
         let title = format!("{} (fork)", open.thread.title);
         match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {
+                self.engine
+                    .group_started_thread(&open.thread.id, &thread.id);
                 self.reload_projects();
                 self.open_thread(&thread.id, window, cx);
             }

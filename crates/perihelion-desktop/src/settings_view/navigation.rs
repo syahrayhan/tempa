@@ -164,7 +164,7 @@ impl Group {
             Self::Interface => (
                 SettingsTab::Appearance,
                 "Interface",
-                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations",
+                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations thread groups color background",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -527,6 +527,8 @@ impl Group {
                 "Panel animations",
                 "Composer context",
                 "Thread details",
+                "Thread groups",
+                "Group color background",
             ],
             Self::Motion => &["Reduced motion"],
             Self::Type => &[
@@ -905,6 +907,8 @@ impl Group {
                 panel_animation_ms => "Panel animations",
                 composer_context => "Composer context",
                 hidden_details => "Thread details",
+                thread_groups_enabled => "Thread groups",
+                thread_group_tint => "Group color background",
             },
             Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
             Self::Type => restore! {
