@@ -1223,6 +1223,19 @@ fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding
     }
 }
 
+/// The Edit menu's rows, with T3 Code's Speech submenu where macOS has one.
+fn edit_menu(items: [MenuItem; 8]) -> Vec<MenuItem> {
+    let mut items = Vec::from(items);
+    if cfg!(target_os = "macos") {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::submenu(Menu::new("Speech").items([
+            MenuItem::action("Start Speaking", StartSpeaking),
+            MenuItem::action("Stop Speaking", StopSpeaking),
+        ])));
+    }
+    items
+}
+
 fn refresh_menus(cx: &App) {
     cx.set_menus(vec![
         Menu::new("Perihelion").items([
@@ -1245,7 +1258,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
-        Menu::new("Edit").items([
+        Menu::new("Edit").items(edit_menu([
             MenuItem::os_action("Undo", edit::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", edit::Redo, OsAction::Redo),
             MenuItem::separator(),
@@ -1254,7 +1267,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
             MenuItem::action("Paste as Text", PasteInline),
             MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
-        ]),
+        ])),
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle File Explorer", ToggleFileExplorer),

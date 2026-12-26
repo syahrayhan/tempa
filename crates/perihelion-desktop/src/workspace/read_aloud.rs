@@ -405,6 +405,21 @@ impl Workspace {
         )
     }
 
+    /// Edit → Start Speaking: reads the selected text.
+    pub(super) fn start_speaking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = TextSelection::selected_text(window, cx);
+        if text.trim().is_empty() {
+            text = self.composer.read(cx).selected_value().to_string();
+        }
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            self.notice = Some("Select some text to speak first.".into());
+            return cx.notify();
+        }
+        self.stop_reading(cx);
+        self.read_from(None, None, text, 0, cx);
+    }
+
     pub(super) fn render_read_aloud(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let reading = self.read_aloud.reading.as_ref();
         if reading.is_none() && self.read_aloud.preparing.is_none() {
@@ -713,5 +728,28 @@ mod tests {
             last.ends_with("foxtrot.") && !last.starts_with("Alpha"),
             "{last}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn start_speaking_reads_the_selection_and_stop_speaking_stops(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.composer.update(cx, |editor, cx| {
+                    editor.set_value("Say these words", w, cx);
+                    editor.set_selected_range(4..9, cx);
+                });
+                view.start_speaking(w, cx);
+                assert!(view.read_aloud.reading.is_some());
+                view.stop_reading(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().spoken, ["these"]);
+        assert_eq!(fake.0.lock().unwrap().speaking, 0);
     }
 }
