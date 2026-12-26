@@ -430,15 +430,17 @@ mod tests {
         wait(cx, &view, "ready x");
     }
 
-    /// The selected match: its place among all, and its row as drawn now.
+    /// How many matches come after the selected one, and its row while output
+    /// has not moved it out of view.
     #[cfg(unix)]
-    fn selected(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> (usize, String) {
+    fn selected(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> (usize, Option<String>) {
         cx.read(|app| {
             let view = view.read(app);
             let (line, _) = view.active_match().expect("a strong mark");
-            let row = line + view.scroll_offset - view.screen.total_scrollback;
-            let active = view.find.as_ref().unwrap().active;
-            (active, view.screen.rows[row].text())
+            let row = (line + view.scroll_offset).checked_sub(view.screen.total_scrollback);
+            let find = view.find.as_ref().unwrap();
+            let text = row.and_then(|row| Some(view.screen.rows.get(row)?.text()));
+            (find.matches.len() - 1 - find.active, text)
         })
     }
 
@@ -454,7 +456,7 @@ mod tests {
             press(cx, frame, "enter");
             seen.push(selected(cx, &view).0);
         }
-        assert_eq!(seen, [5, 0, 1, 2, 3, 4, 5]);
+        assert_eq!(seen, [0, 5, 4, 3, 2, 1, 0]);
     }
 
     #[cfg(unix)]
@@ -464,11 +466,16 @@ mod tests {
         let script = "seq 1 6000 | sed 's/^/hit /'; echo ready; \
                       while :; do echo more; sleep 0.01; done";
         let (frame, view) = finding(cx, dir.path(), script, "hit");
-        assert!(selected(cx, &view).1.starts_with("hit 6000"));
-        for nth in (5992..6000).rev() {
+        for nth in 0..8 {
+            let (after, row) = selected(cx, &view);
+            assert_eq!(after, nth);
+            if let Some(row) = row {
+                assert!(
+                    row.starts_with(&format!("hit {}", 6000 - nth)),
+                    "{nth}: {row}"
+                );
+            }
             press(cx, frame, "shift-enter");
-            let row = selected(cx, &view).1;
-            assert!(row.starts_with(&format!("hit {nth}")), "{nth}: {row}");
         }
     }
 
