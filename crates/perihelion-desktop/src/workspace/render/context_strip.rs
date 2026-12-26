@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 
 use super::*;
+use crate::menus;
 use gpui_kit::component::{popover::Popover, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
     AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, KeyDownEvent,
@@ -420,44 +421,48 @@ impl Workspace {
                     .text_color(muted)
                     .child(mark.to_string())
             }));
-        h_flex()
-            .id(SharedString::from(format!("strip-row-{ix}")))
-            .test_support()
-            .role(gpui_kit::Role::ListBoxOption)
-            .aria_label(if detail.is_empty() {
-                label
-            } else {
-                format!("{label}, {}", detail.join(", "))
-            })
-            .aria_selected(checked)
-            .w_full()
-            .min_h(px(HEIGHT))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .rounded(cx.theme().radius)
-            .text_sm()
-            .cursor_pointer()
-            .when(ix == self.strip.highlight, |line| {
-                line.bg(cx.theme().accent)
-            })
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over {
-                    this.strip.highlight = ix;
-                    cx.notify();
-                }
-            }))
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
+        let named = match &row {
+            Row::Ref(found) => Some(found.name.clone()),
+            _ => None,
+        };
+        let line =
+            h_flex()
+                .id(SharedString::from(format!("strip-row-{ix}")))
+                .test_support()
+                .role(gpui_kit::Role::ListBoxOption)
+                .aria_label(if detail.is_empty() {
+                    label
+                } else {
+                    format!("{label}, {}", detail.join(", "))
+                })
+                .aria_selected(checked)
+                .w_full()
+                .min_h(px(HEIGHT))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .rounded(cx.theme().radius)
+                .text_sm()
+                .cursor_pointer()
+                .when(ix == self.strip.highlight, |line| {
+                    line.bg(cx.theme().accent)
+                })
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.strip.highlight = ix;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_strip_row(row.clone(), window, cx)
-                }),
-            )
-            .children(icon.map(|icon| Icon::new(icon).size(px(14.)).text_color(muted)))
-            .child(name)
-            .when(checked, |line| {
-                line.child(Icon::new(IconName::Check).size(px(14.)))
-            })
-            .into_any_element()
+                }))
+                .children(icon.map(|icon| Icon::new(icon).size(px(14.)).text_color(muted)))
+                .child(name)
+                .when(checked, |line| {
+                    line.child(Icon::new(IconName::Check).size(px(14.)))
+                });
+        let id = SharedString::from(format!("strip-ref-{ix}"));
+        menus::copies_on_right_click(id, "Copy branch name", named, line)
     }
 
     fn render_strip_menu(
@@ -659,7 +664,7 @@ impl Workspace {
                 labelled,
                 cx,
             );
-            if changes {
+            let control = if changes {
                 self.strip_popover(
                     StripMenu::Workspace,
                     gpui_kit::Anchor::BottomLeft,
@@ -669,11 +674,24 @@ impl Workspace {
                 )
             } else {
                 trigger.into_any_element()
-            }
+            };
+            let path = match choice {
+                _ if several => None,
+                WorkspaceChoice::NewWorktree { .. } => None,
+                WorkspaceChoice::Existing { path, .. } => Some(path.clone()),
+                WorkspaceChoice::Current => Some(open.project.root_path.clone()),
+            };
+            menus::copies_on_right_click("strip-workspace-line", "Copy full path", path, control)
         });
         let branch = (!open.branches.is_empty()).then(|| {
             let current = open.branches.iter().find(|b| b.is_current);
             let label = branch_label(choice, current.map(|b| b.name.as_str()));
+            let chosen = match choice {
+                WorkspaceChoice::NewWorktree { base, .. } => base.clone(),
+                WorkspaceChoice::Existing { branch, .. } => branch.clone(),
+                WorkspaceChoice::Current => None,
+            };
+            let named = chosen.or_else(|| current.map(|b| b.name.clone()));
             let trigger = self
                 .strip_control(
                     ("strip-branch", IconName::GitBranch),
@@ -684,13 +702,14 @@ impl Workspace {
                     cx,
                 )
                 .disabled(self.branch_blocked(open, cx));
-            self.strip_popover(
+            let control = self.strip_popover(
                 StripMenu::Branch,
                 gpui_kit::Anchor::BottomRight,
                 trigger,
                 open,
                 cx,
-            )
+            );
+            menus::copies_on_right_click("strip-branch-line", "Copy branch name", named, control)
         });
         h_flex()
             .w_full()

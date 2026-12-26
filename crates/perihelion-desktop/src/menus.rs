@@ -6,11 +6,12 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, Hsla, ParentElement as _, SharedString, Styled as _, Window,
+    AnyElement, App, ClipboardItem, Context, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Window,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, h_flex,
-        menu::{PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::FluentBuilder as _,
@@ -42,6 +43,12 @@ impl Entry {
             label: label.into(),
             ..Self::default()
         }
+    }
+
+    /// A row that puts `text` on the clipboard.
+    pub(crate) fn copy(label: impl Into<SharedString>, text: String) -> Self {
+        Self::new(label)
+            .run(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
     }
 
     pub(crate) fn run(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -92,6 +99,25 @@ impl Entry {
             _ => Some(Entry::new(label).children(children)),
         }
     }
+}
+
+/// `child` with a right-click menu of one row that copies `text`, plain without it.
+pub(crate) fn copies_on_right_click(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    text: Option<String>,
+    child: impl IntoElement,
+) -> AnyElement {
+    let holder = div().id(id).flex_none().child(child);
+    let Some(text) = text else {
+        return holder.into_any_element();
+    };
+    holder
+        .context_menu(move |menu, window, cx| {
+            let entry = Entry::copy(label, text.clone()).icon(IconName::Copy);
+            fill(menu, &[entry], window, cx)
+        })
+        .into_any_element()
 }
 
 /// T3 Code's menu of an archived chat's row.

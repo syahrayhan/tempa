@@ -14,9 +14,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{PrListFilter, PrListState};
 use perihelion_git::{ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
@@ -57,11 +57,9 @@ pub(crate) fn link_entries(url: &str) -> Vec<Entry> {
         PrHost::Other => "host",
         host => host_label(host),
     };
-    let (copy, open) = (url.to_owned(), url.to_owned());
+    let open = url.to_owned();
     vec![
-        Entry::new("Copy link")
-            .icon(IconName::Copy)
-            .run(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        Entry::copy("Copy link", url.to_owned()).icon(IconName::Copy),
         Entry::new(format!("Open on {host}")).run(move |_, cx| super::open_link(&open, cx)),
     ]
 }

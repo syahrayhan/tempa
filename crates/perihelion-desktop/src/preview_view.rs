@@ -953,10 +953,6 @@ impl PreviewView {
 impl PreviewView {
     /// T3 Code's menu of a picture or video, with the rows that apply here.
     fn media_entries(&self, owner: &WeakEntity<Self>) -> Vec<Entry> {
-        let copies = |label: &'static str, text: String| {
-            Entry::new(label)
-                .run(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-        };
         let file =
             |label: &'static str, path: &Path, run: fn(&mut Self, PathBuf, &mut Context<Self>)| {
                 let (owner, path) = (owner.clone(), path.to_owned());
@@ -967,9 +963,12 @@ impl PreviewView {
         let path = self.path.as_deref().filter(|_| !self.attachment);
         let mut rows = Vec::new();
         if let Some(path) = path {
-            rows.push(copies("Copy full path", path.display().to_string()));
+            rows.push(Entry::copy("Copy full path", path.display().to_string()));
             if let Ok(relative) = path.strip_prefix(&self.root) {
-                rows.push(copies("Copy relative path", relative.display().to_string()));
+                rows.push(Entry::copy(
+                    "Copy relative path",
+                    relative.display().to_string(),
+                ));
             }
             let save = match self.kind {
                 PreviewKind::Image | PreviewKind::Svg => Some("Save image"),
