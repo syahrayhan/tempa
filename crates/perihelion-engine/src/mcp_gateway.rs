@@ -668,7 +668,7 @@ pub(crate) fn serve(
         GATEWAY_ENV,
         SOCKET_ENV,
         TOKEN_ENV,
-        crate::bridge::NO_BROWSER_ENV,
+        crate::bridge::TOOLS_ENV,
         crate::AGENT_MCP_ENV,
         "PERIHELION_DATA_DIR",
     ] {

@@ -27,6 +27,8 @@ pub(crate) struct Inner {
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// What the processes used lately; in memory only.
     pub(crate) resources: Mutex<crate::resource_history::ResourceLog>,
+    /// The chat of every [`crate::TurnRecorder`] alive: those with a turn under way.
+    pub(crate) turns: Mutex<Vec<perihelion_core::ThreadId>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
@@ -379,6 +381,7 @@ impl Engine {
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
                 resources: Default::default(),
+                turns: Mutex::default(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
@@ -533,10 +536,13 @@ impl Engine {
     /// any thread worktree) is touched.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
+        let mut chats = Vec::new();
         for thread in self.inner.store.list_threads(project_id)? {
             self.forget_workspace_choice(&thread)?;
+            chats.push(thread.id);
         }
         if self.inner.store.delete_project(project_id)? {
+            self.release_devices_of(chats);
             self.forget_project_meta(project_id)?;
             let approval = crate::worktree_setup::trust_key(project_id);
             self.inner.store.delete_setting(&approval)?;

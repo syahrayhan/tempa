@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → Secrets lists the saved secrets by name and the 1Password account.
 - Administrators can lock settings and limit agents with a policy file.
 - Local diagnostics can be exported to your own OpenTelemetry receiver.
+- Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
 - Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
 - Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
 - Add a sent or received picture back to the chat.

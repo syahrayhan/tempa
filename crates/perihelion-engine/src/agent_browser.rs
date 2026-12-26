@@ -567,20 +567,37 @@ impl Engine {
         })
     }
 
-    /// Gives the session `launch` opens for `chat` the browser tools: Perihelion's
-    /// server, and a token for it that lives as long as `launch.bridge`.
+    /// Gives the session `launch` opens for `chat` the browser tools.
     pub fn offer_browser_tools(&self, launch: &mut McpLaunch, chat: &ThreadId) {
+        if matches!(self.agent_browser_access(chat), Ok(true)) {
+            self.offer_bridge_tools(launch, chat, "browser", |session| session.allow_browser());
+        }
+    }
+
+    /// Gives the session `launch` opens for `chat` the device tools.
+    pub fn offer_device_tools(&self, launch: &mut McpLaunch, chat: &ThreadId) {
+        if self.agent_device_access() {
+            self.offer_bridge_tools(launch, chat, "devices", |session| session.allow_devices());
+        }
+    }
+
+    /// Perihelion's server in `launch`, with a token for `tools` that lives as
+    /// long as `launch.bridge`.
+    fn offer_bridge_tools(
+        &self,
+        launch: &mut McpLaunch,
+        chat: &ThreadId,
+        tools: &str,
+        allow: impl FnOnce(&crate::BridgeSession),
+    ) {
         let (Some(bridge), Some(own)) = (self.inner.bridge.get(), self.builtin_mcp()) else {
             return;
         };
-        if !matches!(self.agent_browser_access(chat), Ok(true)) {
-            return;
-        }
         let session = match &launch.bridge {
             Some(session) if session.chat == *chat => session.clone(),
-            _ => std::sync::Arc::new(bridge.session(chat)),
+            _ => std::sync::Arc::new(bridge.gateway_session(chat)),
         };
-        session.allow_browser();
+        allow(&session);
         if !launch
             .servers
             .iter()
@@ -593,10 +610,19 @@ impl Engine {
             .iter_mut()
             .filter(|server| crate::linked::same_server(server, &own))
         {
+            let mut listed = vec![tools.to_owned()];
+            listed.extend(
+                server
+                    .env
+                    .iter()
+                    .filter(|(name, _)| name == crate::bridge::TOOLS_ENV)
+                    .flat_map(|(_, value)| value.split(',').map(str::to_owned))
+                    .filter(|name| name != tools),
+            );
             server.env.retain(|(name, _)| {
                 name != crate::bridge::SOCKET_ENV
                     && name != crate::bridge::TOKEN_ENV
-                    && name != crate::bridge::NO_BROWSER_ENV
+                    && name != crate::bridge::TOOLS_ENV
             });
             server.env.push((
                 crate::bridge::SOCKET_ENV.to_owned(),
@@ -605,6 +631,9 @@ impl Engine {
             server
                 .env
                 .push((crate::bridge::TOKEN_ENV.to_owned(), session.token.clone()));
+            server
+                .env
+                .push((crate::bridge::TOOLS_ENV.to_owned(), listed.join(",")));
         }
         launch.bridge = Some(session);
     }

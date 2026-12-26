@@ -24,6 +24,7 @@ use crate::secret_requests::REQUEST_SECRET_TOOL;
 use crate::threads::Isolation;
 
 mod mcp_browser;
+mod mcp_device;
 mod mcp_forge;
 pub(crate) use mcp_forge::{is_forge_tool, is_issue_tool};
 
@@ -60,6 +61,8 @@ struct Access {
     tracker: bool,
     /// Drive Perihelion's browser: the app gave this session a token.
     browser: bool,
+    /// Simulators and emulators: the app's token opens them.
+    devices: bool,
     /// Show a page in the caller's own chat.
     visual: bool,
     /// Ask the user for a secret in the caller's own chat.
@@ -85,6 +88,7 @@ impl Access {
             forge: mcp_forge::origin(engine, cwd, caller).is_ok(),
             tracker: mcp_forge::tracks(engine, caller),
             browser: caller.is_some() && link.is_some_and(|link| link.browser),
+            devices: caller.is_some() && link.is_some_and(|link| link.devices),
             visual: caller.is_some(),
             secrets: caller.is_some() && link.is_some(),
         }
@@ -172,6 +176,7 @@ fn handle(
                 "serverInfo": {"name": MCP_SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
                 "instructions": instructions(
                     link.is_some_and(|link| link.browser),
+                    link.is_some_and(|link| link.devices),
                     caller.is_some() && link.is_some(),
                 ),
             })
@@ -188,6 +193,8 @@ fn handle(
                 }
             } else if mcp_browser::is_browser_tool(name) {
                 mcp_browser::call(engine, caller, link, name, &args)
+            } else if mcp_device::is_device_tool(name) {
+                mcp_device::call(caller, link, name, &args)
             } else {
                 call_tool(engine, cwd, caller, name, &args)
                     .map(|text| vec![json!({"type": "text", "text": text})])
@@ -208,7 +215,7 @@ fn handle(
 }
 
 /// What the server tells every agent about its tools.
-fn instructions(browser: bool, secrets: bool) -> String {
+fn instructions(browser: bool, devices: bool, secrets: bool) -> String {
     let mut said = String::from(
         "Search and read the user's earlier Perihelion chats, including chats with other coding \
          agents and in other projects. Use it when the user refers to earlier work or a \
@@ -221,6 +228,9 @@ fn instructions(browser: bool, secrets: bool) -> String {
     );
     if browser {
         said.push_str(mcp_browser::INSTRUCTIONS);
+    }
+    if devices {
+        said.push_str(mcp_device::INSTRUCTIONS);
     }
     if secrets {
         said.push_str(
@@ -249,6 +259,9 @@ fn tools(access: Access) -> Value {
     if access.browser {
         tools.extend(mcp_browser::tools());
     }
+    if access.devices {
+        tools.extend(mcp_device::tools());
+    }
     if access.visual {
         tools.push(crate::html_render::tool());
     }
@@ -266,6 +279,7 @@ pub(crate) fn is_tool(name: &str) -> bool {
         forge: true,
         tracker: false,
         browser: true,
+        devices: true,
         visual: true,
         secrets: true,
     };
