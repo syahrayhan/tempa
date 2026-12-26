@@ -807,6 +807,7 @@ mod agent_commands;
 mod agent_devices;
 mod agent_images;
 mod agent_requests;
+mod agent_tools;
 mod announcer;
 mod archive;
 mod asking;

@@ -1,0 +1,161 @@
+//! The tools that start and steer work, after T3 Code's: each call goes to the
+//! running app over the bridge, which knows the calling chat by the session's
+//! token and does the work (see [`crate::agent_tools`]).
+
+use std::time::{Duration, Instant};
+
+use perihelion_core::ThreadId;
+use serde_json::{Value, json};
+
+use super::mcp_browser::Link;
+use crate::agent_tools::{ToolKind, tool_kind};
+
+/// The longest the app may take to answer.
+const ANSWER: Duration = Duration::from_secs(60);
+/// Default and longest `mode: "wait"`, as T3 Code's.
+const WAIT_DEFAULT_MS: u64 = 30_000;
+const WAIT_MAX_MS: u64 = 45_000;
+
+const NO_APP: &str = "Only the agent of a chat in the running Perihelion app can use this tool.";
+
+pub(super) fn call(
+    caller: Option<&ThreadId>,
+    link: Option<&Link>,
+    name: &str,
+    args: &Value,
+) -> Result<Vec<Value>, String> {
+    let (Some(chat), Some(link)) = (caller, link) else {
+        return Err(NO_APP.into());
+    };
+    let ask = |name: &str, args: &Value| {
+        crate::bridge::call(&link.socket, &link.token, chat, name, args, ANSWER)
+    };
+    let answer = ask(name, args)?;
+    if name == "delegate_task" && args["mode"] == "wait" {
+        let wait = args["timeoutMs"]
+            .as_u64()
+            .unwrap_or(WAIT_DEFAULT_MS)
+            .clamp(1, WAIT_MAX_MS);
+        return wait_for_task(&ask, answer, Duration::from_millis(wait));
+    }
+    Ok(answer)
+}
+
+/// Sends one tool call to the app.
+type Ask<'a> = dyn Fn(&str, &Value) -> Result<Vec<Value>, String> + 'a;
+
+/// The content of an answer, which these tools write as one JSON text.
+fn reply_of(content: &[Value]) -> Value {
+    content
+        .first()
+        .and_then(|block| block["text"].as_str())
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default()
+}
+
+/// Asks until the task ends, asks something, or the time is up. It holds
+/// nothing meanwhile, and the app refuses once the caller's turn has ended.
+fn wait_for_task(ask: &Ask, mut answer: Vec<Value>, wait: Duration) -> Result<Vec<Value>, String> {
+    let start = Instant::now();
+    let task = json!({"taskId": reply_of(&answer)["taskId"]});
+    loop {
+        let reply = reply_of(&answer);
+        let ended = reply["workState"] == "result_available"
+            || reply["hasPendingQuestion"] == true
+            || !reply["pendingApproval"].is_null();
+        if ended {
+            return Ok(answer);
+        }
+        if start.elapsed() >= wait {
+            let mut reply = reply;
+            reply["waitTimedOut"] = json!(true);
+            return Ok(vec![json!({"type": "text", "text": reply.to_string()})]);
+        }
+        std::thread::sleep(Duration::from_secs(1).min(wait.saturating_sub(start.elapsed())));
+        answer = ask("task_status", &task)?;
+    }
+}
+
+/// The tools a session is offered.
+pub(super) fn tools(manage: bool) -> Vec<Value> {
+    all()
+        .into_iter()
+        .filter(|tool| {
+            tool["name"]
+                .as_str()
+                .and_then(tool_kind)
+                .is_some_and(|kind| manage || kind == ToolKind::Own)
+        })
+        .collect()
+}
+
+fn tool(
+    name: &str,
+    read_only: bool,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {"type": "object", "properties": properties, "required": required},
+        "annotations": {"readOnlyHint": read_only, "destructiveHint": !read_only}
+    })
+}
+
+fn all() -> Vec<Value> {
+    let text = |description: &str| json!({"type": "string", "description": description});
+    let id = || json!({"type": "string"});
+    let request_id = || text("Reuse it to retry the same call. A new call gets a new key.");
+    let target = || {
+        json!({"type": "object", "properties": {
+            "providerInstanceId": text("Provider instance id from `orchestrator_capabilities`."),
+            "driverKind": text("Prefer `providerInstanceId`."),
+            "model": id(),
+            "options": {"type": "array", "items": {"type": "object", "properties": {"id": id(), "value": id()}},
+                "description": "Ids vary by provider; see `orchestrator_capabilities`."},
+        }})
+    };
+    vec![
+        tool(
+            "orchestrator_capabilities",
+            true,
+            "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others.",
+            json!({"search": text("Match model ids and labels.")}),
+            &[],
+        ),
+        tool(
+            "delegate_task",
+            false,
+            "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+            json!({
+                "task": text("The whole task."),
+                "target": target(),
+                "title": id(),
+                "role": {"type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"]},
+                "isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit. Uncommitted edits stay out."},
+                "mode": {"type": "string", "enum": ["async", "wait"], "description": "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait."},
+                "timeoutMs": {"type": "integer", "description": "Mode 'wait' only. At most 45 s. A timeout does not cancel the child."},
+                "clientRequestId": request_id(),
+                "runtimeMode": {"type": "string", "enum": ["inherit", "approval-required", "auto-accept-edits", "auto", "full-access"], "description": "Omit unless the user asks for a supervised child. Above yours is rejected."},
+                "interactionMode": {"type": "string", "enum": ["inherit", "default", "plan"]},
+            }),
+            &["task"],
+        ),
+        tool(
+            "task_status",
+            false,
+            "Read one delegated task you started. Do not call it on a running task before its completion wakes you. `workState`: working, waiting_for_children, result_available. A finished turn with live child work is not done. `summary`: final result. Reading it marks it delivered.",
+            json!({"taskId": id()}),
+            &["taskId"],
+        ),
+        tool(
+            "task_cancel",
+            false,
+            "Stop one delegated task by `taskId`. Stops its running and queued turns and its delegates. A finished task keeps its result.",
+            json!({"taskId": id(), "reason": id(), "clientRequestId": request_id()}),
+            &["taskId"],
+        ),
+    ]
+}

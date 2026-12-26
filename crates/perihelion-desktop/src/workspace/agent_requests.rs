@@ -16,7 +16,7 @@ const AGENT_REQUEST_SECS: u64 = 3;
 impl Workspace {
     /// Starts the loop that runs the turns agents ask for. It runs while the
     /// window lives, and only does anything while the user lets agents
-    /// manage chats.
+    /// manage chats. It also wakes chats whose delegated tasks finished.
     pub(super) fn start_agent_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -36,6 +36,9 @@ impl Workspace {
                 cx.background_spawn(async move {
                     if let Err(error) = guides.start_requested_guides() {
                         log::warn!("couldn't start a review guide: {error}");
+                    }
+                    if let Err(error) = guides.settle_delegated_tasks() {
+                        log::warn!("couldn't wake a chat for its delegated tasks: {error}");
                     }
                 })
                 .await;
@@ -152,6 +155,13 @@ impl Workspace {
             );
             return;
         };
+        if let Some(reason) = self
+            .engine
+            .agent_request_refusal_on(&request, &choice.provider)
+        {
+            self.refuse_agent_request(&request, &thread, &reason, window, cx);
+            return;
+        }
         let model = request.model.clone().or(model);
         let mut text = request.text.clone();
         // A command is an ordinary message here, as in T3 Code.
@@ -167,11 +177,14 @@ impl Workspace {
                 return;
             }
         }
+        if request.plan {
+            self.plan_next_turn(&id, &choice, cx);
+        }
         let target = TurnTarget {
             thread_id: id.clone(),
             workdir,
             model,
-            options: Vec::new(),
+            options: request.options.clone(),
         };
         if !self.launch_turn(target, choice, text, Vec::new(), window, cx) {
             if let Err(error) = self.engine.requeue_agent_request(&request) {
@@ -179,7 +192,7 @@ impl Workspace {
             }
             return;
         }
-        if request.user {
+        if request.user || request.wake {
             return;
         }
         self.notify_thread(
@@ -194,6 +207,27 @@ impl Workspace {
                 thread.title
             )
             .into(),
+        );
+    }
+
+    /// Makes the next turn of `chat` a planning one.
+    fn plan_next_turn(&mut self, chat: &ThreadId, choice: &AgentChoice, cx: &mut Context<Self>) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *chat)
+        {
+            self.set_interaction_mode(InteractionMode::Plan, cx);
+            return;
+        }
+        self.last_runs.insert(
+            chat.clone(),
+            super::last_run::LastRun {
+                scope: choice.provider_scope(),
+                model: None,
+                options: Vec::new(),
+                interaction: InteractionMode::Plan,
+            },
         );
     }
 
@@ -244,6 +278,10 @@ impl Workspace {
     fn agent_named(&self, name: &str) -> Option<&AgentChoice> {
         let name = name.trim().to_lowercase();
         let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
+        let mut own = self.agents.iter().filter(usable);
+        if let Some(agent) = own.find(|agent| agent.provider_scope().to_lowercase() == name) {
+            return Some(agent);
+        }
         let mut agents = self.agents.iter().filter(usable);
         agents
             .clone()

@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod agent_tools;
 mod announce;
 mod antigravity_sign_in;
 mod app_commands;
@@ -55,6 +56,7 @@ mod compare;
 mod composer_text;
 mod conflicts;
 mod deep_link;
+mod delegation;
 mod demo;
 mod devices;
 pub mod diagnostics;
@@ -247,6 +249,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use agent_tools::{AgentAnswer, AgentEffect, is_agent_tool};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
 pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
@@ -281,6 +284,7 @@ pub use composer_text::{
     new_line as composer_new_line, styles as composer_styles,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
+pub use delegation::{AgentCatalog, AgentEntry, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
 pub use devices::{
     AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,
     DEVICE_HUB_VERSION, Decision as PermissionDecision, Device, DeviceAction, DeviceContext,

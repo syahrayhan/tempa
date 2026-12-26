@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::settings::RuntimeMode;
 
 const REQUEST_PREFIX: &str = "agent_request:";
 
@@ -52,7 +53,26 @@ pub struct AgentRequest {
     /// no leave to manage chats, and no chat's mode limits it.
     #[serde(default)]
     pub user: bool,
+    /// Perihelion's own note that delegated tasks finished: no chat asked.
+    #[serde(default)]
+    pub wake: bool,
+    /// Run it in plan mode.
+    #[serde(default)]
+    pub plan: bool,
+    /// The agent's options to run it with.
+    #[serde(default)]
+    pub options: Vec<(String, String)>,
     pub created_at: TimestampMs,
+}
+
+/// What a request carries besides its message.
+#[derive(Default)]
+pub(crate) struct RequestExtras {
+    pub model: Option<String>,
+    pub options: Vec<(String, String)>,
+    pub plan: bool,
+    pub user: bool,
+    pub wake: bool,
 }
 
 /// Where a chat stands for an agent that started or messaged it.
@@ -80,7 +100,7 @@ impl Engine {
         agent: Option<&str>,
         caller: Option<&ThreadId>,
     ) -> Result<AgentRequest> {
-        self.queue_turn(thread_id, text, agent, None, caller, false)
+        self.queue_request(thread_id, text, agent, caller, RequestExtras::default())
     }
 
     /// [`Engine::request_turn`] for a message the user sent from a terminal.
@@ -91,17 +111,21 @@ impl Engine {
         agent: Option<&str>,
         model: Option<&str>,
     ) -> Result<AgentRequest> {
-        self.queue_turn(thread_id, text, agent, model, None, true)
+        let extras = RequestExtras {
+            model: model.map(str::to_owned),
+            user: true,
+            ..RequestExtras::default()
+        };
+        self.queue_request(thread_id, text, agent, None, extras)
     }
 
-    fn queue_turn(
+    pub(crate) fn queue_request(
         &self,
         thread_id: &ThreadId,
         text: &str,
         agent: Option<&str>,
-        model: Option<&str>,
         caller: Option<&ThreadId>,
-        user: bool,
+        extras: RequestExtras,
     ) -> Result<AgentRequest> {
         let thread = self.thread_of(thread_id)?;
         if thread.status == ThreadStatus::Archived {
@@ -121,8 +145,11 @@ impl Engine {
                 .filter(|agent| !agent.is_empty())
                 .map(str::to_owned),
             caller: caller.cloned(),
-            model: model.map(str::to_owned),
-            user,
+            model: extras.model,
+            user: extras.user,
+            wake: extras.wake,
+            plan: extras.plan,
+            options: extras.options,
             created_at,
         };
         self.save_agent_request(&request)?;
@@ -133,7 +160,7 @@ impl Engine {
         Ok(request)
     }
 
-    fn save_agent_request(&self, request: &AgentRequest) -> Result<()> {
+    pub(crate) fn save_agent_request(&self, request: &AgentRequest) -> Result<()> {
         let value = serde_json::to_string(request)
             .map_err(|error| Error::Invalid(format!("couldn't store the request: {error}")))?;
         self.inner.store.set_setting(&request.key, &value)?;
@@ -171,10 +198,56 @@ impl Engine {
     /// Why `request` may not run now: either chat's mode can have changed
     /// while it waited.
     pub fn agent_request_refusal(&self, request: &AgentRequest) -> Option<String> {
-        if request.user {
+        if request.user || request.wake {
             return None;
         }
-        self.caller_refusal(request.caller.as_ref(), &request.thread_id)
+        let caller = request.caller.as_ref();
+        if request.plan {
+            // It runs planning, so only the caller and the modes matter.
+            return self
+                .gone_caller_refusal(caller)
+                .or_else(|| self.mode_refusal(caller, &request.thread_id));
+        }
+        self.caller_refusal(caller, &request.thread_id)
+    }
+
+    /// [`Engine::agent_request_refusal`], and why `provider` may not run it:
+    /// Auto approves everything for an agent that reviews nothing itself.
+    pub fn agent_request_refusal_on(
+        &self,
+        request: &AgentRequest,
+        provider: &str,
+    ) -> Option<String> {
+        self.agent_request_refusal(request).or_else(|| {
+            let loose = !request.user
+                && !request.wake
+                && self.caller_runtime_mode(request.caller.as_ref()) != RuntimeMode::FullAccess
+                && self.chat_runtime_mode(&request.thread_id) == RuntimeMode::Auto
+                && !self.reviews_own_permissions(provider);
+            loose.then(|| {
+                "That agent does not review its own actions, so Auto would allow everything. \
+                 Perihelion did not send the message."
+                    .to_owned()
+            })
+        })
+    }
+
+    /// Notes that the turn an agent asked for could not start, so whoever
+    /// waits for it stops waiting.
+    pub fn agent_turn_failed(&self, thread_id: &ThreadId, reason: &str) {
+        let asked = self
+            .inner
+            .store
+            .get_setting(&last_request_key(thread_id))
+            .is_ok_and(|value| value.is_some());
+        if asked
+            && let Err(error) = self
+                .inner
+                .store
+                .set_setting(&refused_key(thread_id), reason)
+        {
+            log::warn!("couldn't note that the turn of {thread_id} failed: {error}");
+        }
     }
 
     /// Takes `request` off the queue without running it and says `reason` in

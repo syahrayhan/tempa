@@ -1,0 +1,340 @@
+//! `delegate_task` and its siblings, as the app answers them for an agent.
+
+mod common;
+
+use common::Fixture;
+use perihelion_core::{Thread, ThreadId};
+use perihelion_engine::{
+    AgentCatalog, AgentEffect, AgentEntry, Isolation, MAX_ACTIVE_TASKS, RuntimeMode,
+};
+use serde_json::{Value, json};
+
+struct Setup {
+    fx: Fixture,
+    parent: Thread,
+}
+
+impl Setup {
+    /// A parent chat whose turn is running.
+    fn new() -> Self {
+        let fx = Fixture::new();
+        let mut settings = fx.engine.settings().unwrap();
+        settings.agents_manage_chats = true;
+        fx.engine.save_settings(&settings).unwrap();
+        let parent = fx.thread("Parent", Isolation::ProjectRoot);
+        fx.engine
+            .begin_turn(&parent.id, &fx.a, "go", false)
+            .unwrap();
+        Self { fx, parent }
+    }
+
+    fn catalog(&self) -> AgentCatalog {
+        let entry = |choice: &perihelion_engine::AgentChoice| AgentEntry {
+            id: choice.provider.clone(),
+            provider: choice.provider.clone(),
+            label: choice.label.clone(),
+            available: true,
+            models: Vec::new(),
+            options: Vec::new(),
+        };
+        AgentCatalog {
+            agents: vec![entry(&self.fx.a), entry(&self.fx.b)],
+            caller_options: Vec::new(),
+        }
+    }
+
+    fn tool_as(&self, caller: &ThreadId, tool: &str, args: Value) -> Result<Value, String> {
+        self.fx
+            .engine
+            .agent_tool(caller, tool, &args, &self.catalog())
+            .map(|answer| answer.reply)
+    }
+
+    fn tool(&self, tool: &str, args: Value) -> Result<Value, String> {
+        self.tool_as(&self.parent.id, tool, args)
+    }
+
+    fn delegate(&self, task: &str) -> (String, ThreadId) {
+        let reply = self.tool("delegate_task", json!({"task": task})).unwrap();
+        (
+            reply["taskId"].as_str().unwrap().to_owned(),
+            ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned()),
+        )
+    }
+
+    /// The app takes the child's queued message and runs it.
+    fn run_child(&self, child: &ThreadId) {
+        let request = self
+            .fx
+            .engine
+            .pending_agent_requests()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.thread_id == *child)
+            .expect("queued");
+        assert_eq!(self.fx.engine.agent_request_refusal(&request), None);
+        assert!(self.fx.engine.claim_agent_request(&request).unwrap());
+        let thread = self.fx.engine.thread_view(child).unwrap().thread;
+        self.fx.driver().turn(&thread, &self.fx.a, &request.text);
+    }
+
+    fn wakes(&self) -> Vec<perihelion_engine::AgentRequest> {
+        self.fx.engine.settle_delegated_tasks().unwrap();
+        let mut waiting = self.fx.engine.pending_agent_requests().unwrap();
+        waiting.retain(|r| r.wake);
+        waiting
+    }
+}
+
+#[test]
+fn a_finished_task_wakes_its_parent_once() {
+    let setup = Setup::new();
+    let (task, child) = setup.delegate("add tests for the parser");
+    let view = setup.fx.engine.thread_view(&child).unwrap();
+    assert_eq!(view.thread.parent_thread_id, Some(setup.parent.id.clone()));
+    let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert_eq!(status["status"], "queued");
+    assert_eq!(status["workState"], "working");
+    assert!(setup.wakes().is_empty(), "not before it ends");
+
+    setup.run_child(&child);
+    let wakes = setup.wakes();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0].thread_id, setup.parent.id);
+    assert!(wakes[0].text.contains(&task), "{}", wakes[0].text);
+    assert!(
+        wakes[0].text.contains("data from another agent"),
+        "{}",
+        wakes[0].text
+    );
+    assert_eq!(setup.fx.engine.agent_request_refusal(&wakes[0]), None);
+    assert!(setup.fx.engine.claim_agent_request(&wakes[0]).unwrap());
+    assert!(setup.wakes().is_empty(), "only once");
+
+    let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert_eq!(status["status"], "completed");
+    assert!(status["summary"].as_str().unwrap().contains("agent_output"));
+    let cancel = setup.tool("task_cancel", json!({"taskId": task})).unwrap();
+    assert_eq!(cancel["status"], "completed", "it keeps its result");
+}
+
+#[test]
+fn a_result_the_parent_read_does_not_wake_it() {
+    let setup = Setup::new();
+    let (task, child) = setup.delegate("look around");
+    setup.run_child(&child);
+    setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert!(setup.wakes().is_empty());
+}
+
+#[test]
+fn stop_on_the_parent_stops_its_children_and_their_children() {
+    let setup = Setup::new();
+    let (task, child) = setup.delegate("first part");
+    setup
+        .fx
+        .engine
+        .begin_turn(&child, &setup.fx.a, "go", false)
+        .unwrap();
+    let grandchild = setup
+        .tool_as(&child, "delegate_task", json!({"task": "a part of it"}))
+        .unwrap();
+    let grandchild = ThreadId::from(grandchild["childThreadId"].as_str().unwrap().to_owned());
+
+    assert!(
+        setup
+            .fx
+            .engine
+            .archive_thread(&setup.parent.id, false)
+            .unwrap_err()
+            .to_string()
+            .contains("running delegated tasks")
+    );
+    let stopped = setup
+        .fx
+        .engine
+        .stop_delegated_tasks(&setup.parent.id)
+        .unwrap();
+    assert_eq!(stopped, [grandchild.clone(), child.clone()]);
+    assert!(setup.fx.engine.pending_agent_requests().unwrap().is_empty());
+    let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert_eq!(status["status"], "cancelled");
+    assert!(setup.wakes().is_empty());
+    setup
+        .fx
+        .engine
+        .archive_thread(&setup.parent.id, false)
+        .unwrap();
+}
+
+#[test]
+fn a_child_is_never_looser_than_its_parent() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::ApprovalRequired)
+        .unwrap();
+    for mode in ["auto-accept-edits", "auto", "full-access"] {
+        let error = setup
+            .tool("delegate_task", json!({"task": "t", "runtimeMode": mode}))
+            .unwrap_err();
+        assert!(error.contains("broader than parent mode"), "{error}");
+    }
+    let mode_pick = setup
+        .tool(
+            "delegate_task",
+            json!({"task": "t", "target": {"options": [{"id": "mode", "value": "yolo"}]}}),
+        )
+        .unwrap_err();
+    assert!(mode_pick.contains("agent's own mode"), "{mode_pick}");
+    let (_, child) = setup.delegate("inherits");
+    assert_eq!(
+        engine.chat_runtime_mode(&child),
+        RuntimeMode::ApprovalRequired
+    );
+
+    // The user raising the child later does not let the parent write to it.
+    engine
+        .set_chat_runtime_mode(&child, RuntimeMode::FullAccess)
+        .unwrap();
+    let request = engine
+        .pending_agent_requests()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.thread_id == child)
+        .unwrap();
+    assert!(engine.agent_request_refusal(&request).is_some());
+}
+
+#[test]
+fn a_call_after_the_run_ended_does_nothing() {
+    let setup = Setup::new();
+    let idle = setup.fx.thread("Idle", Isolation::ProjectRoot);
+    let error = setup
+        .tool_as(&idle.id, "delegate_task", json!({"task": "t"}))
+        .unwrap_err();
+    assert!(error.contains("turn has ended"), "{error}");
+    assert!(setup.fx.engine.pending_agent_requests().unwrap().is_empty());
+    assert_eq!(
+        setup.fx.engine.threads(&setup.fx.project.id).unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn a_retry_makes_one_child_and_the_switch_is_needed() {
+    let setup = Setup::new();
+    let ask = json!({"task": "t", "clientRequestId": "one"});
+    let first = setup.tool("delegate_task", ask.clone()).unwrap();
+    let again = setup.tool("delegate_task", ask.clone()).unwrap();
+    assert_eq!(first["taskId"], again["taskId"]);
+    assert_eq!(setup.fx.engine.pending_agent_requests().unwrap().len(), 1);
+
+    let mut settings = setup.fx.engine.settings().unwrap();
+    settings.agents_manage_chats = false;
+    setup.fx.engine.save_settings(&settings).unwrap();
+    let error = setup.tool("delegate_task", ask).unwrap_err();
+    assert!(error.contains("turned off"), "{error}");
+}
+
+#[test]
+fn delegation_ends_at_a_limit() {
+    let setup = Setup::new();
+    for index in 0..MAX_ACTIVE_TASKS {
+        setup.delegate(&format!("part {index}"));
+    }
+    let error = setup
+        .tool("delegate_task", json!({"task": "one more"}))
+        .unwrap_err();
+    assert!(error.contains("run at once"), "{error}");
+
+    let setup = Setup::new();
+    let mut caller = setup.parent.id.clone();
+    for level in 0..3 {
+        if level > 0 {
+            setup
+                .fx
+                .engine
+                .begin_turn(&caller, &setup.fx.a, "go", false)
+                .unwrap();
+        }
+        let reply = setup
+            .tool_as(&caller, "delegate_task", json!({"task": "deeper"}))
+            .unwrap();
+        caller = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    }
+    setup
+        .fx
+        .engine
+        .begin_turn(&caller, &setup.fx.a, "go", false)
+        .unwrap();
+    let error = setup
+        .tool_as(&caller, "delegate_task", json!({"task": "too deep"}))
+        .unwrap_err();
+    assert!(error.contains("levels"), "{error}");
+}
+
+#[test]
+fn a_cancelled_task_stops_its_chat_and_only_its_parent_may_ask() {
+    let setup = Setup::new();
+    let (task, child) = setup.delegate("long work");
+    let other = setup.fx.thread("Other", Isolation::ProjectRoot);
+    setup
+        .fx
+        .engine
+        .begin_turn(&other.id, &setup.fx.a, "go", false)
+        .unwrap();
+    let error = setup
+        .tool_as(&other.id, "task_cancel", json!({"taskId": task}))
+        .unwrap_err();
+    assert!(error.contains("belongs to thread"), "{error}");
+
+    let answer = setup
+        .fx
+        .engine
+        .agent_tool(
+            &setup.parent.id,
+            "task_cancel",
+            &json!({"taskId": task}),
+            &setup.catalog(),
+        )
+        .unwrap();
+    assert_eq!(answer.reply["status"], "cancel_requested");
+    assert!(matches!(&answer.effects[..], [AgentEffect::Stop(id)] if *id == child));
+}
+
+#[test]
+fn auto_is_no_cover_for_an_agent_that_reviews_nothing() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::Auto)
+        .unwrap();
+    let other = setup.fx.thread("Other", Isolation::ProjectRoot);
+    engine
+        .set_chat_runtime_mode(&other.id, RuntimeMode::Auto)
+        .unwrap();
+    let request = engine
+        .request_turn(&other.id, "go", None, Some(&setup.parent.id))
+        .unwrap();
+    engine
+        .upsert_custom_provider(perihelion_engine::CustomProviderConfig {
+            id: "mine".into(),
+            label: "Mine".into(),
+            program: "/bin/sh".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            default_model: "local-1".into(),
+            enabled: true,
+            registry: None,
+        })
+        .unwrap();
+    assert_eq!(
+        engine.agent_request_refusal_on(&request, &setup.fx.a.provider),
+        None
+    );
+    let refused = engine
+        .agent_request_refusal_on(&request, "mine")
+        .expect("refused");
+    assert!(refused.contains("allow everything"), "{refused}");
+}

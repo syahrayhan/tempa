@@ -362,6 +362,12 @@ impl Engine {
     /// something that exists only there. The thread is not archived then.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
+        if self.has_running_tasks(thread_id) {
+            return Err(Error::Invalid(format!(
+                "Thread {thread_id} has running delegated tasks. Wait for them or cancel them \
+                 before archiving."
+            )));
+        }
         self.end_spotlight_of(&thread)?;
         if remove_worktree
             && let Some(main) = &thread.worktree_path
@@ -431,6 +437,10 @@ impl Engine {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
+        // The app stops their turns; here they are only taken off the queue.
+        if let Err(error) = self.stop_delegated_tasks(thread_id) {
+            log::warn!("couldn't stop the delegated tasks of {thread_id}: {error}");
+        }
         self.release_devices_of(vec![thread_id.clone()]);
         self.inner
             .store

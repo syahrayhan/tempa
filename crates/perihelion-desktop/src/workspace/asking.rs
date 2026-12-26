@@ -190,7 +190,7 @@ impl Workspace {
                             .icon(IconName::CircleStop)
                             .label("Stop")
                             .tooltip("Stop the turn that asks")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                     ),
                 )
             })

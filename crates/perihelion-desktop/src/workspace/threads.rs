@@ -868,6 +868,9 @@ impl Workspace {
         // A folder another chat shares was not taken, so it stays, also when
         // that chat goes meanwhile.
         let takes_folder = hold.as_ref().is_some_and(|hold| !hold.taken.is_empty());
+        if delete {
+            self.stop_delegated(&thread_id, cx);
+        }
         let engine = self.engine.clone();
         let target = thread_id.clone();
         let was_open = self

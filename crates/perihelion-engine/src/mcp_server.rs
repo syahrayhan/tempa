@@ -23,6 +23,7 @@ use crate::permission_modes::CALLER_CHAT_ENV;
 use crate::secret_requests::REQUEST_SECRET_TOOL;
 use crate::threads::Isolation;
 
+mod mcp_agent;
 mod mcp_browser;
 mod mcp_device;
 mod mcp_forge;
@@ -67,6 +68,8 @@ struct Access {
     visual: bool,
     /// Ask the user for a secret in the caller's own chat.
     secrets: bool,
+    /// The tools the app answers: the app gave this session a token.
+    app: bool,
 }
 
 impl Access {
@@ -91,6 +94,7 @@ impl Access {
             devices: caller.is_some() && link.is_some_and(|link| link.devices),
             visual: caller.is_some(),
             secrets: caller.is_some() && link.is_some(),
+            app: caller.is_some() && link.is_some(),
         }
     }
 }
@@ -193,6 +197,8 @@ fn handle(
                 }
             } else if mcp_browser::is_browser_tool(name) {
                 mcp_browser::call(engine, caller, link, name, &args)
+            } else if crate::agent_tools::is_agent_tool(name) {
+                mcp_agent::call(caller, link, name, &args)
             } else if mcp_device::is_device_tool(name) {
                 mcp_device::call(caller, link, name, &args)
             } else {
@@ -268,6 +274,9 @@ fn tools(access: Access) -> Value {
     if access.secrets {
         tools.push(crate::secret_requests::tool());
     }
+    if access.app {
+        tools.extend(mcp_agent::tools(access.manage));
+    }
     Value::Array(tools)
 }
 
@@ -282,6 +291,7 @@ pub(crate) fn is_tool(name: &str) -> bool {
         devices: true,
         visual: true,
         secrets: true,
+        app: true,
     };
     tools(all)
         .as_array()
@@ -745,6 +755,10 @@ fn send_message(
     engine
         .request_turn(&id, message, agent.as_deref(), caller)
         .map_err(|e| e.to_string())?;
+    // A message to a task of the caller's wakes it again with the reply.
+    if let Some(caller) = caller {
+        engine.follow_up_task(caller, &id)?;
+    }
     Ok(format!(
         "Queued the message for \"{}\" (chat_id={id}). The Perihelion app sends it once the chat is \
          idle. Call wait_for_chat for the reply.",

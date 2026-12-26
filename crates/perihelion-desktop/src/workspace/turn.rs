@@ -676,6 +676,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.engine.agent_turn_failed(&thread_id, &reason);
                         this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail_about(&thread_id, "Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
@@ -1595,9 +1596,11 @@ impl Workspace {
                 goal.paused = true;
             }
         }
-        // Stop also ends the chat's watches.
+        // Stop also ends the chat's watches and what it delegated.
         if let Some(open) = &self.open {
-            self.engine.unwatch_all(&open.thread.id);
+            let chat = open.thread.id.clone();
+            self.engine.unwatch_all(&chat);
+            self.stop_delegated(&chat, cx);
         }
         self.stop_turn(cx);
     }
@@ -1753,7 +1756,7 @@ impl Workspace {
     }
 
     /// The options the session under `key` last listed.
-    fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
+    pub(super) fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
         let known = self.known_configs.get(key).cloned().or_else(|| {
             let raw = self.engine.store().get_setting(&model_cache_key(key));
             serde_json::from_str(&raw.ok().flatten()?).ok()
