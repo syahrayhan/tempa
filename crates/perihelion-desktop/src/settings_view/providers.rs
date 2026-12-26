@@ -1017,8 +1017,8 @@ impl SettingsView {
             auth.view
                 .update(cx, |terminal, _| terminal.send_text(&format!("{code}\n")));
             clear_input(&self.auth_code_input, window, cx);
-            // The shell's terminal tells no exit, which would end a spinner.
-            if auth._exited.is_some() {
+            // Only an exit still to come ends a spinner; the shell's terminal tells none.
+            if auth._exited.is_some() && auth.view.read(cx).is_alive() {
                 self.start_status(FINISHING);
             } else {
                 self.status = Some("Code submitted.".into());

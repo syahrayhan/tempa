@@ -1337,9 +1337,6 @@ impl Workspace {
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
-            #[cfg(target_os = "macos")]
-            notice: browser_recording::left_notice(cx).or(startup_notice),
-            #[cfg(not(target_os = "macos"))]
             notice: startup_notice,
             toasts: toasts::Toasts::new(cx),
             link_menu: None,
@@ -1427,6 +1424,10 @@ impl Workspace {
             undo: Default::default(),
             _subscriptions: subscriptions,
         };
+        #[cfg(target_os = "macos")]
+        if let Some(written) = browser_recording::left_recording(cx) {
+            this.say_recording(&written);
+        }
         this.reload_projects();
         this.load_saved_drafts();
         if home {

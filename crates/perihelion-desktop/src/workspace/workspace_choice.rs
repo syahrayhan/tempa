@@ -152,11 +152,13 @@ impl Workspace {
                         } else {
                             this.launch_turn(target, choice, message, images, window, cx)
                         };
-                        // Told once, so a refusal must not replace it.
-                        this.notice = match (this.notice.take(), notice) {
-                            (Some(refused), Some(told)) => Some(format!("{refused} {told}").into()),
-                            (refused, told) => refused.or(told),
-                        };
+                        // Told once, so a refusal must neither replace it nor take it along.
+                        match (this.notice.take(), notice) {
+                            (Some(refused), Some(told)) => {
+                                this.keep_line(Kind::Warning, format!("{refused} {told}"));
+                            }
+                            (refused, told) => this.notice = refused.or(told),
+                        }
                         if !started {
                             this.not_sent(&thread_id, unsent, task, window, cx);
                         }

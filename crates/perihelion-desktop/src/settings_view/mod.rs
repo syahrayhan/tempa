@@ -1241,7 +1241,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// What went wrong and what happened, which the window shows as toasts.
     /// A status saying something was started. Whoever starts it also ends it:
     /// with the next status, or with [`Self::end_status`].
     fn start_status(&mut self, said: &'static str) {
@@ -1256,6 +1255,7 @@ impl SettingsView {
         }
     }
 
+    /// What went wrong and what happened, which the window shows as toasts.
     pub(crate) fn toast_lines(&mut self) -> [&mut Option<SharedString>; 2] {
         [&mut self.notice, &mut self.status]
     }

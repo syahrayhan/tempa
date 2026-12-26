@@ -761,3 +761,20 @@ fn what_a_link_warns_of_stays_and_what_it_cannot_do_is_an_error(cx: &mut TestApp
     follow(cx, "perihelion://chat/no-such-chat");
     assert_eq!(kinds(cx), [Kind::Warning, Kind::Error]);
 }
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn a_lost_recording_is_an_error_that_stays(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let (done, written) = async_channel::bounded(1);
+    t.with(cx, |view, _, cx| view.recording_started(written, cx));
+    let lost = "The recording could not be written. The disk is full.";
+    done.try_send(Err(lost.into())).unwrap();
+    t.pass(cx, SECOND * 60);
+    t.draw(cx, |_, app| {
+        let toasts = &t.owner.read(app).toasts;
+        let up: Vec<_> = toasts.manager.iter().map(|(_, t, _)| t).collect();
+        assert_eq!(up.len(), 1);
+        assert_eq!((up[0].kind, up[0].said.as_ref()), (Kind::Error, lost));
+    });
+}
