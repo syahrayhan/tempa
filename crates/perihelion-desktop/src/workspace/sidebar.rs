@@ -10,6 +10,7 @@ use perihelion_engine::{RowLayout, SidebarList};
 
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
+use super::run_actions::Actions;
 use super::settle_sweep::{SweepAction, SweepFrom};
 use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
@@ -69,8 +70,10 @@ impl ThreadFlags {
 }
 
 /// How many of a folder's terminals work on something.
-fn count_busy(tabs: &[Entity<TerminalView>], cx: &App) -> usize {
-    tabs.iter().filter(|tab| tab.read(cx).is_busy()).count()
+fn count_busy(tabs: &[Entity<TerminalView>], actions: &Actions, cx: &App) -> usize {
+    (tabs.iter())
+        .filter(|tab| !actions.is_settle_run(tab.entity_id()) && tab.read(cx).is_busy())
+        .count()
 }
 
 /// `collect_working` moves running chats out of the way of the ones that wait
@@ -1029,7 +1032,7 @@ impl Workspace {
             let busy = self
                 .terminals
                 .get(folder)
-                .map_or(0, |tabs| count_busy(tabs, cx));
+                .map_or(0, |tabs| count_busy(tabs, &self.actions, cx));
             // Noted for rows out of sight too, or they would redraw for ever.
             changed |= std::mem::replace(shown, busy) != busy;
         }
@@ -1076,7 +1079,7 @@ impl Workspace {
         // belong to a chat.
         let terminals = folder.map_or(0, |folder| {
             let tabs = self.terminals.get(folder);
-            let busy = tabs.map_or(0, |tabs| count_busy(tabs, cx));
+            let busy = tabs.map_or(0, |tabs| count_busy(tabs, &self.actions, cx));
             let mut shown = self.busy_terminals.borrow_mut();
             shown.insert(folder.to_path_buf(), busy);
             busy

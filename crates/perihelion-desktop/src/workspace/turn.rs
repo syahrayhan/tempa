@@ -346,6 +346,11 @@ impl Workspace {
                 return false;
             }
         }
+        // A new worktree's action starts before its first turn.
+        if let Ok(Some(action)) = self.engine.take_worktree_action(&target.thread_id) {
+            self.launch_after_action(action, target, choice, message, images, window, cx);
+            return true;
+        }
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,

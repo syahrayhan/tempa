@@ -1,9 +1,10 @@
 //! Project actions, T3 Code's `scripts`: named commands a project runs from a
 //! chat, on a new worktree, or when a chat settles.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use perihelion_core::ProjectId;
+use perihelion_core::{ProjectId, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,6 +18,15 @@ pub const MAX_ACTIONS: usize = 50;
 pub const MAX_ACTION_ID: usize = 24;
 /// The `script.<id>.run` commands Perihelion has for `perihelion.json`.
 const TAKEN_IDS: [&str; 3] = ["check", "run", "setup"];
+/// The chats already known as settled, so each settling is acted on once.
+const SETTLED_KEY: &str = "settled_handled";
+
+/// Whether a chat's new worktree still has its action to run ("due"), or gets
+/// none of those that run by themselves ("held").
+pub(crate) fn worktree_key(thread: &ThreadId) -> String {
+    format!("worktree_actions:{thread}")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionIcon {
@@ -223,6 +233,70 @@ impl Engine {
         Ok(all.into_iter().map(|action| action.id).collect())
     }
 
+    /// Notes a worktree made for `thread`. `held` when an agent asked for it
+    /// below Full access: no action runs there by itself.
+    pub(crate) fn note_new_worktree(&self, thread: &ThreadId, held: bool) -> Result<()> {
+        let mark = if held { "held" } else { "due" };
+        Ok(self.store().set_setting(&worktree_key(thread), mark)?)
+    }
+
+    /// The action to run on the chat's new worktree, told once.
+    ///
+    /// # Errors
+    /// When the chat or the settings cannot be read.
+    pub fn take_worktree_action(&self, thread: &ThreadId) -> Result<Option<ProjectAction>> {
+        let key = worktree_key(thread);
+        if self.store().get_setting(&key)?.as_deref() != Some("due") {
+            return Ok(None);
+        }
+        self.store().delete_setting(&key)?;
+        let project = self.thread_of(thread)?.project_id;
+        let mut actions = self.project_actions(&project)?.into_iter();
+        Ok(actions.find(|action| action.run_on_worktree_create))
+    }
+
+    /// The action to run when `thread` settles: only in a worktree of its own,
+    /// never one an agent asked for below Full access.
+    ///
+    /// # Errors
+    /// When the settings cannot be read.
+    pub fn settle_action(&self, thread: &Thread) -> Result<Option<ProjectAction>> {
+        let held = self.store().get_setting(&worktree_key(&thread.id))?;
+        if thread.worktree_path.is_none() || held.as_deref() == Some("held") {
+            return Ok(None);
+        }
+        let mut actions = self.project_actions(&thread.project_id)?.into_iter();
+        Ok(actions.find(|action| action.run_on_settle))
+    }
+
+    /// Those of `chats` (each with whether it is settled) that settled since
+    /// the last call, each told once, whichever window asks. The first call
+    /// ever only notes them.
+    // shortcut: a deleted chat's id stays in the list; prune it if it grows.
+    ///
+    /// # Errors
+    /// When the settings cannot be read or written.
+    pub fn newly_settled(&self, chats: &[(ThreadId, bool)]) -> Result<Vec<ThreadId>> {
+        let saved = self.store().get_setting(SETTLED_KEY)?;
+        let mut known: BTreeSet<String> = match &saved {
+            Some(text) => serde_json::from_str(text).unwrap_or_default(),
+            None => BTreeSet::new(),
+        };
+        let mut new = Vec::new();
+        for (id, settled) in chats {
+            if !*settled {
+                known.remove(id.as_str());
+            } else if known.insert(id.as_str().to_owned()) && saved.is_some() {
+                new.push(id.clone());
+            }
+        }
+        let text = serde_json::to_string(&known).unwrap_or_default();
+        if saved.as_deref() != Some(text.as_str()) {
+            self.store().set_setting(SETTLED_KEY, &text)?;
+        }
+        Ok(new)
+    }
+
     /// The actions the `perihelion.json` of `project` lists, and the entries
     /// left out. None of them runs before the user imports it.
     ///
@@ -274,6 +348,7 @@ pub(crate) fn read_actions(list: Vec<Value>) -> (Vec<ProjectAction>, Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::threads::Isolation;
 
     #[test]
     fn a_wrong_entry_is_left_out_alone_and_named() {
@@ -390,6 +465,74 @@ mod tests {
         std::fs::write(root.join("perihelion.json"), file).unwrap();
         assert_eq!(engine.file_actions(&id).unwrap().0.len(), 1);
         assert!(engine.project_actions(&id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_worktree_runs_its_action_once_and_a_held_one_never() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("code");
+        std::fs::create_dir(&root).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(&root).unwrap().id;
+        let action = ProjectAction {
+            id: "up".into(),
+            name: "Up".into(),
+            command: "true".into(),
+            run_on_worktree_create: true,
+            run_on_settle: true,
+            ..Default::default()
+        };
+        engine
+            .update_settings(|s| s.project_actions = vec![action.clone()])
+            .unwrap();
+        let mine = engine.create_thread(&id, "a", Isolation::Worktree).unwrap();
+        assert_eq!(
+            engine.take_worktree_action(&mine.id).unwrap(),
+            Some(action.clone())
+        );
+        assert_eq!(engine.take_worktree_action(&mine.id).unwrap(), None);
+        assert_eq!(engine.settle_action(&mine).unwrap(), Some(action.clone()));
+        // An agent below Full access asks for one: nothing runs there.
+        let theirs = engine
+            .create_thread_from(&id, "b", Isolation::Worktree, None)
+            .unwrap();
+        assert_eq!(engine.take_worktree_action(&theirs.id).unwrap(), None);
+        assert_eq!(engine.settle_action(&theirs).unwrap(), None);
+        // One in the project's own checkout never settles with a script.
+        let here = engine
+            .create_thread(&id, "c", Isolation::ProjectRoot)
+            .unwrap();
+        assert_eq!(engine.settle_action(&here).unwrap(), None);
+        assert_eq!(engine.take_worktree_action(&here.id).unwrap(), None);
+    }
+
+    #[test]
+    fn each_settling_is_told_once_and_old_ones_never() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let [a, b] = ["a", "b"].map(ThreadId::from);
+        let told = |settled: [bool; 2]| {
+            let chats = [(a.clone(), settled[0]), (b.clone(), settled[1])];
+            engine.newly_settled(&chats).unwrap()
+        };
+        assert!(told([true, false]).is_empty());
+        assert_eq!(told([true, true]), std::slice::from_ref(&b));
+        assert!(told([true, true]).is_empty());
+        assert!(told([false, true]).is_empty());
+        assert_eq!(told([true, true]), std::slice::from_ref(&a));
     }
 
     #[test]

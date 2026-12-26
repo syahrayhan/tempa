@@ -685,6 +685,7 @@ impl Engine {
         match done {
             Ok(made) => {
                 self.inner.store.delete_setting(&key(thread_id))?;
+                self.note_new_worktree(thread_id, false)?;
                 Ok(Some(made))
             }
             Err(error) => {

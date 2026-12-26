@@ -441,7 +441,7 @@ impl Workspace {
 
     /// [`Self::close_terminal_tab`] in folder `cwd`. In another folder than the open chat's
     /// the panels and the focus stay.
-    fn close_terminal_in(
+    pub(super) fn close_terminal_in(
         &mut self,
         cwd: PathBuf,
         ix: usize,

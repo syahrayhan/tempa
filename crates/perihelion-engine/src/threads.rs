@@ -10,6 +10,7 @@ use perihelion_core::{
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
+use crate::settings::RuntimeMode;
 
 /// How a new thread gets its working directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,8 +99,14 @@ impl Engine {
         if isolation == Isolation::Worktree {
             self.refuse_agent_layout(project_id, from)?;
         }
-        self.create_thread_inner(project_id, title, isolation, false, None, from)
-            .map(|(thread, _)| thread)
+        let (thread, _) =
+            self.create_thread_inner(project_id, title, isolation, false, None, from)?;
+        if thread.worktree_path.is_some()
+            && self.caller_runtime_mode(from) != RuntimeMode::FullAccess
+        {
+            self.note_new_worktree(&thread.id, true)?;
+        }
+        Ok(thread)
     }
 
     /// A new thread under `parent`, in its project, with `isolation`. The
@@ -169,6 +176,9 @@ impl Engine {
             }
             None => None,
         };
+        if worktree_path.is_some() {
+            self.note_new_worktree(&thread.id, false)?;
+        }
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
                 self.remove_linked_worktrees(&project.id, path);
@@ -435,6 +445,9 @@ impl Engine {
         self.inner
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
+        self.inner
+            .store
+            .delete_setting(&crate::project_actions::worktree_key(thread_id))?;
         self.forget_tool_repo(thread_id)?;
         let half_made = self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.

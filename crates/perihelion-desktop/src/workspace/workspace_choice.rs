@@ -91,6 +91,23 @@ impl Workspace {
                     Ok::<_, perihelion_engine::Error>(Some((made, workdir, scripts, warning)))
                 })
                 .await;
+            // Before the message leaves, so that the wait can still hand it back.
+            if matches!(made, Ok(Some(_))) && !stop.load(Ordering::Relaxed) {
+                let action = this.update_in(cx, |this, window, cx| {
+                    let action = this.engine.take_worktree_action(&thread_id).ok().flatten();
+                    let shown = (this.open.as_ref()).is_some_and(|o| o.thread.id == thread_id);
+                    // The open chat moves to the worktree, where the action shows.
+                    if action.is_some() && shown {
+                        this.reload_projects();
+                        this.open_thread_inner(&thread_id, false, window, cx);
+                    }
+                    action
+                });
+                if let Ok(Some(action)) = action {
+                    let id = thread_id.clone();
+                    Self::run_worktree_action(&this, id, action, Some(&*stop), cx).await;
+                }
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 this.strip.making.remove(&thread_id);
@@ -202,7 +219,7 @@ impl Workspace {
 
     /// Puts a message that did not go back into its chat's composer. A
     /// scheduled run's prompt never was there.
-    fn not_sent(
+    pub(super) fn not_sent(
         &mut self,
         thread_id: &ThreadId,
         draft: ComposerDraft,
@@ -313,14 +330,14 @@ fn kept_notice(kept: &[String]) -> String {
     )
 }
 
-fn task_of(message: &TurnMessage) -> Option<Box<perihelion_engine::TaskDispatch>> {
+pub(super) fn task_of(message: &TurnMessage) -> Option<Box<perihelion_engine::TaskDispatch>> {
     match message {
         TurnMessage::Task(dispatch) => Some(dispatch.clone()),
         _ => None,
     }
 }
 
-fn draft_of(message: &TurnMessage) -> ComposerDraft {
+pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
     match message {
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _) => draft.clone(),
         TurnMessage::Text(text) | TurnMessage::Typed(text) => ComposerDraft {

@@ -1520,6 +1520,7 @@ impl Workspace {
         cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
+        this.start_settle_watch(window, cx);
         this.start_keep_awake(cx);
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
