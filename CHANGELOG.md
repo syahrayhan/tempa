@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Pull requests and Issues are now separate pages listing every project's items, with filters, sorting and saved views.
+- What you open from these pages stands in tabs in the right panel.
+- The sidebar has an Issues button and shows Back on these pages. The command palette has "Open issues".
+- With Shift held, pull request rows offer Merge, Ready for review and Reopen as well as Close.
 - New Claude chats start with Claude in Chrome on when its extension is installed.
 - On the Welcome page, an installed agent goes straight to its sign-in.
 - Pictures returned by tool calls show in the chat, open larger and can be saved.
@@ -207,6 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The Pull requests page says why a project could not be read.
 - Find in thread floats at the top right of the chat instead of pushing it down, and shows which match is selected.
 - Dialogs have T3 Code's backdrop, corners, large title and button bar. Buttons that delete or stop are solid red.
 - Approvals for a push name the repository's `pre-push` hook.
