@@ -164,12 +164,13 @@ pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
     DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
 };
-pub use github_accounts::{GithubHost, GithubStatus};
+pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use outside_agents::{
     AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
 };
+pub use perihelion_git::HostLogins;
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{

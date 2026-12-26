@@ -540,6 +540,7 @@ pub fn merge_settings(
             || key == "provider_env"
             || key == "text_generators"
             || key == "github_tokens"
+            || key == "github_logins"
         {
             continue;
         }
@@ -858,6 +859,8 @@ pub struct AppSettings {
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
     /// One row per GitHub host with a saved token; see [`Engine::set_github_token`].
     pub github_tokens: Vec<crate::EnvVar>,
+    /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
+    pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// Per provider scope; see [`Engine::set_instance`].
     pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
@@ -1021,6 +1024,7 @@ impl Default for AppSettings {
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
+            github_logins: BTreeMap::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,

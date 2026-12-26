@@ -2,19 +2,24 @@
 //! Perihelion is built by `pr::cli_command`, which asks [`gh_env`].
 //!
 //! A token only ever goes into the environment of the `gh` process that needs it: never into an
-//! argument, an error or a log. Without a saved token nothing is added and `gh` runs as the user
-//! set it up.
+//! argument, an error or a log. Without a saved token or a chosen login nothing is added and
+//! `gh` runs as the user set it up.
+//!
+//! The order is T3 Code's: a token saved in Settings, then a token variable of this process,
+//! then the login chosen for the repository, its owner or its host, then `gh`'s active login.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::git::{Git, run_with_input};
-use crate::{Error, Result};
+use crate::{Error, RepoId, Result};
 
 /// Time limit for a call that only reads the login, so a stuck keyring does not hang the rest.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -22,9 +27,57 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 /// Reads the token saved for a host; `Err` says why it cannot be read.
 pub type ReadToken = dyn Fn(&str) -> std::result::Result<Option<String>, String> + Send + Sync;
 
+/// The `gh` logins chosen on one host. Owners and `owner/name` repositories are lowercase.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostLogins {
+    /// The host's account.
+    pub account: Option<String>,
+    pub owners: BTreeMap<String, String>,
+    pub repositories: BTreeMap<String, String>,
+}
+
+impl HostLogins {
+    /// The logins chosen for `repository` (`owner/name`, or an owner), the most specific
+    /// first. A login `gh` no longer holds gives way to the next.
+    pub fn chosen(&self, repository: Option<&str>) -> Vec<&str> {
+        let key = repository.map(str::to_ascii_lowercase);
+        let owner = key.as_deref().and_then(|k| k.split('/').next());
+        let mut chosen: Vec<&str> = Vec::new();
+        for login in [
+            key.as_deref().and_then(|k| self.repositories.get(k)),
+            owner.and_then(|o| self.owners.get(o)),
+            self.account.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !chosen.contains(&login.as_str()) {
+                chosen.push(login);
+            }
+        }
+        chosen
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.account.is_none() && self.owners.is_empty() && self.repositories.is_empty()
+    }
+}
+
+/// A name `gh` can have for an account; nothing that reads as a flag.
+pub fn is_github_login(login: &str) -> bool {
+    (1..=100).contains(&login.len())
+        && !login.starts_with('-')
+        && login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+}
+
 /// What Settings say about GitHub sign-in.
 #[derive(Clone)]
 pub struct GhAccounts {
+    /// The chosen logins by lowercase host.
+    pub hosts: BTreeMap<String, HostLogins>,
     /// Lowercase hosts with a token saved in Settings.
     pub saved: BTreeSet<String>,
     pub read_token: Arc<ReadToken>,
@@ -90,8 +143,30 @@ fn token_variable(host: &str) -> &'static str {
     }
 }
 
+thread_local! {
+    static ACTING_ON: RefCell<Option<Target>> = const { RefCell::new(None) };
+}
+
+/// Ends [`acting_on`].
+pub(crate) struct ActingOn(Option<Target>);
+
+impl Drop for ActingOn {
+    fn drop(&mut self) {
+        ACTING_ON.set(self.0.take());
+    }
+}
+
+/// Names the repository of the `gh` calls this thread makes while the guard lives, for those
+/// whose arguments only hold a node id.
+pub(crate) fn acting_on(repo: &RepoId) -> ActingOn {
+    ActingOn(ACTING_ON.replace(Some(Target {
+        host: repo.domain.to_ascii_lowercase(),
+        repository: Some(repo.path.to_ascii_lowercase()),
+    })))
+}
+
 /// The host and repository (`owner/name`) a `gh` call acts on.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) host: String,
     pub(crate) repository: Option<String>,
@@ -99,6 +174,9 @@ pub(crate) struct Target {
 
 /// Reads the target from the arguments, else from the remotes of `dir` as `gh` itself would.
 pub(crate) fn target(dir: &Path, args: &[String]) -> Target {
+    if let Some(named) = ACTING_ON.with_borrow(Clone::clone) {
+        return named;
+    }
     let mut host = None;
     let mut repository = None;
     let (mut owner, mut name) = (None, None);
@@ -240,27 +318,95 @@ fn base_repository(dir: &Path, on_host: Option<&str>) -> Option<(String, String)
 /// Settings say nothing, so that `gh` does what it would do by itself.
 ///
 /// # Errors
-/// When a saved token cannot be read: the call must not go out under another account.
+/// When a saved token or a chosen login's token cannot be read: the call must not go out
+/// under another account.
 pub(crate) fn gh_env(dir: &Path, args: &[String]) -> Result<Vec<(&'static str, String)>> {
     let Some(accounts) = accounts() else {
         return Ok(Vec::new());
     };
     let target = target(dir, args);
     let host = target.host.as_str();
-    if !accounts.saved.contains(host) {
-        return Ok(Vec::new());
+    if accounts.saved.contains(host) {
+        let token = (accounts.read_token)(host)
+            .ok()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "The GitHub token saved for {host} can't be read. Save it again in Settings \
+                     → Source control & issues."
+                ))
+            })?;
+        return Ok(signed_in(host, token));
     }
-    let token = (accounts.read_token)(host)
-        .ok()
-        .flatten()
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| {
-            Error::InvalidInput(format!(
-                "The GitHub token saved for {host} can't be read. Save it again in Settings → \
-                 Source control & issues."
-            ))
-        })?;
-    Ok(signed_in(host, token))
+    Ok(
+        match chosen_login(&accounts, host, target.repository.as_deref())? {
+            Some((_, token)) => signed_in(host, token),
+            None => Vec::new(),
+        },
+    )
+}
+
+/// The login Settings choose for a repository and its token, when a choice applies: not when a
+/// token variable of this process comes first, nor when `gh` holds none of the chosen logins.
+fn chosen_login(
+    accounts: &GhAccounts,
+    host: &str,
+    repository: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    let Some(logins) = accounts.hosts.get(host) else {
+        return Ok(None);
+    };
+    if env_token_variable(host).is_some() {
+        return Ok(None);
+    }
+    for login in logins.chosen(repository) {
+        if let Some(token) = login_token(host, login)? {
+            return Ok(Some((login.to_owned(), token)));
+        }
+    }
+    Ok(None)
+}
+
+/// The token `gh` keeps for `login` on `host`; `None` when it has none.
+fn login_token(host: &str, login: &str) -> Result<Option<String>> {
+    if !is_github_login(login) || !is_github_host(host) {
+        return Ok(None);
+    }
+    let mut cmd = auth_command(&["auth", "token", "--hostname", host, "--user", login]);
+    // `gh` answers with these variables instead of the login it was asked for.
+    for var in TOKEN_VARIABLES {
+        cmd.env_remove(var);
+    }
+    let Some(out) = run_auth(cmd)? else {
+        return Ok(None);
+    };
+    let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if out.status.success() && !token.is_empty() {
+        return Ok(Some(token));
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    // A `gh` before 2.40 holds one login per host, so there is nothing to choose.
+    if said.contains("no oauth token") || said.contains("unknown flag: --user") {
+        return Ok(None);
+    }
+    // What `gh` printed stays out of the message: it was asked for a token.
+    Err(Error::InvalidInput(format!(
+        "gh couldn't hand over the login {login} for {host}. Check `gh auth status`."
+    )))
+}
+
+const TOKEN_VARIABLES: [&str; 4] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
+
+/// The repository `gh` acts on in `dir` when none is named: its host and `owner/name`.
+pub fn gh_repository(dir: &Path) -> Option<(String, String)> {
+    let (host, path) = base_repository(dir, None)?;
+    Some((host, path.to_ascii_lowercase()))
 }
 
 fn signed_in(host: &str, token: String) -> Vec<(&'static str, String)> {
@@ -423,6 +569,32 @@ mod tests {
             of(&["pr", "create", "--title", "-R", "--hostname", "github.com"]),
             on("github.com", None)
         );
+    }
+
+    #[test]
+    fn the_most_specific_choice_comes_first() {
+        let logins = HostLogins {
+            account: Some("host".into()),
+            owners: [("acme".to_owned(), "work".to_owned())].into(),
+            repositories: [("acme/app".to_owned(), "bot".to_owned())].into(),
+        };
+        assert_eq!(logins.chosen(Some("Acme/App")), ["bot", "work", "host"]);
+        assert_eq!(logins.chosen(Some("acme/other")), ["work", "host"]);
+        assert_eq!(logins.chosen(Some("acme")), ["work", "host"]);
+        assert_eq!(logins.chosen(Some("o/r")), ["host"]);
+        assert_eq!(logins.chosen(None), ["host"]);
+        assert!(!is_github_login("-x") && !is_github_login("a b") && is_github_login("a_b-1"));
+    }
+
+    #[test]
+    fn a_node_id_call_takes_the_named_repository() {
+        let repo = RepoId::from_pr_url("https://github.com/Acme/App/pull/1").unwrap();
+        let args = ["api", "--hostname", "github.com", "graphql"];
+        {
+            let _of = acting_on(&repo);
+            assert_eq!(of(&args).repository.as_deref(), Some("acme/app"));
+        }
+        assert_eq!(of(&args).repository, None);
     }
 
     #[test]

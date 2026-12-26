@@ -1,10 +1,10 @@
-//! The GitHub tokens saved in Settings, and what the Source control page says about which
-//! account is used. Which credential a `gh` call carries is decided in `perihelion-git`.
+//! The GitHub tokens and logins chosen in Settings, and what the Source control page says about
+//! which account is used. Which credential a `gh` call carries is decided in `perihelion-git`.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use perihelion_git::{GhAccounts, GhLogin};
+use perihelion_git::{GhAccounts, GhLogin, HostLogins};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -12,6 +12,35 @@ use crate::secrets::{EnvVar, VarKind};
 
 /// The scope of the saved tokens in the secret store; a row's name is its host.
 const SCOPE: &str = "github-token";
+
+/// Which choice of login to change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoginScope {
+    /// The host's account.
+    Host,
+    /// Every repository of one owner.
+    Owner(String),
+    /// One `owner/name` repository.
+    Repository(String),
+}
+
+/// The `gh` login choice of one project's repository, for its settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubProjectAccount {
+    pub host: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// The logins `gh` can hand over for this host.
+    pub logins: Vec<String>,
+    /// The repository's own choice.
+    pub choice: Option<String>,
+    /// What it uses without one.
+    pub default: Option<String>,
+    /// A variable of this process that comes before any choice.
+    pub variable: Option<String>,
+    /// A saved token comes before any choice.
+    pub saved: bool,
+}
 
 /// What the Source control page shows for one GitHub host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +54,10 @@ pub struct GithubHost {
     pub saved: bool,
     /// The logins `gh` holds for this host.
     pub logins: Vec<GhLogin>,
+    /// The logins chosen for it.
+    pub choice: HostLogins,
+    /// The `owner/name` of each project on it, sorted.
+    pub repositories: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,6 +126,84 @@ impl Engine {
         Ok(())
     }
 
+    /// Chooses the `gh` login for a host, an owner or a repository; `None` removes the choice.
+    pub fn set_github_login(
+        &self,
+        host: &str,
+        scope: LoginScope,
+        login: Option<&str>,
+    ) -> Result<()> {
+        let host = host.trim().to_ascii_lowercase();
+        let login = login.map(str::to_owned);
+        if !perihelion_git::is_github_host(&host)
+            || login
+                .as_deref()
+                .is_some_and(|l| !perihelion_git::is_github_login(l))
+        {
+            return Err(Error::Invalid("That login can't be chosen.".to_owned()));
+        }
+        self.update_settings(|s| {
+            let choice = s.github_logins.entry(host.clone()).or_default();
+            let (rules, key) = match &scope {
+                LoginScope::Host => {
+                    choice.account = login.clone();
+                    (None, "")
+                }
+                LoginScope::Owner(owner) => (Some(&mut choice.owners), owner.as_str()),
+                LoginScope::Repository(name) => (Some(&mut choice.repositories), name.as_str()),
+            };
+            if let Some(rules) = rules {
+                let key = key.to_ascii_lowercase();
+                match login.clone() {
+                    Some(login) => rules.insert(key, login),
+                    None => rules.remove(&key),
+                };
+            }
+            if choice.is_empty() {
+                s.github_logins.remove(&host);
+            }
+        })?;
+        self.apply_github_accounts();
+        Ok(())
+    }
+
+    /// The login choice for the project at `path`; `None` when there is nothing to choose.
+    /// Calls `git` and `gh`, so run it off the UI thread.
+    pub fn github_project_account(&self, path: &str) -> Option<GithubProjectAccount> {
+        let (host, repository) = self.github_repository(path)?;
+        let all = perihelion_git::gh_logins().ok().flatten()?;
+        let logins: Vec<&GhLogin> = all
+            .iter()
+            .filter(|l| l.host == host && l.ok && l.variable.is_none())
+            .collect();
+        let settings = self.settings().ok()?;
+        let chosen = settings.github_logins.get(&host);
+        let choice = chosen.and_then(|c| c.repositories.get(&repository).cloned());
+        if logins.len() < 2 && choice.is_none() {
+            return None;
+        }
+        let owner = repository.split('/').next().unwrap_or_default();
+        let held = |name: &&str| logins.iter().any(|l| l.login == *name);
+        let default = chosen
+            .and_then(|c| c.chosen(Some(owner)).into_iter().find(held))
+            .map(str::to_owned)
+            .or_else(|| logins.iter().find(|l| l.active).map(|l| l.login.clone()));
+        Some(GithubProjectAccount {
+            variable: perihelion_git::env_token_variable(&host).map(str::to_owned),
+            saved: settings.github_tokens.iter().any(|v| v.name == host),
+            logins: logins.iter().map(|l| l.login.clone()).collect(),
+            host,
+            repository,
+            choice,
+            default,
+        })
+    }
+
+    /// The host and `owner/name` `gh` acts on in the project at `path`.
+    pub fn github_repository(&self, path: &str) -> Option<(String, String)> {
+        perihelion_git::gh_repository(std::path::Path::new(path))
+    }
+
     fn github_token(&self, host: &str) -> Result<Option<String>> {
         let rows: Vec<EnvVar> = self
             .settings()?
@@ -105,19 +216,22 @@ impl Engine {
 
     /// Hands the saved sign-in choices to the calls `perihelion-git` makes.
     pub(crate) fn apply_github_accounts(&self) {
-        let saved: BTreeSet<String> = match self.github_token_hosts() {
-            Ok(hosts) => hosts.into_iter().collect(),
+        let settings = match self.settings() {
+            Ok(settings) => settings,
             Err(error) => {
                 log::warn!("reading the GitHub sign-in settings failed: {error}");
                 return;
             }
         };
-        if saved.is_empty() {
+        let saved: BTreeSet<String> = settings.github_tokens.into_iter().map(|v| v.name).collect();
+        let hosts = settings.github_logins;
+        if saved.is_empty() && hosts.is_empty() {
             perihelion_git::set_gh_accounts(None);
             return;
         }
         let engine = self.clone();
         perihelion_git::set_gh_accounts(Some(GhAccounts {
+            hosts,
             saved,
             read_token: Arc::new(move |host| engine.github_token(host).map_err(|e| e.to_string())),
         }));
@@ -135,8 +249,16 @@ impl Engine {
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
         let saved = self.github_token_hosts().unwrap_or_default();
+        let choices = self.settings().map(|s| s.github_logins).unwrap_or_default();
+        let projects: Vec<(String, String)> = self
+            .projects()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| self.github_repository(&p.root_path))
+            .collect();
         let mut hosts: BTreeSet<&str> = logins.iter().map(|l| l.host.as_str()).collect();
         hosts.extend(saved.iter().map(String::as_str));
+        hosts.extend(choices.keys().map(String::as_str));
         hosts.insert("github.com");
         let hosts = hosts
             .into_iter()
@@ -144,13 +266,21 @@ impl Engine {
                 let logins: Vec<GhLogin> =
                     logins.iter().filter(|l| l.host == host).cloned().collect();
                 let saved = saved.iter().any(|h| h == host);
-                let (account, used) = self.github_account_used(host, saved, &logins);
+                let choice = choices.get(host).cloned().unwrap_or_default();
+                let (account, used) = self.github_account_used(host, saved, &choice, &logins);
+                let repositories: BTreeSet<&String> = projects
+                    .iter()
+                    .filter(|(of, _)| of == host)
+                    .map(|(_, repository)| repository)
+                    .collect();
                 GithubHost {
                     host: host.to_owned(),
                     account,
                     used,
                     saved,
                     logins,
+                    choice,
+                    repositories: repositories.into_iter().cloned().collect(),
                 }
             })
             .collect();
@@ -161,6 +291,7 @@ impl Engine {
         &self,
         host: &str,
         saved: bool,
+        choice: &HostLogins,
         logins: &[GhLogin],
     ) -> (Option<String>, String) {
         if saved {
@@ -186,10 +317,20 @@ impl Engine {
                 format!("{variable} is set for Perihelion, which comes before the gh login."),
             );
         }
+        let held = |name: &str| logins.iter().any(|l| l.ok && l.login == name);
+        if let Some(chosen) = choice.account.as_deref().filter(|c| held(c)) {
+            return (
+                Some(chosen.to_owned()),
+                "The login chosen for this host.".to_owned(),
+            );
+        }
+        let gone = choice.account.as_deref().map(|gone| {
+            format!("The chosen login {gone} is not signed in, so the active gh login is used.")
+        });
         match logins.iter().find(|l| l.active && l.ok) {
             Some(login) => (
                 Some(login.login.clone()),
-                "The active gh login. No token is saved here.".to_owned(),
+                gone.unwrap_or_else(|| "The active gh login. No token is saved here.".to_owned()),
             ),
             None => (
                 None,
@@ -218,6 +359,10 @@ case "$*" in
       good-*) echo octo ;;
       *) echo "HTTP 401: Bad credentials for $GH_TOKEN" >&2; exit 1 ;;
     esac ;;
+  "auth token --hostname github.com --user work") echo work-token ;;
+  "auth token --hostname github.com --user bot") echo bot-token ;;
+  "auth token --hostname github.com --user locked") echo "keyring is locked" >&2; exit 1 ;;
+  "auth token "*) echo "no oauth token found for github.com account" >&2; exit 1 ;;
   "auth status --json hosts") echo '{"hosts":{"github.com":[{"host":"github.com","login":"me","state":"success","active":true}]}}' ;;
   *) echo '{"default_branch":"main"}' ;;
 esac
@@ -321,6 +466,95 @@ esac
                     engine.github_status().hosts[0].account.as_deref(),
                     Some("me")
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn the_chosen_login_signs_each_repository_in() {
+        with_fake_gh(
+            "the_chosen_login_signs_each_repository_in",
+            |fake, engine| {
+                use LoginScope::{Host, Owner, Repository};
+                let read = |path: &str| {
+                    let repo = perihelion_git::RepoId::from_pr_url(&format!(
+                        "https://github.com/{path}/pull/1"
+                    ))
+                    .unwrap();
+                    perihelion_git::default_branch_of(&fake, &repo).map(|_| {
+                        let said = calls(&fake);
+                        said.lines().last().unwrap().to_owned()
+                    })
+                };
+                // Nothing chosen: nothing is asked and nothing added.
+                assert!(
+                    read("o/r")
+                        .unwrap()
+                        .ends_with("| GH_TOKEN= GH_ENTERPRISE_TOKEN=")
+                );
+
+                engine
+                    .set_github_login("github.com", Host, Some("gone"))
+                    .unwrap();
+                engine
+                    .set_github_login("github.com", Owner("Acme".into()), Some("work"))
+                    .unwrap();
+                engine
+                    .set_github_login("github.com", Repository("acme/app".into()), Some("bot"))
+                    .unwrap();
+                assert!(read("Acme/App").unwrap().contains("GH_TOKEN=bot-token "));
+                assert!(read("acme/other").unwrap().contains("GH_TOKEN=work-token "));
+                // A login gh no longer holds falls through to the active one.
+                assert!(read("o/r").unwrap().contains("GH_TOKEN= "));
+                engine
+                    .set_github_login("github.com", Repository("acme/app".into()), Some("gone"))
+                    .unwrap();
+                assert!(read("acme/app").unwrap().contains("GH_TOKEN=work-token "));
+
+                // Any other failure refuses the call: it must not go out as someone else.
+                engine
+                    .set_github_login("github.com", Owner("acme".into()), Some("locked"))
+                    .unwrap();
+                calls(&fake);
+                let error = read("acme/other").unwrap_err().to_string();
+                assert!(error.contains("locked"), "{error}");
+                assert!(!calls(&fake).contains("repos/"));
+
+                // A saved token wins over every choice.
+                engine.set_github_token("github.com", "good-token").unwrap();
+                assert!(read("acme/app").unwrap().contains("GH_TOKEN=good-token "));
+
+                assert!(
+                    engine
+                        .set_github_login("github.com", Host, Some("-x"))
+                        .is_err()
+                );
+
+                // A project's settings offer the choice only where there is one.
+                let project = fake.join("project");
+                std::fs::create_dir_all(&project).unwrap();
+                perihelion_git::init_repository(&project).unwrap();
+                let remote = std::process::Command::new("git")
+                    .args(["remote", "add", "origin", "git@github.com:Acme/App.git"])
+                    .current_dir(&project)
+                    .status()
+                    .unwrap();
+                assert!(remote.success());
+                let account = engine
+                    .github_project_account(project.to_str().unwrap())
+                    .unwrap();
+                assert_eq!(account.repository, "acme/app");
+                assert_eq!(account.choice.as_deref(), Some("gone"));
+                assert_eq!(account.default.as_deref(), Some("me"));
+                assert!(account.saved);
+                engine.set_github_login("github.com", Host, None).unwrap();
+                engine
+                    .set_github_login("github.com", Owner("acme".into()), None)
+                    .unwrap();
+                engine
+                    .set_github_login("github.com", Repository("acme/app".into()), None)
+                    .unwrap();
+                assert!(engine.settings().unwrap().github_logins.is_empty());
             },
         );
     }

@@ -65,6 +65,8 @@ pub(crate) struct CliCall {
     program: &'static str,
     args: Vec<String>,
     stdin: Option<String>,
+    /// The repository it acts on, for the choice of `gh` login: the arguments may not say.
+    pub(crate) of: Option<RepoId>,
 }
 
 impl CliCall {
@@ -73,6 +75,7 @@ impl CliCall {
             program,
             args: args.iter().map(|a| a.to_string()).collect(),
             stdin: None,
+            of: None,
         }
     }
 
@@ -99,6 +102,7 @@ impl CliCall {
             program,
             &["api", "--hostname", &repo.domain, "-X", method, path],
         );
+        call.of = Some(repo.clone());
         if let Some(body) = body {
             call = call.json_body(body);
         }
@@ -347,6 +351,7 @@ fn graphql_call(repo: &RepoId, query: &str, variables: &[String]) -> CliCall {
         "gh",
         &["api", "--hostname", &repo.domain, "graphql", "-f", &query],
     );
+    call.of = Some(repo.clone());
     for variable in variables {
         call.args.extend(["-f".into(), variable.clone()]);
     }
@@ -461,6 +466,7 @@ fn action_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
 /// Runs a call that changes something on the remote. It is never retried.
 pub(crate) fn run_call(dir: &Path, call: &CliCall) -> Result<CliOutput> {
     let program = call.program;
+    let _of = call.of.as_ref().map(crate::gh_auth::acting_on);
     let out = run_cli_input(
         dir,
         program,
@@ -509,6 +515,7 @@ const THREAD_QUERY: &str = "query($id: ID!) { node(id: $id) { ... on PullRequest
 
 /// Refuses a thread of another pull request, which the mutation would change just the same.
 pub(crate) fn check_thread(dir: &Path, repo: &RepoId, number: u64, id: &str) -> Result<()> {
+    let _of = crate::gh_auth::acting_on(repo);
     let answer = query(
         dir,
         repo,

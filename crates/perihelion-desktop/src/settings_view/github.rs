@@ -1,18 +1,19 @@
-//! "GitHub" on "Source control & issues": the saved tokens, and which account each host is
-//! read and written as.
+//! "GitHub" on "Source control & issues": the saved tokens, which account each host is read
+//! and written as, and the `gh` login chosen per host, owner and repository.
 
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, WindowExt as _,
+    Disableable as _, IconName, Sizable as _, WindowExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    Anchor, AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
-use perihelion_engine::{Engine, GithubStatus};
+use perihelion_engine::{Engine, GithubHost, GithubStatus, LoginScope};
 
 use super::{Look, SettingsView, setting_row};
 use crate::motion::Button;
@@ -27,6 +28,13 @@ pub(super) struct GithubPanel {
 }
 
 impl SettingsView {
+    /// Shows `status` as if `gh` had said it.
+    #[cfg(test)]
+    pub(crate) fn show_github(&mut self, status: GithubStatus, cx: &mut Context<Self>) {
+        self.github.status = Some(status);
+        cx.notify();
+    }
+
     /// Reads the saved hosts, then asks `gh` who is signed in.
     pub(super) fn refresh_github(&mut self, cx: &mut Context<Self>) {
         match self.engine.github_token_hosts() {
@@ -38,7 +46,6 @@ impl SettingsView {
             return;
         }
         let engine = self.engine.clone();
-        self.github.status = None;
         self.github._load = Some(cx.spawn(async move |this, cx| {
             let status = cx
                 .background_spawn(async move { engine.github_status() })
@@ -48,6 +55,225 @@ impl SettingsView {
                 cx.notify();
             });
         }));
+    }
+
+    fn choose_github_login(
+        &mut self,
+        host: String,
+        scope: LoginScope,
+        login: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.github.error = None;
+        if let Err(error) = self.engine.set_github_login(&host, scope, login.as_deref()) {
+            self.github.error = Some(error.to_string().into());
+        }
+        self.refresh_github(cx);
+        cx.notify();
+    }
+
+    /// The default account of a host and the logins set for owners and repositories.
+    fn github_login_rows(
+        &self,
+        look: &Look,
+        host: &GithubHost,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let logins: Vec<String> = host
+            .logins
+            .iter()
+            .filter(|l| l.ok && l.variable.is_none())
+            .map(|l| l.login.clone())
+            .collect();
+        let choice = &host.choice;
+        let several = logins.len() > 1;
+        let overrides: Vec<(LoginScope, &str, &String)> =
+            choice
+                .owners
+                .iter()
+                .map(|(name, login)| (LoginScope::Owner(name.clone()), name.as_str(), login))
+                .chain(choice.repositories.iter().map(|(name, login)| {
+                    (LoginScope::Repository(name.clone()), name.as_str(), login)
+                }))
+                .collect();
+        let mut rows = Vec::new();
+        if several || choice.account.is_some() {
+            let active = host.logins.iter().find(|l| l.active && l.ok);
+            let follow = active.map_or_else(
+                || "Active gh account".to_owned(),
+                |l| format!("Active gh account ({})", l.login),
+            );
+            let picker = self.github_login_picker(
+                format!("github-default-{}", host.host),
+                format!("Default account for {}", host.host),
+                (host.host.clone(), LoginScope::Host),
+                choice.account.clone(),
+                Some(follow),
+                logins.clone(),
+                cx,
+            );
+            rows.push(override_row(look, "Default account".into(), None, picker));
+        }
+        for (ix, (scope, name, login)) in overrides.into_iter().enumerate() {
+            let note = if !logins.contains(login) {
+                Some(format!(
+                    "This login is no longer signed in, so {name} uses the default account."
+                ))
+            } else if matches!(scope, LoginScope::Owner(_)) {
+                Some("All of this owner's repositories".to_owned())
+            } else {
+                None
+            };
+            let picker = self.github_login_picker(
+                format!("github-rule-{}-{ix}", host.host),
+                format!("Account for {name} on {}", host.host),
+                (host.host.clone(), scope.clone()),
+                Some(login.clone()),
+                None,
+                logins.clone(),
+                cx,
+            );
+            let remove = {
+                let host = host.host.clone();
+                Button::new(SharedString::from(format!(
+                    "github-rule-remove-{host}-{ix}"
+                )))
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .accessibility_label(format!("Remove override for {name}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.choose_github_login(host.clone(), scope.clone(), None, cx)
+                }))
+            };
+            let control = h_flex().gap_1().child(picker).child(remove);
+            rows.push(override_row(look, name.to_owned(), note, control));
+        }
+        if several {
+            rows.push(self.github_add_override(look, host, &logins, cx));
+        }
+        rows
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn github_login_picker(
+        &self,
+        id: String,
+        label: String,
+        (host, scope): (String, LoginScope),
+        current: Option<String>,
+        follow: Option<String>,
+        logins: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = current
+            .clone()
+            .or_else(|| follow.clone())
+            .unwrap_or_default();
+        let view = cx.weak_entity();
+        Button::new(SharedString::from(id))
+            .outline()
+            .small()
+            .max_w(px(260.))
+            .label(shown)
+            .accessibility_label(label)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let choices = follow
+                    .iter()
+                    .map(|text| (None, text.clone()))
+                    .chain(logins.iter().map(|l| (Some(l.clone()), l.clone())));
+                choices.fold(menu.scrollable(true), |menu, (login, text)| {
+                    let checked = login == current;
+                    let (view, host, scope) = (view.clone(), host.clone(), scope.clone());
+                    menu.item(PopupMenuItem::new(text).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.choose_github_login(
+                                    host.clone(),
+                                    scope.clone(),
+                                    login.clone(),
+                                    cx,
+                                )
+                            });
+                        },
+                    ))
+                })
+            })
+            .into_any_element()
+    }
+
+    /// Offers the owners and repositories of the projects on `host` that have no override.
+    fn github_add_override(
+        &self,
+        look: &Look,
+        host: &GithubHost,
+        logins: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owners: std::collections::BTreeSet<&str> = host
+            .repositories
+            .iter()
+            .filter_map(|r| r.split('/').next())
+            .filter(|o| !host.choice.owners.contains_key(*o))
+            .collect();
+        let choices: Vec<(LoginScope, String)> = owners
+            .into_iter()
+            .map(|o| {
+                (
+                    LoginScope::Owner(o.to_owned()),
+                    format!("All repositories of {o}"),
+                )
+            })
+            .chain(
+                host.repositories
+                    .iter()
+                    .filter(|r| !host.choice.repositories.contains_key(*r))
+                    .map(|r| (LoginScope::Repository(r.clone()), r.clone())),
+            )
+            .collect();
+        // A new override starts on a login that differs from the default.
+        let first = host
+            .logins
+            .iter()
+            .find(|l| l.ok && !l.active && logins.contains(&l.login))
+            .map(|l| l.login.clone())
+            .or_else(|| logins.first().cloned());
+        let view = cx.weak_entity();
+        let name = host.host.clone();
+        let add = Button::new(SharedString::from(format!("github-rule-add-{name}")))
+            .outline()
+            .small()
+            .label("Add override")
+            .accessibility_label(format!("Add an account override on {name}"))
+            .disabled(choices.is_empty())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                choices.iter().fold(
+                    menu.scrollable(true).max_h(px(320.)),
+                    |menu, (scope, text)| {
+                        let (view, host, scope) = (view.clone(), name.clone(), scope.clone());
+                        let first = first.clone();
+                        menu.item(PopupMenuItem::new(text.clone()).on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.choose_github_login(
+                                    host.clone(),
+                                    scope.clone(),
+                                    first.clone(),
+                                    cx,
+                                )
+                            });
+                        }))
+                    },
+                )
+            });
+        override_row(
+            look,
+            "Overrides".into(),
+            Some(format!(
+                "Use another login for one owner or repository on {}.",
+                host.host
+            )),
+            add,
+        )
     }
 
     fn remove_github_token(&mut self, host: String, cx: &mut Context<Self>) {
@@ -144,6 +370,7 @@ impl SettingsView {
                             )
                             .into_any_element(),
                     );
+                    rows.extend(self.github_login_rows(look, host, cx));
                 }
                 if let Some(problem) = &status.problem {
                     rows.push(line(look, problem.clone().into()));
@@ -196,6 +423,31 @@ impl SettingsView {
             .child(remove)
             .into_any_element()
     }
+}
+
+/// An indented row below a host's account.
+fn override_row(
+    look: &Look,
+    title: String,
+    note: Option<String>,
+    control: impl IntoElement,
+) -> AnyElement {
+    h_flex()
+        .px_4()
+        .pl_8()
+        .py_2()
+        .gap_2()
+        .flex_wrap()
+        .items_center()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(200.))
+                .child(div().text_sm().child(title))
+                .children(note.map(|note| div().text_xs().text_color(look.muted).child(note))),
+        )
+        .child(control)
+        .into_any_element()
 }
 
 fn line(look: &Look, text: SharedString) -> AnyElement {

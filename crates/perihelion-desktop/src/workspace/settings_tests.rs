@@ -238,3 +238,50 @@ fn a_saved_github_token_is_listed_and_removed(cx: &mut TestAppContext) {
         assert!(engine.github_token_hosts().unwrap().is_empty());
     });
 }
+
+#[gpui_kit::test]
+fn a_login_picked_for_a_host_is_saved(cx: &mut TestAppContext) {
+    use perihelion_engine::{GithubHost, GithubStatus, HostLogins};
+
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    frame(window, cx, |w, app| w.press(&key(","), app));
+    frame(window, cx, |w, app| w.press("/", app));
+    frame(window, cx, |w, app| w.input("github account", app));
+    frame(window, cx, |w, app| w.press("enter", app));
+    // A host nobody else's `gh` has, so the choice this test saves signs nothing in.
+    let login = |name: &str, active| perihelion_git::GhLogin {
+        host: "ui.github.test".into(),
+        login: name.into(),
+        active,
+        ok: true,
+        variable: None,
+    };
+    frame(window, cx, |_, app| {
+        let settings = owner.read(app).settings_view.as_ref().unwrap().0.clone();
+        let host = GithubHost {
+            host: "ui.github.test".into(),
+            account: Some("work".into()),
+            used: String::new(),
+            saved: false,
+            logins: vec![login("work", true), login("home", false)],
+            choice: HostLogins::default(),
+            repositories: Vec::new(),
+        };
+        let status = GithubStatus {
+            hosts: vec![host],
+            problem: None,
+        };
+        settings.update(app, |view, cx| view.show_github(status, cx));
+    });
+    frame(window, cx, |w, app| {
+        w.click("github-default-ui.github.test", app);
+    });
+    frame(window, cx, |w, app| {
+        crate::settings_view::choose_menu_item(w, "home", app)
+    });
+    frame(window, cx, |_, app| {
+        let settings = owner.read(app).engine.settings().unwrap();
+        let chosen = &settings.github_logins["ui.github.test"];
+        assert_eq!(chosen.account.as_deref(), Some("home"));
+    });
+}
