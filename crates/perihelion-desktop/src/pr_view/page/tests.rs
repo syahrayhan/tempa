@@ -1032,8 +1032,8 @@ fn the_author_and_labels_rows_open_a_search_that_narrows_the_list(cx: &mut TestA
     cx.run_until_parked();
     draw(window, cx);
     assert!(!listed("ana", window, cx), "the search narrows");
-    // A search highlights "Anyone", which stays first; one down is the match.
-    press("down enter", window, cx);
+    assert!(!listed("Anyone", window, cx));
+    press("enter", window, cx);
     page.update(cx, |page, _| {
         assert_eq!(page.pr_filter.author.as_deref(), Some("bo"));
         assert!(page.picker.is_none(), "one author closes the picker");
@@ -1050,7 +1050,7 @@ fn the_author_and_labels_rows_open_a_search_that_narrows_the_list(cx: &mut TestA
     cx.simulate_input(window.into(), "label-0900");
     cx.run_until_parked();
     draw(window, cx);
-    press("down enter", window, cx);
+    press("enter", window, cx);
     page.update(cx, |page, _| {
         assert_eq!(page.pr_filter.labels, ["label-0900"]);
         assert!(page.picker.is_some(), "several labels can be picked");
@@ -1089,7 +1089,7 @@ fn the_issue_pickers_search_what_the_page_read(cx: &mut TestAppContext) {
     cx.simulate_input(window.into(), "bo");
     cx.run_until_parked();
     draw(window, cx);
-    press("down enter", window, cx);
+    press("enter", window, cx);
     page.update(cx, |page, _| {
         assert_eq!(page.issue_filter.assignee.as_deref(), Some("bo"));
         assert!(page.picker.is_none());

@@ -101,12 +101,14 @@ pub(super) struct Offers {
     shown: Vec<usize>,
     pub(super) picked: Vec<String>,
     selected: Option<IndexPath>,
+    searching: bool,
 }
 
 impl Offers {
-    /// "Anyone" leads a picker of one.
+    /// "Anyone" leads a picker of one, but not a search: there Enter takes the
+    /// first match.
     fn lead(&self) -> usize {
-        usize::from(self.which.most().is_none())
+        usize::from(self.which.most().is_none() && !self.searching)
     }
 
     /// The name on row `row`; `None` for "Anyone".
@@ -121,6 +123,7 @@ impl Offers {
 
     pub(super) fn search(&mut self, query: &str) {
         let query = query.trim().to_lowercase();
+        self.searching = !query.is_empty();
         self.shown = (0..self.all.len())
             .filter(|&at| self.all[at].name.to_lowercase().contains(&query))
             .collect();
@@ -290,6 +293,7 @@ impl ListPage {
             all: offered,
             picked,
             selected: None,
+            searching: false,
         };
         let list = cx.new(|cx| ListState::new(offers, window, cx).searchable(true));
         let back = window.focused(cx);
