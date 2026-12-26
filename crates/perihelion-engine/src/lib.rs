@@ -116,6 +116,7 @@ mod projects;
 mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
+mod questions;
 mod recent_threads;
 mod recorder;
 mod references;
@@ -344,10 +345,13 @@ pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
+pub use questions::{
+    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files,
+};
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
 };
-pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use recorder::{ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
     InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,

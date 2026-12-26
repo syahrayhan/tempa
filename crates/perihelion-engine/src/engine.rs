@@ -542,6 +542,9 @@ impl Engine {
             chats.push(thread.id);
         }
         if self.inner.store.delete_project(project_id)? {
+            for chat in &chats {
+                self.forget_answer_files(chat);
+            }
             self.release_devices_of(chats);
             self.forget_project_meta(project_id)?;
             let approval = crate::worktree_setup::trust_key(project_id);

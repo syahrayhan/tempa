@@ -183,6 +183,16 @@ impl Fake {
             .collect()
     }
 
+    /// What went back for the agent's request 99.
+    pub(super) fn answers(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("\"id\":99,"))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(super) fn prompts(&self) -> Vec<String> {
         self.requests("session/prompt")
     }

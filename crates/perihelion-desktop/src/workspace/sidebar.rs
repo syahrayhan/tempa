@@ -989,6 +989,10 @@ impl Workspace {
             return status("Setting up".into(), IconName::CircleDashed, palette.info);
         }
         if thread.status == ThreadStatus::NeedsApproval {
+            if self.question_card_of(&thread.id).is_some() {
+                let asks = IconName::MessageCircleQuestionMark;
+                return status("Input".into(), asks, palette.warning);
+            }
             return status("Approval".into(), IconName::ShieldAlert, palette.warning);
         }
         if self.resumes.contains_key(&thread.id) {
