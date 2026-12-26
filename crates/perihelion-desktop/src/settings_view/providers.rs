@@ -341,6 +341,9 @@ fn command_line(program: &Path, args: &[String]) -> String {
         .join(" ")
 }
 
+const FINISHING: &str = "Code submitted. Finishing sign-in…";
+const CANCELLING: &str = "Cancelling sign-in…";
+
 impl SettingsView {
     fn add_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let label = read_text(&self.new_label, cx);
@@ -915,6 +918,7 @@ impl SettingsView {
         {
             self.auth_terminal = None;
             self.auth_terminal_target = None;
+            self.end_sign_in_status();
         }
         let was_signed_in = matches!(
             self.auth.get(&key).map(|p| &p.status),
@@ -995,6 +999,12 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Ends the spinner of a sign-in that is over.
+    pub(super) fn end_sign_in_status(&mut self) {
+        self.end_status(FINISHING);
+        self.end_status(CANCELLING);
+    }
+
     /// Sends the pasted verification code or callback URL to the running auth CLI.
     pub(super) fn submit_auth_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let code = read_text(&self.auth_code_input, cx);
@@ -1007,7 +1017,12 @@ impl SettingsView {
             auth.view
                 .update(cx, |terminal, _| terminal.send_text(&format!("{code}\n")));
             clear_input(&self.auth_code_input, window, cx);
-            self.status = Some("Code submitted. Finishing sign-in…".into());
+            // Only an exit still to come ends a spinner; the shell's terminal tells none.
+            if auth._exited.is_some() && auth.view.read(cx).is_alive() {
+                self.start_status(FINISHING);
+            } else {
+                self.status = Some("Code submitted.".into());
+            }
             cx.notify();
         }
     }
@@ -1026,7 +1041,7 @@ impl SettingsView {
         });
         self.show_auth_terminal = false;
         if wait_for_exit {
-            self.status = Some("Cancelling sign-in…".into());
+            self.start_status(CANCELLING);
         } else {
             self.auth_terminal = None;
             self.auth_terminal_target = None;
@@ -1123,6 +1138,7 @@ impl SettingsView {
             }
             let cancelled = auth.cancelling;
             auth._profile_use = None;
+            this.end_sign_in_status();
             emit_acted(Some(&probe_target.provider), cx);
             if !cancelled && (!supported || event.0 == Some(0)) {
                 this.probe_target(probe_target.clone(), cx);

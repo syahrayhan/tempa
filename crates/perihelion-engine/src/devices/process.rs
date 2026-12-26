@@ -80,10 +80,30 @@ pub(super) fn run(
 
 /// [`run`], telling `started` the group, so it can be ended from outside.
 pub(super) fn run_tracked(
+    command: Command,
+    input: Option<&str>,
+    timeout: Duration,
+    started: &dyn Fn(u32),
+) -> Result<Output, String> {
+    run_group(command, input, timeout, started, &|| false)
+}
+
+/// [`run`], ending the group as soon as `cancelled` says so.
+pub(super) fn run_while(
+    command: Command,
+    input: Option<&str>,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Output, String> {
+    run_group(command, input, timeout, &|_| {}, cancelled)
+}
+
+fn run_group(
     mut command: Command,
     input: Option<&str>,
     timeout: Duration,
     started: &dyn Fn(u32),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Output, String> {
     own_group(&mut command);
     let name = command.get_program().to_string_lossy().into_owned();
@@ -107,6 +127,10 @@ pub(super) fn run_tracked(
     let status = loop {
         match child.try_wait().map_err(|e| format!("{name}: {e}"))? {
             Some(status) => break status,
+            None if cancelled() => {
+                end_group(&mut child, Duration::ZERO);
+                return Err(format!("{name} was cancelled"));
+            }
             None if Instant::now() >= deadline => {
                 end_group(&mut child, Duration::ZERO);
                 return Err(format!(

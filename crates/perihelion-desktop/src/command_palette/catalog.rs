@@ -490,6 +490,13 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         &["pull requests", "merge requests", "prs", "mrs"],
     );
     add(
+        "Open issues",
+        IconName::CircleDot,
+        emit(PaletteEvent::OpenIssues),
+        None,
+        &["issues", "issue", "bugs", "tracker", "github", "triage"],
+    );
+    add(
         "Open device panel",
         IconName::Monitor,
         emit(PaletteEvent::OpenDevices),

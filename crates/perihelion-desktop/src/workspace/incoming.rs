@@ -173,7 +173,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match perihelion_engine::parse_deep_link(link) {
-            Err(reason) => self.notice = Some(reason.into()),
+            Err(reason) => self.error_line(reason),
             Ok(DeepLink::NewChat {
                 prompt,
                 project: None,
@@ -193,7 +193,7 @@ impl Workspace {
                     self.reload_projects();
                 }
                 if self.listed(&thread).is_none() {
-                    self.notice = Some("This link names a chat that is not here.".into());
+                    self.error_line("This link names a chat that is not here.");
                     return;
                 }
                 // A visit starts what waits in the queue; a link must not.
@@ -228,11 +228,8 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match found {
-                    Err(path) => {
-                        this.notice = Some(
-                            format!("There is no folder to open at {}.", path.display()).into(),
-                        )
-                    }
+                    Err(path) => this
+                        .error_line(format!("There is no folder to open at {}.", path.display())),
                     Ok(folder) => match this.project_at(&folder) {
                         Some(project) => this.linked_chat(project, prompt, window, cx),
                         None => this.ask_to_add(folder, prompt, window, cx),
@@ -535,17 +532,18 @@ impl Workspace {
         } else {
             "Prompt added from a link. Read it before you send."
         };
-        self.notice = Some(
-            if hidden == 0 {
-                added.to_owned()
-            } else {
+        // The warning about a link stays until it is read.
+        if hidden == 0 {
+            self.notice = Some(added.into());
+        } else {
+            self.keep_line(
+                super::toasts::Kind::Warning,
                 format!(
                     "This prompt had hidden characters, it may be malicious. Perihelion removed \
                      {hidden} of them. {added}"
-                )
-            }
-            .into(),
-        );
+                ),
+            );
+        }
         cx.notify();
     }
 }

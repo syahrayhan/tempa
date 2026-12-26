@@ -193,3 +193,21 @@ fn a_hidden_navigation_entry_leaves_the_sidebar(cx: &mut TestAppContext) {
         assert!(window.try_find("open-pull-requests").is_some());
     });
 }
+
+#[gpui_kit::test]
+fn a_page_of_every_project_trades_the_links_for_back(cx: &mut TestAppContext) {
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    frame(window, cx, |window, app| {
+        owner.update(app, |this, cx| this.open_issues(window, cx));
+        window.render_frame(app);
+        assert!(owner.read(app).panel == super::Panel::Issues);
+        for gone in ["open-settings", "open-pull-requests", "open-issues"] {
+            assert!(window.try_find(gone).is_none(), "{gone}");
+        }
+        assert!(window.try_find("sidebar-back").is_some());
+        owner.update(app, |this, cx| this.leave_list_page(window, cx));
+        window.render_frame(app);
+        assert!(owner.read(app).panel == super::Panel::Chat);
+        assert!(window.try_find("open-issues").is_some());
+    });
+}

@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
 use perihelion_git::{
-    IssueChoices, IssueComment, IssueFilter, IssueReactions, IssueState, NewIssue, Reaction,
+    IssueChoices, IssueComment, IssueFacts, IssueFilter, IssueReactions, IssueState, NewIssue,
+    Reaction,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -127,6 +128,7 @@ pub struct TrackerIssue {
     /// The state's name, such as `In progress`.
     pub state: String,
     pub closed: bool,
+    pub facts: IssueFacts,
 }
 
 /// Where an issue can be moved.
@@ -185,6 +187,14 @@ pub enum TrackerAction {
 /// A string field, empty when absent.
 fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
+}
+
+/// Whom `value` names, or nobody.
+fn named(value: &Value) -> Vec<String> {
+    Some(text(value, "displayName"))
+        .filter(|name| !name.is_empty())
+        .into_iter()
+        .collect()
 }
 
 /// `acme`, `acme.atlassian.net` or a page of the site, as the host requests go to.

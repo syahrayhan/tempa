@@ -199,7 +199,7 @@ pub fn pr_stack(dir: &Path, repo: &RepoId, number: u64) -> Result<Option<PrStack
     parse_stack(full.as_ref().unwrap_or(first)).map(Some)
 }
 
-fn graphql(dir: &Path, repo: &RepoId, number: u64, fields: &str) -> Result<Value> {
+pub(crate) fn graphql(dir: &Path, repo: &RepoId, number: u64, fields: &str) -> Result<Value> {
     let (owner, name) = repo.path.split_once('/').unwrap_or_default();
     let query = format!(
         "query=query($owner:String!,$name:String!){{repository(owner:$owner,name:$name){{{fields}}}}}"

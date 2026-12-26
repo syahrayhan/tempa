@@ -140,14 +140,24 @@ impl Workspace {
                 self.settings.browser_link_target,
             )
         {
-            self.browser_urls
-                .insert(self.terminal_dir(), url.to_owned());
-            self.show_browser(window, cx);
-            self.sync_browser(cx);
+            self.open_in_app_browser(url, window, cx);
         } else if let Err(reason) = crate::links::open_url(url, cx) {
             self.notice = Some(reason.into());
             cx.notify();
         }
+    }
+
+    /// Shows `url` in the embedded browser, whatever "Open links in" says.
+    pub(super) fn open_in_app_browser(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.browser_urls
+            .insert(self.terminal_dir(), url.to_owned());
+        self.show_browser(window, cx);
+        self.sync_browser(cx);
     }
 
     /// [`Self::open_link`] for chat Markdown and terminals to call on click.
@@ -195,7 +205,7 @@ impl Workspace {
                         this.attached_files.push(shown);
                         this.append_to_composer(&text, window, cx);
                     }
-                    Err(error) => this.fail("Couldn't save the annotation", error),
+                    Err(error) => this.fail_and_keep("Couldn't save the annotation", error),
                 }
                 cx.notify();
             });
@@ -291,6 +301,7 @@ impl Workspace {
             || self.right.covers_browser()
             || self.popup_open == Some(true)
             || self.visuals.full.is_some()
+            || self.toasts.over_page
     }
 
     /// Looks for an open popover, menu, list or dialog, once before each frame.

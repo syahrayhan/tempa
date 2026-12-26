@@ -23,7 +23,7 @@ type Key = (ThreadId, u8);
 #[derive(Default)]
 pub(super) struct DeviceTabs {
     views: HashMap<Key, (Entity<DeviceView>, Subscription)>,
-    floating: Option<Key>,
+    pub(super) floating: Option<Key>,
 }
 
 impl DeviceTabs {
@@ -200,15 +200,18 @@ impl Workspace {
             return None;
         }
         let view = self.device_view(*slot)?.clone();
-        let height = (window.viewport_size().height - px(200.)).min(px(560.));
+        let (right, width) = (dock_w + px(16.), px(300.));
+        let viewport = window.viewport_size().height;
+        let room = viewport - px(120.) - self.top_under_toasts(dock_w, right, width, window);
+        let height = (viewport - px(200.)).min(px(560.)).min(room).max(px(0.));
         Some(
             div()
                 .id("device-floating")
                 .test_support()
                 .absolute()
-                .right(dock_w + px(16.))
+                .right(right)
                 .bottom(px(120.))
-                .w(px(300.))
+                .w(width)
                 .h(height)
                 .overflow_hidden()
                 .rounded(crate::theme::layout::radius_lg())

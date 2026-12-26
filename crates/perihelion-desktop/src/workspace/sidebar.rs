@@ -10,9 +10,9 @@ use perihelion_engine::{RowLayout, SidebarList};
 
 use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
-use super::render::context_menu;
 use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
+use crate::menus;
 
 /// Settled chats listed before "Show more".
 pub(super) const SETTLED_PAGE: usize = 10;
@@ -794,39 +794,62 @@ impl Workspace {
         let memories = self.memories.len();
         let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
         let linked = |key: &str| !self.settings.hidden_navigation.iter().any(|h| h == key);
+        // On a page of every project the links give way to the way back, as in T3 Code.
+        let away = matches!(self.page(), Panel::Prs | Panel::Issues);
+        let links = (!away).then(|| {
+            [
+                Some(
+                    icon_button("open-settings", IconName::Settings)
+                        .size_8()
+                        .toggled(self.panel == Panel::Settings)
+                        .selected(self.panel == Panel::Settings)
+                        .accessibility_label("Settings")
+                        .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
+                ),
+                linked("pullRequests").then(|| {
+                    icon_button("open-pull-requests", IconName::GitPullRequest)
+                        .size_8()
+                        .accessibility_label("Pull requests")
+                        .tooltip("Pull requests")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+                }),
+                linked("issues").then(|| {
+                    icon_button("open-issues", IconName::CircleDot)
+                        .size_8()
+                        .accessibility_label("Issues")
+                        .tooltip("Issues")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_issues(window, cx)))
+                }),
+                linked("usage").then(|| {
+                    icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
+                        .size_8()
+                        .toggled(self.panel == Panel::Usage)
+                        .selected(self.panel == Panel::Usage)
+                        .accessibility_label("Usage")
+                        .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
+                }),
+            ]
+        });
         h_flex()
             .flex_none()
             .p_2()
             .gap_1()
             .items_center()
-            .child(
-                icon_button("open-settings", IconName::Settings)
-                    .size_8()
-                    .toggled(self.panel == Panel::Settings)
-                    .selected(self.panel == Panel::Settings)
-                    .accessibility_label("Settings")
-                    .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-            )
-            .children(linked("pullRequests").then(|| {
-                icon_button("open-pull-requests", IconName::GitPullRequest)
-                    .size_8()
-                    .toggled(self.page() == Panel::Prs)
-                    .selected(self.page() == Panel::Prs)
-                    .disabled(!has_open)
-                    .accessibility_label("Pull requests")
-                    .tooltip("Pull requests")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+            .children(away.then(|| {
+                Button::new("sidebar-back")
+                    .ghost()
+                    .small()
+                    .flex_1()
+                    .icon(IconName::ArrowLeft)
+                    .label("Back")
+                    .accessibility_label("Back")
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_list_page(window, cx)))
             }))
-            .children(linked("usage").then(|| {
-                icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
-                    .size_8()
-                    .toggled(self.panel == Panel::Usage)
-                    .selected(self.panel == Panel::Usage)
-                    .accessibility_label("Usage")
-                    .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
-            }))
+            .children(links.into_iter().flatten().flatten())
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
                     .size_8()
@@ -1224,9 +1247,15 @@ impl Workspace {
                     }))
                     .child(body)
                     .context_menu(move |menu, window, cx| match kind {
-                        RowKind::Draft => {
-                            Self::draft_menu(menu, &menu_owner, &menu_id, &menu_project, flags)
-                        }
+                        RowKind::Draft => Self::draft_menu(
+                            menu,
+                            &menu_owner,
+                            &menu_id,
+                            &menu_project,
+                            flags,
+                            window,
+                            cx,
+                        ),
                         _ => {
                             Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
                         }
@@ -1294,7 +1323,7 @@ impl Workspace {
                 .tooltip(label)
         };
         let (settle_icon, settle_label) = if flags.settled {
-            (IconName::Undo2, "Bring back")
+            (IconName::Undo2, "Un-settle")
         } else {
             (IconName::Check, "Settle")
         };
@@ -1334,8 +1363,12 @@ impl Workspace {
                 }
                 this.child(
                     button("snooze", IconName::Clock, "Snooze")
-                        .dropdown_menu(move |menu, _, cx| {
-                            Self::snooze_items(menu, &menu_owner, &menu_id, cx)
+                        .dropdown_menu(move |menu, window, cx| {
+                            let rows = menu_owner.upgrade().map_or_else(Vec::new, |this| {
+                                let settings = &this.read(cx).settings;
+                                Self::snooze_entries(&menu_owner, &menu_id, settings, now_ms())
+                            });
+                            menus::fill(menu, &rows, window, cx)
                         })
                         .anchor(gpui_kit::Anchor::TopRight)
                         // The open menu takes the pointer, so the row is
@@ -1375,7 +1408,9 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let confirm_delete = self.settings.confirm_delete;
         let (restore_id, delete_id) = (thread.id.clone(), thread.id.clone());
+        let (menu_owner, menu_id) = (owner.clone(), thread.id.clone());
         h_flex()
+            .id(SharedString::from(format!("archived-row-{}", thread.id)))
             .h(px(36.))
             .px_2p5()
             .gap_2p5()
@@ -1422,107 +1457,21 @@ impl Workspace {
                         )
                     }),
             )
+            .context_menu(move |menu, window, cx| {
+                let (restore, restore_id) = (menu_owner.clone(), menu_id.clone());
+                let (delete, delete_id) = (menu_owner.clone(), menu_id.clone());
+                let entries = menus::archived(
+                    move |_, cx| {
+                        let _ = restore.update(cx, |this, cx| this.restore_thread(&restore_id, cx));
+                    },
+                    move |window, cx| {
+                        let id = delete_id.clone();
+                        Self::ask_remove(&delete, id, true, confirm_delete, window, cx)
+                    },
+                );
+                menus::fill(menu, &entries, window, cx)
+            })
             .into_any_element()
-    }
-
-    /// The new-chat / reveal / remove menu of a project.
-    pub(super) fn project_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        project: &Project,
-        repos: &[perihelion_engine::LinkedRepo],
-        meta: &perihelion_engine::ProjectMeta,
-    ) -> PopupMenu {
-        let (wt_owner, wt_id) = (owner.clone(), project.id.clone());
-        let (carry_owner, carry_id) = (owner.clone(), project.id.clone());
-        let (import_owner, import_id) = (owner.clone(), project.id.clone());
-        let (root_owner, root_id) = (owner.clone(), project.id.clone());
-        let path = project.root_path.clone();
-        let (rm_owner, rm_project) = (owner.clone(), project.clone());
-        let (link_owner, link_id) = (owner.clone(), project.id.clone());
-        let (import_folders_owner, import_folders_id) = (owner.clone(), project.id.clone());
-        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
-        let (publish_owner, publish_root) = (owner.clone(), project.root_path.clone());
-        let menu = menu
-            .item(
-                context_menu::command("New chat (Worktree)").on_click(move |_, window, cx| {
-                    let _ = wt_owner.update(cx, |this, cx| {
-                        this.new_chat_isolated(&wt_id, Isolation::Worktree, window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command("New chat (Worktree, with my changes)").on_click(
-                    move |_, window, cx| {
-                        let _ = carry_owner.update(cx, |this, cx| {
-                            this.new_chat_with_changes(&carry_id, window, cx)
-                        });
-                    },
-                ),
-            )
-            .item(
-                context_menu::command("Import agent sessions").on_click(move |_, window, cx| {
-                    let _ = import_owner
-                        .update(cx, |this, cx| this.start_import(&import_id, "", window, cx));
-                }),
-            )
-            .item(context_menu::command("New chat (Project root)").on_click(
-                move |_, window, cx| {
-                    let _ = root_owner.update(cx, |this, cx| {
-                        this.new_chat_isolated(&root_id, Isolation::ProjectRoot, window, cx)
-                    });
-                },
-            ))
-            .separator()
-            .item(
-                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
-                    let _ = defaults_owner.update(cx, |this, cx| {
-                        this.open_project_defaults(&defaults_project, window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command("Publish repository…").on_click(move |_, window, cx| {
-                    let _ = publish_owner
-                        .update(cx, |this, cx| this.open_publish(&publish_root, window, cx));
-                }),
-            )
-            .item(context_menu::command("Link another repository…").on_click(
-                move |_, window, cx| {
-                    let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
-                },
-            ))
-            .item(
-                context_menu::command("Add folders from .code-workspace…").on_click(
-                    move |_, window, cx| {
-                        let _ = import_folders_owner.update(cx, |this, cx| {
-                            this.import_code_workspace(&import_folders_id, window, cx)
-                        });
-                    },
-                ),
-            );
-        let menu = repos.iter().fold(menu, |menu, repo| {
-            let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
-            menu.item(
-                context_menu::command(format!("Unlink {}", repo.name)).on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.unlink_repo(&project_id, &repo, cx));
-                }),
-            )
-        });
-        let menu = Self::project_meta_menu(menu.separator(), owner, &project.id, meta);
-        menu.separator()
-            .item(
-                context_menu::command(REVEAL_LABEL)
-                    .on_click(move |_, _, _| reveal_in_file_manager(&path)),
-            )
-            .separator()
-            .item(
-                context_menu::command("Remove project from Perihelion…").on_click(
-                    move |_, window, cx| {
-                        Self::ask_remove_project(&rm_owner, rm_project.clone(), window, cx);
-                    },
-                ),
-            )
     }
 
     /// Asks before archiving or deleting `id`, then does it. Without `confirm`
@@ -1635,208 +1584,6 @@ impl Workspace {
                     true
                 })
         });
-    }
-
-    /// The menu of a chat that was not sent.
-    fn draft_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        project: &Project,
-        flags: ThreadFlags,
-    ) -> PopupMenu {
-        let path = project.root_path.clone();
-        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
-        let (discard_owner, discard_id) = (owner.clone(), thread_id.clone());
-        menu.item(
-            context_menu::command("Copy path").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path.clone()));
-            }),
-        )
-        .when(!flags.scratch, |menu| {
-            menu.item(
-                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
-                    let _ = defaults_owner.update(cx, |this, cx| {
-                        this.open_project_defaults(&defaults_project, window, cx)
-                    });
-                }),
-            )
-        })
-        .separator()
-        .item(
-            context_menu::command("Discard draft").on_click(move |_, window, cx| {
-                let _ = discard_owner
-                    .update(cx, |this, cx| this.discard_draft(&discard_id, window, cx));
-            }),
-        )
-    }
-
-    /// The pin / rename / fork / archive / delete menu of a thread row, used by
-    /// the right-click menu and the header's title menu.
-    pub(super) fn thread_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        flags: ThreadFlags,
-        in_header: bool,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let ThreadFlags {
-            pinned,
-            snoozed,
-            settled,
-            keep_active,
-            busy,
-            approval,
-            confirm_archive,
-            confirm_delete,
-            scratch,
-            regenerating,
-        } = flags;
-        let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
-        let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
-        let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
-        let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
-        let (title_owner, title_id) = (owner.clone(), thread_id.clone());
-        let copy_id = thread_id.to_string();
-        let link = format!("{}{thread_id}", super::references::THREAD_LINK);
-        let (link_owner, link_id) = (owner.clone(), thread_id.clone());
-        let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
-        let (split_owner, split_id) = (owner.clone(), thread_id.clone());
-        let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
-        let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
-        let menu = menu.item(
-            context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
-                move |_, _, cx| {
-                    let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
-                },
-            ),
-        );
-        let unread = owner
-            .upgrade()
-            .and_then(|owner| owner.read(cx).unread(thread_id));
-        let (read_owner, read_id) = (owner.clone(), thread_id.clone());
-        let menu = menu.when_some(unread, |menu, unread| {
-            let label = if unread {
-                "Mark as read"
-            } else {
-                "Mark unread"
-            };
-            menu.item(context_menu::command(label).on_click(move |_, _, cx| {
-                let _ = read_owner.update(cx, |this, cx| this.toggle_read(&read_id, cx));
-            }))
-        });
-        let menu = if approval && !snoozed {
-            menu.item(context_menu::command("Snooze thread").disabled(true))
-        } else {
-            Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx)
-        };
-        let menu = menu.item(
-            context_menu::command(if settled {
-                "Bring back thread"
-            } else {
-                "Settle thread"
-            })
-            .disabled(busy)
-            .on_click(move |_, _, cx| {
-                let _ = settle_owner
-                    .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
-            }),
-        );
-        let menu = menu
-            .submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
-                let choice = |label: &'static str, follow: bool| {
-                    let (owner, id) = (auto_owner.clone(), auto_id.clone());
-                    context_menu::command(label)
-                        .checked(follow != keep_active)
-                        .on_click(move |_, _, cx| {
-                            let _ =
-                                owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
-                        })
-                };
-                menu.item(choice("Follow settings", true))
-                    .item(choice("Never", false))
-            })
-            .item(
-                context_menu::command("Rename thread").on_click(move |_, window, cx| {
-                    let _ = rename_owner.update(cx, |this, cx| {
-                        this.start_rename(rename_id.clone(), in_header, window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command(if regenerating {
-                    "Regenerating…"
-                } else {
-                    "Regenerate title"
-                })
-                .disabled(regenerating)
-                .on_click(move |_, _, cx| {
-                    let _ = title_owner
-                        .update(cx, |this, cx| this.regenerate_title(title_id.clone(), cx));
-                }),
-            )
-            .item(
-                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
-                }),
-            )
-            .item(
-                context_menu::command("Copy link").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.clone()));
-                }),
-            )
-            .item(
-                context_menu::command("Fork thread").on_click(move |_, window, cx| {
-                    let _ =
-                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
-                }),
-            )
-            .item(
-                context_menu::command("Open in split view").on_click(move |_, _, cx| {
-                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
-                }),
-            );
-        let menu = Self::popout_menu(menu, owner, thread_id, cx);
-        let menu = Self::move_menu(menu, owner, thread_id, busy);
-        let menu = if scratch {
-            Self::scratch_menu(menu, owner, thread_id, busy)
-        } else {
-            menu
-        };
-        let menu = menu.item(
-            context_menu::command("Link pull request or issue…").on_click(move |_, window, cx| {
-                let _ = link_owner.update(cx, |this, cx| {
-                    this.open_link_dialog(link_id.clone(), window, cx)
-                });
-            }),
-        );
-        menu.separator()
-            .item(
-                context_menu::command("Archive thread").on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &archive_owner,
-                        archive_id.clone(),
-                        false,
-                        confirm_archive,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .item(
-                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &delete_owner,
-                        delete_id.clone(),
-                        true,
-                        confirm_delete,
-                        window,
-                        cx,
-                    );
-                }),
-            )
     }
 }
 

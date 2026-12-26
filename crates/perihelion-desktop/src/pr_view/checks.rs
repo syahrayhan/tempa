@@ -15,7 +15,7 @@ use perihelion_git::{
     CheckStatus, ChecksState, DetailCheck, PrDetail, PrHost, check_summary, checks_state,
 };
 
-use super::{Load, PrView, PrViewEvent};
+use super::{Load, PrLayout, PrView, PrViewEvent};
 use crate::motion::Button;
 use crate::theme;
 
@@ -206,11 +206,20 @@ impl PrView {
     pub(super) fn render_checks(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
         let github = detail.repository.host == PrHost::GitHub;
         let ours = github && self.is_branch_pr();
-        let can_fix = ours && detail.checks.iter().any(failing);
+        // A page has no chat of its own, so there the task goes to a composer instead.
+        let page = self.layout == PrLayout::Page;
+        let can_fix = (ours || page) && detail.checks.iter().any(failing);
         let auto_fix = self.auto_fix.filter(|_| ours);
         let muted = cx.theme().muted_foreground;
         let (first, rest) = split(&detail.checks);
         let pr = Self::pr_ref(detail);
+        let fix_all = detail
+            .checks
+            .iter()
+            .filter(|check| failing(check))
+            .map(|check| fix_check_prompt(&pr, check))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let mut rows = Vec::new();
         for (ix, check) in first.into_iter().chain(rest) {
             let mut line = row("pr-check", ix, check, cx);
@@ -258,10 +267,18 @@ impl PrView {
                                     .xsmall()
                                     .icon(IconName::Sparkles)
                                     .label("Fix with agent")
-                                    .tooltip("Send the failing logs to this thread's agent")
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(PrViewEvent::FixChecks)),
-                                    ),
+                                    .tooltip(if page {
+                                        "Put a task to fix the failing checks in a composer"
+                                    } else {
+                                        "Send the failing logs to this thread's agent"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if page {
+                                            this.add_to_chat(fix_all.clone(), cx);
+                                        } else {
+                                            cx.emit(PrViewEvent::FixChecks);
+                                        }
+                                    })),
                             )
                         }),
                 )

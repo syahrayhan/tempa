@@ -3,7 +3,9 @@
 
 use super::focus::Area;
 use super::*;
+use crate::menus::{self, Entry};
 use crate::motion::FadeIn as _;
+use crate::pr_view::PanelState;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ElementExt as _, WindowExt as _, kbd::Kbd, menu::PopupMenu, tooltip::Tooltip,
@@ -37,6 +39,16 @@ pub(super) enum Surface {
     SideChat,
     /// A tab the chat's agent drives, by its slot.
     AgentBrowser(u8),
+}
+
+impl Surface {
+    /// Drawn by the system, above everything of ours.
+    pub(super) fn is_native(self) -> bool {
+        matches!(
+            self,
+            Self::Browser | Self::Device(_) | Self::AgentBrowser(_)
+        )
+    }
 }
 
 impl Surface {
@@ -304,11 +316,15 @@ impl Workspace {
 
     /// Whether the right panel is on screen.
     pub(super) fn right_panel_shown(&self) -> bool {
-        self.shown_tabs().is_some()
+        self.page_panel()
+            .map_or_else(|| self.shown_tabs().is_some(), |panel| panel.shown)
     }
 
     pub(super) fn right_panel_maximized(&self) -> bool {
-        self.shown_tabs().is_some_and(|tabs| tabs.maximized)
+        self.page_panel().map_or_else(
+            || self.shown_tabs().is_some_and(|tabs| tabs.maximized),
+            |panel| panel.maximized,
+        )
     }
 
     /// The surface on screen in the right panel.
@@ -524,7 +540,7 @@ impl Workspace {
         let Some(reason) = self.surface_unavailable(surface) else {
             return true;
         };
-        self.notice = Some(format!("Can't open {}. {reason}", surface.label()).into());
+        self.error_line(format!("Can't open {}. {reason}", surface.label()));
         cx.notify();
         false
     }
@@ -624,6 +640,11 @@ impl Workspace {
 
     /// Hides the panel; its tabs stay for the next time.
     pub(super) fn close_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.shown_page().cloned() {
+            page.update(cx, |page, cx| page.show_panel(false, cx));
+            self.focus_content(window, cx);
+            return cx.notify();
+        }
         self.float_panel_browser(window, cx);
         if let Some(tabs) = self.tabs_mut() {
             tabs.open = false;
@@ -635,11 +656,21 @@ impl Workspace {
     }
 
     pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel != Panel::Chat {
+        if self.panel == Panel::Settings {
             return;
         }
         if self.right_panel_shown() {
             self.close_right_panel(window, cx);
+            return;
+        }
+        if let Some(page) = self.shown_page().cloned() {
+            page.update(cx, |page, cx| page.show_panel(true, cx));
+            if self.chat_covered(window) {
+                self.areas.dock.focus(window, cx);
+            }
+            return cx.notify();
+        }
+        if self.panel != Panel::Chat {
             return;
         }
         let Some(tabs) = self.tabs_mut() else { return };
@@ -657,6 +688,15 @@ impl Workspace {
     }
 
     pub(super) fn toggle_panel_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.shown_page().cloned()
+            && self.panel != Panel::Settings
+        {
+            page.update(cx, |page, cx| page.toggle_panel_size(cx));
+            if self.chat_covered(window) && !self.areas.dock.contains_focused(window, cx) {
+                self.areas.dock.focus(window, cx);
+            }
+            return cx.notify();
+        }
         if !self.right_panel_shown() || self.panel != Panel::Chat {
             return;
         }
@@ -670,6 +710,9 @@ impl Workspace {
 
     /// Makes room for the message box when the panel covers it.
     pub(super) fn uncover_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_panel().is_some() {
+            return;
+        }
         if self.right_panel_maximized() {
             self.toggle_panel_size(window, cx);
         }
@@ -685,6 +728,12 @@ impl Workspace {
             return self.close_settings(window, cx);
         }
         if self.covered(cx) {
+            return;
+        }
+        if let Some(page) = self.shown_page().cloned() {
+            if self.right_panel_shown() {
+                page.update(cx, |page, cx| page.close_active_tab(window, cx));
+            }
             return;
         }
         match self.surface() {
@@ -720,7 +769,7 @@ impl Workspace {
         let shown = self
             .open
             .as_ref()
-            .filter(|_| self.right_panel_shown())
+            .filter(|_| self.shown_tabs().is_some())
             .map(|open| &open.thread.id);
         let stale = self
             .right
@@ -772,14 +821,15 @@ impl Workspace {
     }
 
     /// The panel with its tabs, or `None` while it is closed.
-    /// `notice` is for a panel that covers the chat, where it is shown otherwise.
     pub(super) fn render_right_panel(
         &self,
-        notice: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        Some(self.render_tabs(self.shown_tabs()?, notice, window, cx))
+        if let Some(panel) = self.page_panel().filter(|panel| panel.shown) {
+            return self.render_page_panel(panel, window, cx);
+        }
+        Some(self.render_tabs(self.shown_tabs()?, window, cx))
     }
 
     /// The docked panel as it was, for the moment it takes to slide out. A
@@ -789,6 +839,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(panel) = self.page_panel() {
+            return (panel.any && !panel.shown)
+                .then(|| self.render_page_panel(panel, window, cx))
+                .flatten();
+        }
         let tabs = self.right.tabs.get(&self.open.as_ref()?.thread.id)?;
         if tabs.open
             || matches!(
@@ -803,16 +858,23 @@ impl Workspace {
         {
             return None;
         }
-        Some(self.render_tabs(tabs, None, window, cx))
+        Some(self.render_tabs(tabs, window, cx))
     }
 
-    fn render_tabs(
+    /// What was opened from the page on screen.
+    fn render_page_panel(
         &self,
-        tabs: &Tabs,
-        notice: Option<AnyElement>,
+        panel: PanelState,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let page = self.shown_page()?.clone();
+        let (strip, content) =
+            page.update(cx, |page, cx| (page.render_tabs(cx), page.render_detail()));
+        Some(self.panel_column(strip, content, panel.maximized, window, cx))
+    }
+
+    fn render_tabs(&self, tabs: &Tabs, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = |view: Option<AnyElement>| view.unwrap_or_else(|| div().into_any_element());
         let content = match tabs.active {
             None => self.render_launcher(cx),
@@ -850,7 +912,19 @@ impl Workspace {
             Some(Surface::Subagents) => self.render_subagents(cx),
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
         };
-        let maximized = tabs.maximized;
+        let strip = self.render_tab_strip(tabs, cx).into_any_element();
+        self.panel_column(strip, content, tabs.maximized, window, cx)
+    }
+
+    /// The panel's header with the tabs `strip`, over `content`.
+    fn panel_column(
+        &self,
+        strip: AnyElement,
+        content: AnyElement,
+        maximized: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let size_label = if maximized {
             "Restore panel size"
         } else {
@@ -860,7 +934,7 @@ impl Workspace {
             .when(maximized && !self.sidebar_open, |this| {
                 this.child(self.sidebar_toggle(cx))
             })
-            .child(self.render_tab_strip(tabs, cx))
+            .child(strip)
             .child(
                 header::icon_button(
                     "panel-size",
@@ -892,7 +966,6 @@ impl Workspace {
                 header,
                 window,
             ))
-            .children(notice)
             .child(
                 div()
                     .flex_1()
@@ -1385,6 +1458,58 @@ impl Workspace {
         }
     }
 
+    /// The rows of a tab's menu, as T3 Code orders them.
+    fn tab_entries(&self, tab: Surface, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        let Some(tabs) = self.shown_tabs() else {
+            return Vec::new();
+        };
+        let Some(ix) = tabs.all.iter().position(|other| *other == tab) else {
+            return Vec::new();
+        };
+        let (alone, last) = (tabs.all.len() == 1, ix + 1 == tabs.all.len());
+        let kept: Vec<Surface> = tabs.all[..=ix].to_vec();
+        let close = |label: &'static str, keep: Rc<dyn Fn(Surface) -> bool>| {
+            let owner = owner.clone();
+            Entry::new(label).run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    let keep = keep.clone();
+                    this.close_surfaces(move |tab| keep(tab), window, cx)
+                });
+            })
+        };
+        let mut rows = Vec::new();
+        if let Surface::File(id) = tab
+            && let Some(file) = tabs.files.get(&id)
+        {
+            if file.preview {
+                let owner = owner.clone();
+                rows.push(Entry::new("Keep open").run(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if let Some(tabs) = this.tabs_mut() {
+                            tabs.keep(id);
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            // A tab's path starts at the chat's folder.
+            let root = self.open.as_ref().map(|open| open.workdir.clone());
+            let path = root.unwrap_or_default().join(&file.path);
+            rows.push(Entry::copy("Copy path", path.display().to_string()));
+        }
+        rows.extend([
+            close("Close", Rc::new(move |other| other != tab)),
+            close("Close others", Rc::new(move |other| other == tab)).disabled(alone),
+            close(
+                "Close to the right",
+                Rc::new(move |other| kept.contains(&other)),
+            )
+            .disabled(last),
+            close("Close all", Rc::new(|_| false)),
+        ]);
+        rows
+    }
+
     fn open_tab_menu(
         &mut self,
         tab: Surface,
@@ -1392,35 +1517,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tabs) = self.shown_tabs() else {
+        let rows = self.tab_entries(tab, &cx.entity().downgrade());
+        if rows.is_empty() {
             return;
-        };
-        let Some(ix) = tabs.all.iter().position(|other| *other == tab) else {
-            return;
-        };
-        let (alone, last) = (tabs.all.len() == 1, ix + 1 == tabs.all.len());
-        let kept: Vec<Surface> = tabs.all[..=ix].to_vec();
-        let owner = cx.entity().downgrade();
-        let item = move |label: &'static str, keep: Rc<dyn Fn(Surface) -> bool>| {
-            let owner = owner.clone();
-            PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    let keep = keep.clone();
-                    this.close_surfaces(move |tab| keep(tab), window, cx)
-                });
-            })
-        };
+        }
         self.open_panel_menu(false, at, window, cx, move |menu| {
-            menu.item(item("Close", Rc::new(move |other| other != tab)))
-                .item(item("Close others", Rc::new(move |other| other == tab)).disabled(alone))
-                .item(
-                    item(
-                        "Close to the right",
-                        Rc::new(move |other| kept.contains(&other)),
-                    )
-                    .disabled(last),
-                )
-                .item(item("Close all", Rc::new(|_| false)))
+            rows.iter()
+                .fold(menu, |menu, row| menu.item(menus::row(row)))
         });
     }
 
@@ -1839,7 +1942,7 @@ mod tests {
                 assert_eq!(view.surface(), Some(Surface::Files));
             });
             window.render_frame(app);
-            assert!(window.try_find("notice-brand").is_some());
+            assert!(window.try_find("toasts").is_some());
             owner.update(app, |view, cx| view.toggle_terminal(window, cx));
             assert!(owner.read(app).terminal_open);
             assert!(!owner.read(app).right_panel_maximized());
@@ -1909,6 +2012,38 @@ mod tests {
             assert!(window.try_find("right-panel").is_some());
             owner.update(app, |view, cx| view.uncover_chat(window, cx));
             assert!(!owner.read(app).right_panel_shown());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_file_tabs_menu_has_t3_codes_rows(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_file_tab(std::path::Path::new("a.txt"), false, window, cx);
+            });
+            let entity = owner.downgrade();
+            let view = owner.read(app);
+            let tab = view.surface().unwrap();
+            let rows = view.tab_entries(tab, &entity);
+            let file = view.open.as_ref().unwrap().workdir.join("a.txt");
+            assert_eq!(
+                crate::menus::outline(&rows),
+                [
+                    "Keep open",
+                    "Copy path",
+                    "Close",
+                    "Close others (off)",
+                    "Close to the right (off)",
+                    "Close all",
+                ]
+            );
+            rows[1].run.as_ref().unwrap()(window, app);
+            assert_eq!(
+                app.read_from_clipboard().and_then(|item| item.text()),
+                Some(file.display().to_string())
+            );
         })
         .unwrap();
     }

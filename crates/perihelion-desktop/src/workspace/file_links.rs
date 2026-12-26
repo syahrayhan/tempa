@@ -4,15 +4,16 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DismissEvent, Entity, Focusable as _,
-    IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Subscription, Window,
-    anchored, deferred, px,
+    IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Subscription, WeakEntity,
+    Window, anchored, deferred, px,
 };
 
 use super::Workspace;
 use crate::file_explorer::REVEAL_LABEL;
+use crate::menus::{self, Entry};
 
 /// The open menu of a file link or a project, where it was clicked.
 pub(super) struct LinkMenu {
@@ -82,6 +83,59 @@ impl Workspace {
         true
     }
 
+    /// The rows of a link's menu; none for a link that names neither a file nor a page.
+    fn link_entries(&self, url: &str, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        let copy = |label: &'static str, text: String| {
+            Entry::new(label).run(move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            })
+        };
+        let act = |label: &'static str,
+                   run: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+            let (owner, url) = (owner.clone(), url.to_owned());
+            Entry::new(label).run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| run(this, &url, window, cx));
+            })
+        };
+        if perihelion_engine::is_web_link(url) {
+            let mut rows = Vec::new();
+            // The embedded browser exists on macOS only, and belongs to a chat.
+            if cfg!(target_os = "macos") && self.open.is_some() {
+                rows.push(act(
+                    "Open in integrated browser",
+                    |this, url, window, cx| this.open_in_app_browser(url, window, cx),
+                ));
+            }
+            rows.push(act("Open in system browser", |this, url, window, cx| {
+                this.open_web_link(url, true, window, cx)
+            }));
+            rows.push(copy("Copy link", url.to_owned()));
+            return rows;
+        }
+        let Some((path, _)) = self.file_of_link(url) else {
+            return Vec::new();
+        };
+        let mut rows = vec![act("Open", |this, url, window, cx| {
+            this.open_chat_file(url, window, cx);
+        })];
+        let shown = path.clone();
+        rows.push(Entry::new(REVEAL_LABEL).run(move |_, cx| cx.reveal_path(&shown)));
+        let (copied, file) = (owner.clone(), path.clone());
+        rows.push(Entry::new("Copy file").run(move |_, cx| {
+            let file = file.clone();
+            let _ = copied.update(cx, |this, cx| this.copy_linked_file(file, cx));
+        }));
+        let relative = self
+            .open
+            .as_ref()
+            .and_then(|open| path.strip_prefix(&open.workdir).ok());
+        if let Some(relative) = relative {
+            rows.push(copy("Copy relative path", relative.display().to_string()));
+        }
+        rows.push(copy("Copy full path", path.display().to_string()));
+        rows
+    }
+
     fn show_link_menu(
         &mut self,
         url: &str,
@@ -89,25 +143,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, _)) = self.file_of_link(url) else {
+        let rows = self.link_entries(url, &cx.weak_entity());
+        if rows.is_empty() {
             return;
-        };
-        let owner = cx.weak_entity();
-        let url = url.to_string();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            let (opened, copied) = (owner.clone(), owner);
-            let (shown, file, named) = (path.clone(), path.clone(), path);
-            menu.item(PopupMenuItem::new("Open").on_click(move |_, window, cx| {
-                let _ = opened.update(cx, |this, cx| this.open_chat_file(&url, window, cx));
-            }))
-            .item(PopupMenuItem::new(REVEAL_LABEL).on_click(move |_, _, cx| cx.reveal_path(&shown)))
-            .item(PopupMenuItem::new("Copy file").on_click(move |_, _, cx| {
-                let file = file.clone();
-                let _ = copied.update(cx, |this, cx| this.copy_linked_file(file, cx));
-            }))
-            .item(PopupMenuItem::new("Copy path").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(named.display().to_string()));
-            }))
+        }
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            menus::fill(menu, &rows, window, cx)
         });
         self.show_menu(menu, at, window, cx);
     }
@@ -138,7 +179,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             if let Err(error) = copied.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.notice = Some(format!("Can't copy the file: {error}").into());
+                    this.error_line(format!("Can't copy the file: {error}"));
                     cx.notify();
                 });
             }
@@ -183,8 +224,26 @@ mod tests {
         };
         step(&|window, app| {
             owner.update(app, |this, cx| {
-                this.show_link_menu("https://example.com", Point::default(), window, cx);
-                assert!(this.link_menu.is_none(), "a web page has no file menu");
+                let owner = cx.weak_entity();
+                let rows = |url| crate::menus::outline(&this.link_entries(url, &owner));
+                let app_browser = cfg!(target_os = "macos").then_some("Open in integrated browser");
+                assert_eq!(
+                    rows("https://example.com"),
+                    app_browser
+                        .into_iter()
+                        .chain(["Open in system browser", "Copy link"])
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    rows("a.txt:2"),
+                    [
+                        "Open",
+                        REVEAL_LABEL,
+                        "Copy file",
+                        "Copy relative path",
+                        "Copy full path"
+                    ]
+                );
                 this.show_link_menu("a.txt:2", Point::default(), window, cx);
                 assert!(this.link_menu.is_some());
                 assert!(this.open_file_link("./a.txt:3", window, cx));

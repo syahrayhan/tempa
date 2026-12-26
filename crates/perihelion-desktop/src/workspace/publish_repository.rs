@@ -183,7 +183,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.notice = Some(format!("Publishing {name}…").into());
+        self.progress(format!("Publishing {name}…"));
         cx.notify();
         let task = cx.background_spawn(async move {
             perihelion_git::publish_repository(Path::new(&dir), &name, private, "gh")
@@ -192,8 +192,8 @@ impl Workspace {
             let published = task.await;
             let _ = this.update(cx, |this, cx| {
                 match published {
-                    Ok(()) => this.notice = Some("Repository published.".into()),
-                    Err(error) => this.fail("Publish failed", error),
+                    Ok(()) => this.succeed("Repository published."),
+                    Err(error) => this.fail_and_keep("Publish failed", error),
                 }
                 cx.notify();
             });

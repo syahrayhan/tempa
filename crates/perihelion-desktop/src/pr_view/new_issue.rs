@@ -18,7 +18,7 @@ use perihelion_core::ProjectId;
 use perihelion_engine::TrackerKind;
 use perihelion_git::{IssueChoices, NewIssue, RepoId};
 
-use super::{PrView, error_text, host_supported};
+use super::{IssueKey, PrLayout, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
 
 /// Where a new issue can go.
@@ -41,12 +41,6 @@ impl Target {
             Self::Tracker { kind, scope, .. } => format!("{} {scope}", kind.name()),
         }
     }
-}
-
-/// The page it was filed on, to open.
-enum Filed {
-    Repository(RepoId, u64),
-    Tracker(String, String),
 }
 
 pub(super) struct Form {
@@ -121,6 +115,8 @@ pub(super) fn targets(
 
 impl PrView {
     pub(super) fn open_new_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The page draws the form on this tab only.
+        self.tab = super::list::ListTab::Issues;
         if let Some(form) = &mut self.new_issue {
             form.shown = true;
             // Read again when the last read came up empty.
@@ -264,7 +260,7 @@ impl PrView {
                     match target {
                         Target::Repository(repo) => {
                             perihelion_git::create_issue(&dir, &repo, &issue)
-                                .map(|made| Filed::Repository(repo, made.number))
+                                .map(|made| IssueKey::Repository(repo, made.number))
                                 .map_err(error_text)
                         }
                         Target::Tracker {
@@ -274,7 +270,7 @@ impl PrView {
                             ..
                         } => engine
                             .create_tracker_issue(&project, &account, &scope, &issue)
-                            .map(|made| Filed::Tracker(account, made.key))
+                            .map(|made| IssueKey::Tracker(account, made.key))
                             .map_err(|error| error.to_string()),
                     }
                 })
@@ -283,13 +279,14 @@ impl PrView {
                 match filed {
                     Ok(filed) => {
                         let shown = this.new_issue.take().is_some_and(|form| form.shown);
-                        this.load_issues(cx);
+                        cx.emit(PrViewEvent::IssuesChanged);
+                        cx.emit(PrViewEvent::IssueFiled(filed.clone()));
                         // Left for another issue meanwhile, the reader stays there.
                         match filed {
-                            Filed::Repository(repo, number) if shown => {
+                            IssueKey::Repository(repo, number) if shown => {
                                 this.show_issue(Some(repo), number, window, cx)
                             }
-                            Filed::Tracker(account, key) if shown => {
+                            IssueKey::Tracker(account, key) if shown => {
                                 this.show_tracker_issue(account, key, window, cx)
                             }
                             _ => {}
@@ -499,6 +496,10 @@ impl PrView {
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.new_issue = None;
+                                    // Its tab goes with it.
+                                    if this.layout == PrLayout::Page {
+                                        cx.emit(PrViewEvent::Close);
+                                    }
                                     cx.notify();
                                 })),
                         ),
@@ -528,7 +529,6 @@ mod tests {
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
                 view.set_layout(PrLayout::Page, cx);
-                view.tab = super::super::list::ListTab::Issues;
                 view.open_new_issue(window, cx);
             });
         })
@@ -562,7 +562,6 @@ mod tests {
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
                 view.set_layout(PrLayout::Page, cx);
-                view.tab = super::super::list::ListTab::Issues;
                 view.open_new_issue(window, cx);
             });
         })
