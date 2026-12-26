@@ -816,4 +816,30 @@ mod tests {
         after.cleanup.worktree_on_delete = true;
         assert!(engine.policy_locks_change(&before, &after));
     }
+
+    #[test]
+    fn saving_a_projects_defaults_under_a_policy_keeps_the_locked_ones() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let mine = ProjectDefaults {
+            agent_browser_access: Some(true),
+            ..ProjectDefaults::default()
+        };
+        engine.save_project_defaults(&project.id, &mine).unwrap();
+        let (_dir, path, owner) = file(POLICY, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+
+        let mut shown = engine.project_defaults(&project.id).unwrap();
+        assert_eq!(shown.agent_browser_access, None);
+        shown.merge_method = Some("rebase".into());
+        engine.save_project_defaults(&project.id, &shown).unwrap();
+
+        let key = format!("project_defaults:{}", project.id);
+        let raw = engine.store().get_setting(&key).unwrap().unwrap();
+        let stored: ProjectDefaults = serde_json::from_str(&raw).unwrap();
+        assert_eq!(stored.agent_browser_access, Some(true));
+        assert_eq!(stored.merge_method.as_deref(), Some("rebase"));
+    }
 }
