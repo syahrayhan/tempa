@@ -193,6 +193,7 @@ impl SettingsView {
             Some("A host switched off is neither read nor written.".into()),
             rescan,
         )];
+        let locked = self.locked_by(&["source_hosts_off"]);
         for host in SOURCE_HOSTS {
             let on = !self.settings.source_hosts_off.contains(&host);
             let note = if on {
@@ -204,6 +205,7 @@ impl SettingsView {
             let switch = Switch::new(SharedString::from(format!("source-host-{}", host.name())))
                 .accessibility_label(format!("Use {}", title(host)))
                 .checked(on)
+                .disabled(locked.is_some())
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                     this.switch_source_host(host, *on, cx)
                 }));
@@ -211,7 +213,7 @@ impl SettingsView {
                 look,
                 title(host),
                 Some(note.into()),
-                switch.into_any_element(),
+                super::managed_note(locked.clone(), switch),
             ));
         }
         for group in &BITBUCKET {

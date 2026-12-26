@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Pull requests on Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: read, create, review and merge them as far as the host allows.
+- Issues on Forgejo and Gitea.
+- Settings → Source control has a row per host with its sign-in state and a switch; Bitbucket tokens are saved there in the Keychain.
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
 - New threads can use a fallback model when the default provider is out of usage.
 - Settings → Providers has a health check interval.
