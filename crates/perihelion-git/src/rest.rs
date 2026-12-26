@@ -118,6 +118,9 @@ impl Api {
             &body["error"]["message"],
             &body["errors"][0]["message"],
             &body["message"],
+            // Problem details, as GitCafe writes them.
+            &body["detail"],
+            &body["title"],
         ]
         .into_iter()
         .find_map(Value::as_str)

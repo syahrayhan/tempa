@@ -15,6 +15,10 @@ pub struct HostCaps {
     /// Labels are put on and taken off from here.
     pub labels: bool,
     pub issues: bool,
+    /// Issues are opened, edited, closed and commented on from here, not only read.
+    pub issue_writes: bool,
+    /// A review can comment on lines of the diff.
+    pub line_comments: bool,
     /// A review can ask for changes, not only comment or approve.
     pub request_changes: bool,
     /// A conversation on a line can be answered.
@@ -22,6 +26,8 @@ pub struct HostCaps {
     /// A conversation can be resolved.
     pub resolve: bool,
     pub reactions: bool,
+    /// Someone is asked for a review from here.
+    pub ask_review: bool,
     /// The host says who belongs to the project beside a comment.
     pub membership: bool,
     /// A closed pull request can be opened again.
@@ -43,10 +49,13 @@ pub fn host_caps(host: PrHost) -> HostCaps {
         comment: true,
         labels: true,
         issues: true,
+        issue_writes: true,
+        line_comments: true,
         request_changes: true,
         reply: true,
         resolve: true,
         reactions: true,
+        ask_review: true,
         membership: true,
         reopen: true,
         draft: true,
@@ -84,6 +93,7 @@ pub fn host_caps(host: PrHost) -> HostCaps {
         PrHost::Bitbucket => HostCaps {
             labels: false,
             issues: false,
+            issue_writes: false,
             reactions: false,
             membership: false,
             reopen: false,
@@ -99,10 +109,51 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             comment: false,
             labels: false,
             issues: false,
+            issue_writes: false,
+            line_comments: false,
             request_changes: false,
             reply: false,
             resolve: false,
             reactions: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
+        // T3 Code's list: issues are only read, and no comment goes on a line. Its stacks are
+        // not read here.
+        PrHost::GitCafe => HostCaps {
+            issue_writes: false,
+            line_comments: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
+        // T3 Code's list. Its stacks are not read here.
+        PrHost::TanStackSource => HostCaps {
+            reactions: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
+        // T3 Code's list: no issues, no labels, nobody is asked for a review.
+        PrHost::CursorOrigin => HostCaps {
+            labels: false,
+            issues: false,
+            issue_writes: false,
+            reactions: false,
+            ask_review: false,
             membership: false,
             revert: false,
             delete_branch: false,
@@ -137,6 +188,9 @@ impl PrHost {
             Self::Bitbucket => "Bitbucket",
             Self::Forgejo => "Forgejo",
             Self::AzureDevOps => "Azure DevOps",
+            Self::GitCafe => "GitCafe",
+            Self::TanStackSource => "TanStack Source",
+            Self::CursorOrigin => "Cursor Origin",
             Self::Other => "Git",
         }
     }

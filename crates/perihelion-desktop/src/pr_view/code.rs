@@ -1012,7 +1012,9 @@ impl PrView {
                 }
             });
         // Line comments are written on the commit that was on screen.
-        if diff.head == self.code.asked.as_ref().map_or("", |w| w.sha.as_str()) {
+        let takes_lines = matches!(&self.detail, Load::Ready(detail)
+            if perihelion_git::host_caps(detail.repository.host).line_comments);
+        if takes_lines && diff.head == self.code.asked.as_ref().map_or("", |w| w.sha.as_str()) {
             view = view.on_add_annotation(move |range, window, cx| {
                 let range = range.clone();
                 let _ = add.update(cx, |this, cx| this.open_line_box(range, window, cx));

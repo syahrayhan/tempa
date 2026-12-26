@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Publish a repository to any source host that can create one.
+- GitCafe, TanStack Source and Cursor Origin work as source control hosts.
 - `perihelion --version` prints the version.
 - Pull requests and Issues filters: search authors, labels and assignees; the menu shows what is picked.
 - `perihelion trace summary` lists counts, latency and failures from local diagnostics.

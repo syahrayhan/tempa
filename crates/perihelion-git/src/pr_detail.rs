@@ -39,6 +39,15 @@ impl RepoId {
     /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
     pub fn from_pr_url(url: &str) -> Option<Self> {
+        // Cursor Origin's pages are on cursor.com; its remotes name the git host.
+        let page = [
+            "https://cursor.com/codebase/",
+            "https://www.cursor.com/codebase/",
+        ]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))
+        .map(|rest| format!("https://{}/{rest}", crate::cursor_origin::DOMAIN));
+        let url = page.as_deref().unwrap_or(url);
         if crate::pr::pr_host_from_url(url) == PrHost::AzureDevOps {
             return Self::from_azure_url(url);
         }
@@ -60,6 +69,11 @@ impl RepoId {
             number.trim_end_matches("/overview").parse::<u64>().ok()?;
             Some((path, host))
         })?;
+        // GitCafe serves both `/pull/N` and `/pulls/N`; some hosts are told by name alone.
+        let host = match crate::pr::pr_host_from_url(url) {
+            named @ (PrHost::GitCafe | PrHost::TanStackSource | PrHost::CursorOrigin) => named,
+            _ => host,
+        };
         // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.
         if host == PrHost::Forgejo
             && matches!(
@@ -80,11 +94,19 @@ impl RepoId {
                 }
             })
             .flatten();
-        let path = data_center.as_deref().unwrap_or(path);
+        // TanStack Source writes `@owner` on the web, which is how the path is kept.
+        let tanstack = (host == PrHost::TanStackSource)
+            .then(|| crate::tanstack::repository(path))
+            .flatten();
+        let path = data_center
+            .as_deref()
+            .or(tanstack.as_deref())
+            .unwrap_or(path);
         let safe = |part: &str| {
             // A personal project's key is `~name`.
             let part = match host {
                 PrHost::Bitbucket => part.strip_prefix('~').unwrap_or(part),
+                PrHost::TanStackSource => part.strip_prefix('@').unwrap_or(part),
                 _ => part,
             };
             !part.is_empty()

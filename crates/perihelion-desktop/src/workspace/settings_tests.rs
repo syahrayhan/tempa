@@ -325,14 +325,14 @@ fn a_source_host_is_switched_off_and_on_in_settings(cx: &mut TestAppContext) {
 fn bitbuckets_server_is_removed_in_settings_and_an_empty_form_saves_nothing(
     cx: &mut TestAppContext,
 ) {
-    use perihelion_engine::BitbucketField;
+    use perihelion_engine::SignInField;
 
     let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
     frame(window, cx, |_, app| {
         owner
             .read(app)
             .engine
-            .set_bitbucket(&[(BitbucketField::Server, "code.example".into())])
+            .set_sign_in(&[(SignInField::Server, "code.example".into())])
             .unwrap();
     });
     frame(window, cx, |w, app| w.press(&key(","), app));
@@ -354,7 +354,7 @@ fn bitbuckets_server_is_removed_in_settings_and_an_empty_form_saves_nothing(
     });
     frame(window, cx, |w, app| {
         let engine = &owner.read(app).engine;
-        assert!(engine.bitbucket_saved().unwrap().is_empty());
+        assert!(engine.sign_in_saved().unwrap().is_empty());
         assert!(w.try_find("bitbucket-server-remove").is_none());
     });
 }
