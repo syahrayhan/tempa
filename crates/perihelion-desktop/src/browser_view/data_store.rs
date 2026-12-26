@@ -184,18 +184,32 @@ pub(crate) fn read_cookies(
     true
 }
 
-/// Keeps `store` for five more seconds. WebKit writes cookies out a moment after it says they
-/// are stored, and can lose those it has not written when the store's last handle goes.
-/// The time is measured, not promised by WebKit, and quitting cuts it short.
-fn hold(store: &WKWebsiteDataStore) {
-    // SAFETY: on the main thread; the run loop keeps the receiver until it has asked it.
+/// Has WebKit write `store`'s cookies to disk and keeps the store until it has. WebKit does so by
+/// itself a moment after it says they are stored, up to half a minute on a busy Mac, and loses
+/// those it has not written when the store's last handle goes.
+fn write_out(store: Retained<WKWebsiteDataStore>) {
+    // SAFETY: on the main thread; WebKit copies the block and calls it once. The method is not in
+    // WebKit's public headers, so it is asked for first.
     unsafe {
-        let _: () = msg_send![
-            store,
-            performSelector: sel!(description),
-            withObject: None::<&AnyObject>,
-            afterDelay: 5.0f64,
-        ];
+        let jar = store.httpCookieStore();
+        let written = block2::RcBlock::new({
+            let store = store.clone();
+            move || {
+                let _held = &store;
+            }
+        });
+        let flush = sel!(_flushCookiesToDiskWithCompletionHandler:);
+        if msg_send![&jar, respondsToSelector: flush] {
+            let _: () = msg_send![&jar, _flushCookiesToDiskWithCompletionHandler: &*written];
+        } else {
+            // The run loop keeps the receiver until it has asked it.
+            let _: () = msg_send![
+                &store,
+                performSelector: sel!(description),
+                withObject: None::<&AnyObject>,
+                afterDelay: 60.0f64,
+            ];
+        }
     }
 }
 
@@ -239,7 +253,7 @@ pub(crate) fn set_cookies(
             // WebKit forgets the cookies of a store released before they are stored.
             let held = store.clone();
             read_jar(&jar, move |keys| {
-                hold(&held);
+                write_out(held.clone());
                 if let Some((written, done)) = done.take() {
                     done(written(keys));
                 }
