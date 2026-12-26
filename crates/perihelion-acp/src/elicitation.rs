@@ -221,12 +221,13 @@ impl Form {
                                 content.insert(other.id.clone(), json!(text));
                                 given = true;
                             }
-                            // Typed words stand for the choice.
-                            None if chosen.is_empty() => {
+                            // The one field takes any value: the typed words,
+                            // which name the pick when files come with one,
+                            // stand in its place.
+                            None => {
                                 content.insert(field.id.clone(), json!(text));
                                 given = true;
                             }
-                            None => {}
                         }
                     }
                     // An empty selection answers "none" unless a choice is demanded.
@@ -550,7 +551,7 @@ pub(crate) fn parse_form(
         );
         let custom = matches!(kind, QuestionKind::Text | QuestionKind::Number { .. })
             || field.field.companion.is_some()
-            || (allow_other && kind == QuestionKind::One);
+            || (allow_other && kind == QuestionKind::One && !field.field.boolean);
         let required_here = required.contains(id);
         let (min, max) = if kind == QuestionKind::Many {
             (
@@ -847,6 +848,23 @@ mod tests {
         );
         // A skipped optional choice gets no entry.
         assert_eq!(content(&form, &[]), Some(json!({})));
+    }
+
+    #[test]
+    fn words_with_a_pick_replace_it_where_any_value_is_allowed() {
+        let schema = json!({"type": "object", "properties": {
+            "db": {"type": "string", "enum": ["pg"]},
+            "ok": {"type": "boolean"},
+        }});
+        let meta = json!({"cognition.ai/allowOther": true});
+        let form = parse_form("m", Some(&schema), Some(&meta)).unwrap();
+        assert!(form.questions[0].custom);
+        assert!(!form.questions[1].custom, "a yes or no takes no words");
+        assert_eq!(
+            content(&form, &[("db", &["pg"], Some("pg\n\nAttached file"))]),
+            Some(json!({"db": "pg\n\nAttached file"}))
+        );
+        assert_eq!(content(&form, &[("db", &["pg"], None)]), Some(json!({"db": "pg"})));
     }
 
     #[test]
