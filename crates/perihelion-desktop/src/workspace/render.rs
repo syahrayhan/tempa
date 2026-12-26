@@ -141,9 +141,10 @@ impl Workspace {
                     return div()
                         .text_sm()
                         .text_color(palette.text_secondary)
-                        .child(item.text.clone())
+                        .child(self.found_text(item, &item.text, &mut 0, cx))
                         .into_any_element();
                 }
+                let mut seen = 0;
                 v_flex()
                     .gap_1()
                     .child(
@@ -153,6 +154,7 @@ impl Workspace {
                             .child("Plan"),
                     )
                     .children(entries.into_iter().map(|(content, status)| {
+                        let content = self.found_text(item, &content, &mut seen, cx);
                         let done = status == "completed";
                         h_flex()
                             .items_start()
@@ -791,7 +793,7 @@ impl Workspace {
                 Row::Working { .. } => self.render_working(open, window, cx),
             };
             let found = !matches!(row, Row::Fold { .. } | Row::Working { .. })
-                && self.is_find_selection(&open.thread.id, &open.items[row.item()].id);
+                && self.find_outlines(open, row.item());
             return div()
                 .w_full()
                 .when(ix != 0, |el| {
