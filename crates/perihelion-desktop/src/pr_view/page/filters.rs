@@ -22,6 +22,7 @@ use perihelion_engine::{
     SavedIssueView, SavedPrView,
 };
 
+use super::picker::{Offered, Which, picker_row};
 use super::{ListPage, PageKind};
 use crate::motion::Button;
 
@@ -167,14 +168,6 @@ pub(super) fn said_value(label: &str, value: &str) -> SharedString {
     format!("{label}: {value}").into()
 }
 
-pub(super) fn said_list(label: &str, picked: &[String]) -> SharedString {
-    match picked {
-        [] => said_value(label, "Any"),
-        [only] => said_value(label, only),
-        all => said_value(label, &format!("{} selected", all.len())),
-    }
-}
-
 /// Adds a submenu of one choice among `choices`, which names the current one.
 pub(super) fn pick_one<T: Clone + PartialEq + 'static>(
     owner: &WeakEntity<ListPage>,
@@ -230,14 +223,6 @@ pub(super) fn filters_button(id: &'static str, count: usize, cx: &App) -> Button
         )
 }
 
-/// A choice and how many rows have it.
-fn counted(name: &str, count: usize) -> SharedString {
-    match count {
-        0 => name.to_string().into(),
-        count => format!("{name} ({count})").into(),
-    }
-}
-
 /// Ticks `name` on or off.
 pub(super) fn toggle(list: &mut Vec<String>, name: String) {
     match list.iter().position(|each| *each == name) {
@@ -252,6 +237,8 @@ pub(super) fn toggle(list: &mut Vec<String>, name: String) {
 /// many rows have them.
 pub(super) struct Facets {
     pub(super) authors: Vec<(String, usize)>,
+    /// How many of each author's loaded rows are merged.
+    pub(super) merged: BTreeMap<String, usize>,
     pub(super) labels: Vec<(String, usize)>,
     hosts: Vec<String>,
     projects: Vec<(String, String)>,
@@ -285,6 +272,10 @@ impl ListPage {
         }
         // T3 Code's order: who merged most first, then by how many, then by name.
         let mut authors: Vec<_> = authors.into_values().collect();
+        let merged = authors
+            .iter()
+            .map(|(name, merged, _)| (name.clone(), *merged))
+            .collect();
         authors.sort_by_key(|(_, merged, count)| (Reverse(*merged), Reverse(*count)));
         let mut labels: Vec<_> = labels.into_values().collect();
         labels.sort_by_key(|(_, count)| Reverse(*count));
@@ -308,6 +299,7 @@ impl ListPage {
                 .into_iter()
                 .map(|(name, _, count)| (name, count))
                 .collect(),
+            merged,
             labels,
             hosts,
             projects,
@@ -430,11 +422,14 @@ impl ListPage {
                     })
                 })
                 .into_any_element(),
-            filters_button("pr-filters", count, cx)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                    pr_filter_menu(menu, &owner, &current, &facets, window, cx)
-                })
-                .into_any_element(),
+            self.with_picker(
+                filters_button("pr-filters", count, cx)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                        pr_filter_menu(menu, &owner, &current, &facets, window, cx)
+                    })
+                    .into_any_element(),
+                cx,
+            ),
             self.views_button(cx).into_any_element(),
             self.host_menu(
                 hosts,
@@ -806,6 +801,26 @@ fn compact_menu<T: Clone + PartialEq + 'static>(
         })
 }
 
+/// The picked author leads, then T3 Code's order.
+fn author_offers(facets: &Facets, chosen: Option<&String>) -> Vec<Offered> {
+    let is_chosen = |name: &str| chosen.is_some_and(|one| one.eq_ignore_ascii_case(name));
+    let offer = |name: &String| {
+        let merged = facets.merged.get(name).copied().unwrap_or_default();
+        Offered {
+            name: name.clone(),
+            note: match merged {
+                0 => None,
+                1 => Some("1 merge loaded".into()),
+                many => Some(format!("{many} merges loaded").into()),
+            },
+        }
+    };
+    let names = facets.authors.iter().map(|(name, _)| name);
+    let first = names.clone().find(|name| is_chosen(name)).or(chosen);
+    let rest = names.filter(|name| !is_chosen(name));
+    first.into_iter().chain(rest).map(offer).collect()
+}
+
 fn pr_filter_menu(
     menu: PopupMenu,
     owner: &WeakEntity<ListPage>,
@@ -829,58 +844,23 @@ fn pr_filter_menu(
     let who = set(|f: &mut PrListFilter, v| f.involvement = v);
     let who = pick_one(owner, "Involvement", &INVOLVEMENT, current.involvement, who);
     let menu = who(state(menu, window, cx), window, cx).separator();
-    let (o, now, f) = (owner.clone(), current.author.clone(), facets.clone());
-    let menu = menu.submenu_with_icon(
-        Some(Icon::new(IconName::UserRound)),
-        said_value("Author", now.as_deref().unwrap_or("Anyone")),
-        window,
-        cx,
-        move |menu, _, _| {
-            let anyone = std::iter::once(("Anyone".into(), IconName::Layers, None));
-            let mut list: Vec<Offer<Option<String>>> = anyone
-                .chain(f.authors.iter().map(|(name, count)| {
-                    (
-                        counted(name, *count),
-                        IconName::UserRound,
-                        Some(name.clone()),
-                    )
-                }))
-                .collect();
-            if let Some(chosen) = &now
-                && !f.authors.iter().any(|(name, _)| name == chosen)
-            {
-                list.push((chosen.clone().into(), IconName::UserRound, now.clone()));
-            }
-            let menu = menu.scrollable(true).max_h(px(320.));
-            choose(menu, &o, &list, &now, set(|f, v| f.author = v))
-        },
+    let (f, chosen) = (facets.clone(), current.author.clone());
+    let authors = picker_row(
+        owner,
+        Which::Author,
+        current.author.iter().cloned().collect(),
+        move || author_offers(&f, chosen.as_ref()),
     );
-    let (o, now, f) = (owner.clone(), current.labels.clone(), facets.clone());
-    let menu = menu.submenu_with_icon(
-        Some(Icon::new(IconName::Tag)),
-        said_list("Labels", &now),
-        window,
-        cx,
-        move |menu, _, _| {
-            let menu = menu.scrollable(true).max_h(px(320.));
-            if f.labels.is_empty() {
-                return menu.item(PopupMenuItem::new("No labels found").disabled(true));
-            }
-            f.labels.iter().fold(menu, |menu, (name, count)| {
-                let (owner, label) = (o.clone(), name.clone());
-                menu.item(
-                    PopupMenuItem::new(counted(name, *count))
-                        .checked(now.contains(name))
-                        .on_click(move |_, _, cx| {
-                            let label = label.clone();
-                            let _ = owner.update(cx, |this, cx| {
-                                this.narrow_prs(cx, |filter| toggle(&mut filter.labels, label));
-                            });
-                        }),
-                )
+    let f = facets.clone();
+    let labels = picker_row(owner, Which::Labels, current.labels.clone(), move || {
+        (f.labels.iter())
+            .map(|(name, count)| Offered {
+                name: name.clone(),
+                note: (*count > 0).then(|| count.to_string().into()),
             })
-        },
-    );
+            .collect()
+    });
+    let menu = menu.item(authors).item(labels);
     let draft = pick_one(
         owner,
         "Draft",

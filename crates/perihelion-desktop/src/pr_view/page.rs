@@ -9,6 +9,7 @@
 mod filters;
 mod issues;
 mod panel;
+mod picker;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -341,6 +342,8 @@ pub struct ListPage {
     revision: u64,
     _lanes: Vec<Task<()>>,
 
+    /// The search picker open under "Filters".
+    picker: Option<picker::FilterPicker>,
     /// Headings folded shut.
     folded: HashSet<String>,
     /// What was opened from the list, in order, and which of them is on show.
@@ -514,6 +517,7 @@ impl ListPage {
             pending: 0,
             revision: 0,
             _lanes: Vec::new(),
+            picker: None,
             folded: HashSet::new(),
             tabs: Vec::new(),
             active: None,
