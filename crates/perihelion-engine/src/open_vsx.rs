@@ -34,6 +34,65 @@ const MAX_THEMES: usize = 40;
 const MAX_INCLUDE_DEPTH: usize = 8;
 const MAX_THEME_FILES: usize = MAX_THEMES * MAX_INCLUDE_DEPTH;
 const MAX_TOKEN_RULES: usize = 2_000;
+/// Theme files of one package, unpacked, all together.
+const MAX_THEME_TEXT: usize = 8 * 1024 * 1024;
+const MAX_COLOR_VALUE: usize = 128;
+/// Scopes of one token rule, and the length of each.
+const MAX_SCOPES: usize = 256;
+const MAX_SCOPE: usize = 256;
+/// A rule's scopes written as one string with commas.
+const MAX_SCOPE_LIST: usize = 4_096;
+/// The colours of a theme file that are read: T3's list.
+const WORKBENCH_COLORS: [&str; 48] = [
+    "activityBar.background",
+    "activityBarBadge.background",
+    "badge.background",
+    "button.background",
+    "button.foreground",
+    "button.hoverBackground",
+    "contrastBorder",
+    "descriptionForeground",
+    "disabledForeground",
+    "dropdown.background",
+    "dropdown.border",
+    "editor.background",
+    "editor.foreground",
+    "editor.findMatchBackground",
+    "editor.findMatchForeground",
+    "editor.findMatchHighlightBackground",
+    "editor.findMatchHighlightForeground",
+    "editor.selectionBackground",
+    "editorCursor.foreground",
+    "editorError.foreground",
+    "editorGroup.border",
+    "editorPane.background",
+    "editorWarning.foreground",
+    "editorWidget.background",
+    "errorForeground",
+    "focusBorder",
+    "foreground",
+    "input.background",
+    "input.border",
+    "input.placeholderForeground",
+    "list.activeSelectionBackground",
+    "list.hoverBackground",
+    "list.inactiveSelectionBackground",
+    "menu.background",
+    "panel.background",
+    "panel.border",
+    "progressBar.background",
+    "quickInput.background",
+    "scrollbarSlider.background",
+    "sideBar.background",
+    "sideBar.border",
+    "sideBar.foreground",
+    "terminal.background",
+    "terminal.foreground",
+    "terminal.selectionBackground",
+    "terminalCursor.foreground",
+    "textCodeBlock.background",
+    "textLink.foreground",
+];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const LICENSES: [&str; 9] = [
@@ -457,11 +516,84 @@ fn licensed(manifest: &Value, license: &str) -> bool {
         .is_some_and(|l| l.trim().eq_ignore_ascii_case(license))
 }
 
+/// `text` when it is a string of at most `limit` bytes.
+fn short(text: &Value, limit: usize) -> Option<&str> {
+    text.as_str().filter(|text| text.len() <= limit)
+}
+
+/// The parts of a token rule that are read, each bounded; `None` when there is
+/// nothing to read, or a scope too long to keep, which would else widen it.
+fn token_rule(rule: &Value) -> Option<Value> {
+    let settings: serde_json::Map<String, Value> = ["foreground", "fontStyle"]
+        .into_iter()
+        .filter_map(|key| {
+            let value = short(&rule["settings"][key], MAX_COLOR_VALUE)?;
+            Some((key.to_owned(), value.into()))
+        })
+        .collect();
+    if !rule["settings"].is_object() {
+        return None;
+    }
+    let mut kept = json!({ "settings": settings });
+    match &rule["scope"] {
+        Value::Null => {}
+        Value::Array(scopes) => {
+            let scopes: Vec<&str> = scopes
+                .iter()
+                .filter_map(|scope| short(scope, MAX_SCOPE))
+                .take(MAX_SCOPES)
+                .collect();
+            if scopes.is_empty() {
+                return None;
+            }
+            kept["scope"] = scopes.into();
+        }
+        scope => kept["scope"] = short(scope, MAX_SCOPE_LIST)?.into(),
+    }
+    Some(kept)
+}
+
+fn token_rules(rules: &[Value]) -> Vec<Value> {
+    rules
+        .iter()
+        .take(MAX_TOKEN_RULES)
+        .filter_map(token_rule)
+        .collect()
+}
+
+/// What T3's `sanitizeThemeObject` keeps of a theme file: `include`, the known
+/// colours and the token colours. Everything else is dropped before the file is
+/// cached or merged.
+fn sanitized(mut theme: Value) -> Value {
+    let colors: serde_json::Map<String, Value> = WORKBENCH_COLORS
+        .into_iter()
+        .filter_map(|key| {
+            let color = short(&theme["colors"][key], MAX_COLOR_VALUE)?;
+            Some((key.to_owned(), color.into()))
+        })
+        .collect();
+    let mut kept = json!({ "colors": colors });
+    if theme["include"].is_string() {
+        kept["include"] = theme["include"].take();
+    }
+    match &theme["tokenColors"] {
+        Value::Array(rules) => kept["tokenColors"] = token_rules(rules).into(),
+        Value::String(file) if !file.trim().is_empty() => {
+            kept["tokenColors"] = theme["tokenColors"].take();
+        }
+        _ => {}
+    }
+    kept
+}
+
 /// The theme files of one package, each read once.
 struct Files<'a> {
     vsix: Vsix<'a>,
+    /// Each file sanitized, without what it includes: together no larger than
+    /// the text read.
     themes: HashMap<String, Value>,
     read: usize,
+    text: usize,
 }
 
 impl Files<'_> {
@@ -470,7 +602,40 @@ impl Files<'_> {
         if self.read > MAX_THEME_FILES {
             return Err("That extension references too many theme files.".into());
         }
-        self.vsix.text(path, path, MAX_THEME)
+        let text = self.vsix.text(path, path, MAX_THEME)?;
+        self.text += text.len();
+        if self.text > MAX_THEME_TEXT {
+            return Err("That extension package's themes are too large to import safely.".into());
+        }
+        Ok(text)
+    }
+
+    /// The theme at `path` by itself, its token file read.
+    fn own(&mut self, path: &str) -> Result<Value, String> {
+        if let Some(theme) = self.themes.get(path) {
+            return Ok(theme.clone());
+        }
+        // The file's text and everything parsed from it go with this statement.
+        let mut theme = sanitized(
+            object(&self.text(path)?).ok_or_else(|| format!("{path} is not valid JSON."))?,
+        );
+        if let Some(file) = theme["tokenColors"].as_str() {
+            let file = package_path(file, path)?;
+            let rules = textmate_rules(&self.text(&file)?)
+                .ok_or_else(|| format!("{file} is not a TextMate theme."))?;
+            let rules = token_rules(&rules);
+            // VS Code turns a token file's unscoped rule into the editor foreground.
+            let foreground = rules
+                .iter()
+                .rfind(|rule| rule["scope"].is_null())
+                .and_then(|rule| rule["settings"]["foreground"].as_str());
+            if let Some(foreground) = foreground {
+                theme["colors"]["editor.foreground"] = foreground.into();
+            }
+            theme["tokenColors"] = rules.into();
+        }
+        self.themes.insert(path.to_owned(), theme.clone());
+        Ok(theme)
     }
 
     /// The theme at `path`, the file it includes merged under it.
@@ -481,43 +646,15 @@ impl Files<'_> {
         if ancestors.iter().any(|a| a == path) {
             return Err("Theme includes contain a cycle.".into());
         }
-        if let Some(theme) = self.themes.get(path) {
-            return Ok(theme.clone());
-        }
-        let source = self.text(path)?;
-        let mut theme = object(&source).ok_or_else(|| format!("{path} is not valid JSON."))?;
-        if !theme["colors"].is_object() {
-            theme["colors"] = json!({});
-        }
-        if let Some(file) = theme["tokenColors"]
-            .as_str()
-            .filter(|f| !f.trim().is_empty())
-        {
-            let file = package_path(file, path)?;
-            let rules = textmate_rules(&self.text(&file)?)
-                .ok_or_else(|| format!("{file} is not a TextMate theme."))?;
-            // VS Code turns a token file's unscoped rule into the editor foreground.
-            let foreground = rules
-                .iter()
-                .rfind(|rule| rule["scope"].is_null() && rule["settings"].is_object())
-                .and_then(|rule| rule["settings"]["foreground"].as_str());
-            if let Some(foreground) = foreground {
-                theme["colors"]["editor.foreground"] = foreground.into();
-            }
-            theme["tokenColors"] = rules.into();
-        }
-        if let Some(rules) = theme["tokenColors"].as_array_mut() {
-            rules.truncate(MAX_TOKEN_RULES);
-        }
-        if let Some(include) = theme["include"].as_str() {
-            let include = package_path(include, path)?;
-            ancestors.push(path.to_owned());
-            let base = self.theme(&include, ancestors);
-            ancestors.pop();
-            theme = included(base?, theme);
-        }
-        self.themes.insert(path.to_owned(), theme.clone());
-        Ok(theme)
+        let theme = self.own(path)?;
+        let Some(include) = theme["include"].as_str() else {
+            return Ok(theme);
+        };
+        let include = package_path(include, path)?;
+        ancestors.push(path.to_owned());
+        let base = self.theme(&include, ancestors);
+        ancestors.pop();
+        Ok(included(base?, theme))
     }
 }
 
@@ -618,6 +755,7 @@ fn themes_in(package: &[u8], extension: &ThemeExtension) -> Result<Vec<CustomThe
         vsix,
         themes: HashMap::new(),
         read: 0,
+        text: 0,
     };
     let mut parsed = Vec::new();
     for contribution in listed {

@@ -484,3 +484,46 @@ fn names_lose_their_appearance_words_as_t3_drops_them() {
         assert_eq!(without_appearance(name), rest, "{name}");
     }
 }
+
+#[test]
+fn filler_in_theme_files_is_not_kept() {
+    // Forty themes, each mostly keys nothing reads.
+    let filler: String = (0..6_000)
+        .map(|n| format!(r#""key{n}":"value {n}","#))
+        .collect();
+    let theme = format!(
+        r##"{{{filler}"colors":{{"editor.background":"#101010","made.up":"#ffffff",
+            "focusBorder":"{}"}},
+            "tokenColors":[{{"scope":"comment","name":"{}",
+            "settings":{{"foreground":"#778899","extra":[{}0]}}}}]}}"##,
+        "f".repeat(1_000),
+        "n".repeat(1_000),
+        "0,".repeat(1_000),
+    );
+    let names: Vec<String> = (0..40).map(|n| format!("extension/{n}.json")).collect();
+    let entries: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), theme.as_bytes()))
+        .collect();
+    let package = zip(&entries);
+    let mut files = Files {
+        vsix: Vsix::open(&package).unwrap(),
+        themes: HashMap::new(),
+        read: 0,
+        text: 0,
+    };
+    for name in &names {
+        let theme = files.theme(name, &mut Vec::new()).unwrap();
+        assert_eq!(
+            theme["colors"],
+            serde_json::json!({"editor.background": "#101010"})
+        );
+        assert_eq!(theme["tokenColors"][0]["settings"]["foreground"], "#778899");
+    }
+    let kept: usize = files
+        .themes
+        .values()
+        .map(|theme| theme.to_string().len())
+        .sum();
+    assert!(kept < 40 * 200, "{kept} bytes kept");
+}
