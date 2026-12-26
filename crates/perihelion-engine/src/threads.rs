@@ -140,7 +140,9 @@ impl Engine {
         }
         let (worktree_path, branch, carried) = match isolation {
             Isolation::ProjectRoot => (None, None, 0),
-            Isolation::Worktree => self.try_create_worktree(&project, &id, title, carry)?,
+            Isolation::Worktree => {
+                self.try_create_worktree(&project, &id, title, carry, parent.as_ref())?
+            }
         };
         let now = now_ms();
         let thread = Thread {
@@ -197,6 +199,7 @@ impl Engine {
         id: &ThreadId,
         title: &str,
         carry: bool,
+        parent: Option<&ThreadId>,
     ) -> Result<(Option<PathBuf>, Option<String>, usize)> {
         if !self.can_have_worktree(project)? {
             return Ok((None, None, 0));
@@ -207,10 +210,10 @@ impl Engine {
         let dir = self.laid_out_dir(project, dir);
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
-        let base = if carry {
-            None
-        } else {
-            self.remote_base(&project.id, &repo, root)
+        let base = match parent {
+            _ if carry => None,
+            Some(parent) => self.base_of_chat(parent, &repo)?,
+            None => self.remote_base(&project.id, &repo, root),
         };
         let (path, carried) =
             self.build_worktree(project, id, &repo, (&dir, &branch), base.as_deref(), carry)?;
@@ -276,6 +279,38 @@ impl Engine {
             self.init_worktree_submodules(&project.id, &path);
         }
         Ok((path, carried))
+    }
+
+    /// Where a part of the work of chat `id` starts: the branch its folder is
+    /// on, whose name linked repositories may know too, or else the commit.
+    /// `None` when it works in the checkout `repo`, where a worktree starts
+    /// anyway, or in another repository.
+    ///
+    /// # Errors
+    /// Also when the chat's folder is gone: the part would miss its work.
+    fn base_of_chat(&self, id: &ThreadId, repo: &perihelion_git::Repo) -> Result<Option<String>> {
+        let dir = self.workdir_of(id)?;
+        if !dir.is_dir() {
+            return Err(Error::Invalid(format!(
+                "This chat's folder is gone, so nothing can start from its work: {}",
+                dir.display()
+            )));
+        }
+        let shared = crate::layout::common_dir(&dir);
+        if shared.is_none() || shared != crate::layout::common_dir(repo.root()) {
+            return Ok(None);
+        }
+        let own = perihelion_git::Repo::discover(&dir)?;
+        if own.root() == repo.root() {
+            return Ok(None);
+        }
+        let Some(commit) = own.head_commit()? else {
+            return Ok(None);
+        };
+        Ok(Some(match own.current_branch()? {
+            Some(branch) => format!("refs/heads/{branch}"),
+            None => commit,
+        }))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that

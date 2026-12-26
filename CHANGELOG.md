@@ -219,6 +219,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- New worktrees start from the remote's default branch. Turn it off with Settings → Worktrees → "Start from remote".
 - The Pull requests page says why a project could not be read.
 - Notices are now toasts at the top right. They stack, time out, pause under the pointer, and close with ×, Escape or a swipe.
 - Errors show a title and reason, with "Copy error" and "Show more". Failed git steps stay until dismissed.
@@ -287,6 +288,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Parallel subagents start from the commit of the chat that started them, not from the project checkout.
 - A page dropped on the app or opened with it shows also when no chat is open.
 - Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
 - A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
