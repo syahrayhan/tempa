@@ -579,7 +579,7 @@ fn handle(
         }
         let open = registry.open.entry(chat.clone()).or_default();
         if open.len() >= MAX_OPEN_PER_CHAT {
-            return Err("Too many browser requests are open. Wait for one to finish.".into());
+            return Err("Too many requests are open. Wait for one to finish.".into());
         }
         open.push((token, stopped.clone()));
         registry.send(BridgeCall {
@@ -631,6 +631,9 @@ pub(crate) fn call(
 ) -> BridgeReply {
     let gone = || match tool {
         REQUEST_SECRET_TOOL => "The Perihelion app isn't running, so it can't ask.".to_owned(),
+        _ if tool.starts_with("device_") => {
+            "The Perihelion app isn't running, so its devices can't be used.".to_owned()
+        }
         _ => "The Perihelion app isn't running, so its browser can't be used.".to_owned(),
     };
     let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|_| gone())?;
