@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- "Triage an issue" in the command palette opens a chat without a project, with a playbook attached, so your own agent can look into a Perihelion problem and help report it.
 - Pull requests have an Artifacts tab with the files their workflow runs made; pictures and HTML pages can be opened.
 - Approve the waiting workflows of a pull request from a fork, after a question that says whose code runs.
 - React to a pull request and its comments, and edit your own comments.
