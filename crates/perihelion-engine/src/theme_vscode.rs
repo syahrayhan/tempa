@@ -182,7 +182,7 @@ impl Source<'_> {
     }
 }
 
-fn humanize(raw: &str) -> String {
+pub(crate) fn humanize(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.contains(char::is_whitespace) || !trimmed.contains(['-', '_', '.']) {
         return trimmed.to_owned();

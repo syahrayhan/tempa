@@ -147,7 +147,7 @@ impl Group {
             Self::Theme => (
                 SettingsTab::Appearance,
                 "Themes",
-                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code",
+                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code open vsx community search install",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -631,7 +631,7 @@ impl Group {
             ],
             Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
-            Self::Processes => &["Running processes"],
+            Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
@@ -960,6 +960,7 @@ impl Group {
                 pause_when_on_battery => "Pause on battery",
                 keep_awake => "Keep awake while agents work",
             },
+            Self::NewWorktrees => restore! { start_worktree_from_remote => "Start from remote" },
             Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
@@ -1115,6 +1116,16 @@ mod tests {
             ]
         );
         assert_eq!(settings, kept);
+    }
+
+    #[test]
+    fn restoring_defaults_turns_start_from_remote_off_again() {
+        let mut settings = AppSettings {
+            start_worktree_from_remote: true,
+            ..Default::default()
+        };
+        assert_eq!(Group::restore_all(&mut settings), ["Start from remote"]);
+        assert!(!settings.start_worktree_from_remote);
     }
 
     #[test]

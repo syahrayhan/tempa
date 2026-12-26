@@ -28,6 +28,7 @@ mod provider_instance;
 mod provider_models;
 mod provider_updates;
 mod provider_usage;
+mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod providers;
@@ -38,6 +39,8 @@ mod settle_days;
 mod snooze_options;
 mod storage;
 mod tabs;
+mod theme_search;
+mod theme_usage;
 mod tool_approvals;
 mod trackers;
 mod unfinished;
@@ -613,6 +616,7 @@ pub struct SettingsView {
     cleaning: bool,
     last_cleanup: Option<perihelion_engine::CleanupReport>,
     processes: processes::ProcessPanel,
+    resources: resource_history::ResourcePanel,
     archive: archive::ArchivePanel,
     licenses: licenses::LicensePanel,
     show_background_advanced: bool,
@@ -902,6 +906,7 @@ impl SettingsView {
             cleaning: false,
             last_cleanup,
             processes: Default::default(),
+            resources: Default::default(),
             archive: archive::ArchivePanel::new(window, cx),
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,

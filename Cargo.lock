@@ -5993,6 +5993,7 @@ name = "perihelion-acp"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "libc",
  "log",
  "perihelion-core",
  "semver",
@@ -6074,12 +6075,14 @@ dependencies = [
  "log",
  "markdown",
  "markup5ever_rcdom",
+ "miniz_oxide 0.8.9",
  "perihelion-acp",
  "perihelion-core",
  "perihelion-git",
  "perihelion-handoff",
  "perihelion-memory",
  "perihelion-store",
+ "roxmltree",
  "rusqlite",
  "rustix",
  "security-framework",
