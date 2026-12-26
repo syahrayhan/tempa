@@ -40,6 +40,7 @@ pub(super) enum SettingsTab {
     ScheduledTasks,
     SourceControl,
     Worktrees,
+    Secrets,
     Maintenance,
     Labs,
     About,
@@ -74,7 +75,13 @@ impl SettingsTab {
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
         (
             None,
-            &[Self::Maintenance, Self::Labs, Self::About, Self::Archive],
+            &[
+                Self::Secrets,
+                Self::Maintenance,
+                Self::Labs,
+                Self::About,
+                Self::Archive,
+            ],
         ),
     ];
 
@@ -94,6 +101,7 @@ impl SettingsTab {
             Self::ScheduledTasks => "Scheduled tasks",
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
+            Self::Secrets => "Secrets",
             Self::Maintenance => "Maintenance",
             Self::Labs => "Labs",
             Self::About => "About",
@@ -117,6 +125,7 @@ impl SettingsTab {
             Self::ScheduledTasks => IconName::CalendarClock,
             Self::SourceControl => IconName::GitBranch,
             Self::Worktrees => IconName::FolderTree,
+            Self::Secrets => IconName::KeyRound,
             Self::Maintenance => IconName::Wrench,
             Self::Labs => IconName::Sparkles,
             Self::About => IconName::Info,
@@ -167,6 +176,7 @@ impl SettingsView {
             SettingsTab::ScheduledTasks => self.scheduled_page(cx),
             SettingsTab::SourceControl => self.source_control_page(cx),
             SettingsTab::Worktrees => self.worktrees_page(cx),
+            SettingsTab::Secrets => self.secrets_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
             SettingsTab::Labs => self.labs_page(cx),
             SettingsTab::About => self.about_page(cx),

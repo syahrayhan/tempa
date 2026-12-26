@@ -37,6 +37,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod secrets;
 mod settle_days;
 mod snooze_options;
 mod storage;
@@ -592,6 +593,7 @@ pub struct SettingsView {
     _prune_task: Task<()>,
     command_line: command_line::CommandLine,
     outside: outside_agents::OutsideAgents,
+    secrets: secrets::SecretsPage,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -898,6 +900,7 @@ impl SettingsView {
             _prune_task: Task::ready(()),
             command_line: Default::default(),
             outside: outside_agents::OutsideAgents::new(window, cx),
+            secrets: secrets::SecretsPage::new(window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),

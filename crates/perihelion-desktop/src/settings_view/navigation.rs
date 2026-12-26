@@ -64,6 +64,8 @@ pub(super) enum Group {
     Repositories,
     Writing,
     Trackers,
+    SecretProviders,
+    SavedSecrets,
     NewWorktrees,
     Branches,
     Cleanup,
@@ -385,6 +387,16 @@ impl Group {
                 "Issue trackers",
                 "linear workspace jira site link connect api key token account team project binding issues",
             ),
+            Self::SecretProviders => (
+                SettingsTab::Secrets,
+                "Secret providers",
+                "1password op cli reference credential key token vault refresh",
+            ),
+            Self::SavedSecrets => (
+                SettingsTab::Secrets,
+                "Saved secrets",
+                "keychain sensitive environment variables api keys tokens stored",
+            ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
                 "Creation",
@@ -473,6 +485,7 @@ impl Group {
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
+            Self::SecretProviders => &["1Password", "Check a reference"],
             Self::Terminal => &["Terminal shell"],
             Self::Motion => &["Reduced motion", "Panel animations"],
             Self::Type => &[
@@ -768,6 +781,8 @@ impl Group {
         Self::NewWorktrees,
         Self::Branches,
         Self::Cleanup,
+        Self::SecretProviders,
+        Self::SavedSecrets,
         Self::Updates,
         Self::Activity,
         Self::Storage,

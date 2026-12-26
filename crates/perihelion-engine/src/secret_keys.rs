@@ -91,9 +91,8 @@ fn key_name(value: &str) -> Option<&'static str> {
         return halves.then(|| random("OPENAI_API_KEY", body)).flatten();
     }
     if let Some(body) = after("sk-") {
-        let marked = body.len() == 48
-            && body.bytes().all(alnum)
-            && body.get(20..28) == Some("T3BlbkFJ");
+        let marked =
+            body.len() == 48 && body.bytes().all(alnum) && body.get(20..28) == Some("T3BlbkFJ");
         return marked.then(|| random("OPENAI_API_KEY", body)).flatten();
     }
     if let Some(body) = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
@@ -167,9 +166,7 @@ fn is_name(name: &str) -> bool {
 
 /// `[export ]NAME=value`, the value quoted or not, a comment after it or not.
 fn assignment(line: &str) -> Option<(&str, &str)> {
-    let line = line
-        .strip_prefix("export ")
-        .map_or(line, str::trim_start);
+    let line = line.strip_prefix("export ").map_or(line, str::trim_start);
     let (name, rest) = line.split_once('=')?;
     let (name, rest) = (name.trim_end(), rest.trim_start());
     if !is_name(name) {
@@ -255,20 +252,39 @@ mod tests {
     fn whole_lines_shaped_like_keys_are_taken_out_and_nothing_else() {
         let github = format!("ghp_{}", body(36));
         let openai = format!("sk-proj-{}T3BlbkFJ{}", body(58), body(74));
-        let (keys, rest) =
-            pasted_keys(&format!("see\nexport MY_TOKEN='{github}' # ci\n{openai}\nbye")).unwrap();
+        let (keys, rest) = pasted_keys(&format!(
+            "see\nexport MY_TOKEN='{github}' # ci\n{openai}\nbye"
+        ))
+        .unwrap();
         assert_eq!(rest, "see\nbye");
         assert_eq!(
-            keys.iter().map(|k| (k.name.as_str(), k.value.as_str())).collect::<Vec<_>>(),
-            [("MY_TOKEN", github.as_str()), ("OPENAI_API_KEY", openai.as_str())]
+            keys.iter()
+                .map(|k| (k.name.as_str(), k.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("MY_TOKEN", github.as_str()),
+                ("OPENAI_API_KEY", openai.as_str())
+            ]
         );
         assert!(!format!("{keys:?}").contains(&github));
         for (value, name) in [
-            (format!("sk-or-v1-{}", "0a".repeat(32)), "OPENROUTER_API_KEY"),
+            (
+                format!("sk-or-v1-{}", "0a".repeat(32)),
+                "OPENROUTER_API_KEY",
+            ),
             (format!("sk-ant-api03-{}AA", body(93)), "ANTHROPIC_API_KEY"),
-            (format!("sk-ant-oat01-{}", body(90)), "CLAUDE_CODE_OAUTH_TOKEN"),
-            (format!("sk-{}T3BlbkFJ{}", body(20), body(20)), "OPENAI_API_KEY"),
-            (format!("github_pat_{}_{}", body(22), body(59)), "GITHUB_TOKEN"),
+            (
+                format!("sk-ant-oat01-{}", body(90)),
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ),
+            (
+                format!("sk-{}T3BlbkFJ{}", body(20), body(20)),
+                "OPENAI_API_KEY",
+            ),
+            (
+                format!("github_pat_{}_{}", body(22), body(59)),
+                "GITHUB_TOKEN",
+            ),
             (format!("AIza{}", body(35)), "GOOGLE_API_KEY"),
             (format!("sk_live_{}", body(30)), "STRIPE_SECRET_KEY"),
             (format!("SG.{}.{}", body(22), body(43)), "SENDGRID_API_KEY"),

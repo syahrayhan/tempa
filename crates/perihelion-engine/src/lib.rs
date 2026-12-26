@@ -212,10 +212,11 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
-pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
 pub use secret_provider::{SecretProvider, is_secret_reference};
+pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
+pub use secrets::SavedSecret;
 pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{

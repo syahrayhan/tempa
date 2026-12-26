@@ -65,8 +65,11 @@ fn check_reference(reference: &str) -> Result<()> {
         && parts.iter().all(|part| !part.is_empty())
         && reference.len() <= TEXT_LIMIT
         && !reference.chars().any(char::is_control);
-    fine.then_some(())
-        .ok_or_else(|| Error::Invalid(format!("Use a 1Password reference like {PREFIX}vault/item/field.")))
+    fine.then_some(()).ok_or_else(|| {
+        Error::Invalid(format!(
+            "Use a 1Password reference like {PREFIX}vault/item/field."
+        ))
+    })
 }
 
 impl Engine {
@@ -158,7 +161,14 @@ impl Engine {
         let mut command = Command::new(program);
         // The reference names a secret and is none; the value never is an argument.
         command
-            .args(["read", "--no-newline", "--account", &account, "--", reference])
+            .args([
+                "read",
+                "--no-newline",
+                "--account",
+                &account,
+                "--",
+                reference,
+            ])
             .env("PATH", perihelion_acp::login_path());
         let out = run(
             "The 1Password CLI (op)",

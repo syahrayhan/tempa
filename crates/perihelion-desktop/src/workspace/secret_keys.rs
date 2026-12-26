@@ -136,7 +136,11 @@ impl Workspace {
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
-        let Some(line) = self.chips().iter().find(|c| c.id == id).map(|c| c.key.line.clone())
+        let Some(line) = self
+            .chips()
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.key.line.clone())
         else {
             return;
         };
@@ -240,9 +244,7 @@ impl Workspace {
                     IconName::KeyRound
                 })
                 .label(chip.key.name.clone())
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.show_key(id, window, cx)),
-                );
+                .on_click(cx.listener(move |this, _, window, cx| this.show_key(id, window, cx)));
             buttons.push(button);
         }
         let secure = Button::new("secret-key-secure")
@@ -263,7 +265,13 @@ impl Workspace {
                 .id("secret-keys")
                 .test_support()
                 .gap_1p5()
-                .child(h_flex().flex_wrap().gap_1p5().children(buttons).child(secure))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .children(buttons)
+                        .child(secure),
+                )
                 .children(details)
                 .text_color(palette.text_secondary)
                 .into_any_element(),
@@ -336,7 +344,13 @@ impl Workspace {
         .child(
             h_flex()
                 .gap_2()
-                .child(div().flex_1().min_w_0().font_family(cx.theme().mono_font_family.clone()).child(shown))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(shown),
+                )
                 .child(
                     Button::new("secret-key-show")
                         .ghost()
@@ -373,9 +387,7 @@ impl Workspace {
                     ),
             )
         })
-        .child(
-            "Kept out of chat, in a private file this agent's commands can read for 24 hours",
-        )
+        .child("Kept out of chat, in a private file this agent's commands can read for 24 hours")
         .child(
             h_flex()
                 .justify_between()
@@ -414,7 +426,11 @@ impl Workspace {
             return;
         };
         let chips = self.chips();
-        let Some(name) = chips.iter().find(|c| c.id == id).map(|c| c.key.name.clone()) else {
+        let Some(name) = chips
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.key.name.clone())
+        else {
             return;
         };
         let earlier = chips
@@ -455,7 +471,10 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             owner.update(cx, |this, cx| {
                 let text = this.composer.read(cx).value().to_string();
-                assert!(text.contains("please use") && !text.contains(&value), "{text}");
+                assert!(
+                    text.contains("please use") && !text.contains(&value),
+                    "{text}"
+                );
                 assert_eq!(this.chips()[0].key.name, "GITHUB_TOKEN");
                 this.secure_keys(window, cx);
             });

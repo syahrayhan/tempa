@@ -573,6 +573,7 @@ pub fn merge_settings(
             || key == "provider_env"
             || key == "text_generators"
             || key == "github_tokens"
+            || key == "secret_provider"
             || key == "github_logins"
         {
             continue;

@@ -69,9 +69,14 @@ impl SecretAsk {
         };
         let cut = |text: String, chars: usize| crate::agent_browser::cut(&text, chars);
         let label = cut(text(args, "label").ok_or("label is required")?, LABEL_CHARS);
-        let reason = cut(text(args, "reason").ok_or("reason is required")?, REASON_CHARS);
+        let reason = cut(
+            text(args, "reason").ok_or("reason is required")?,
+            REASON_CHARS,
+        );
         if args.get("value").is_some() {
-            return Err("Perihelion does not take a secret as an argument. Ask with a card.".into());
+            return Err(
+                "Perihelion does not take a secret as an argument. Ask with a card.".into(),
+            );
         }
         if args["delivery"].as_str().is_some_and(|how| how != "file") {
             return Err("Perihelion delivers secrets as files only: use delivery \"file\".".into());
@@ -291,10 +296,7 @@ fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
         return Err(std::io::ErrorKind::NotADirectory.into());
     }
     #[cfg(unix)]
-    std::fs::set_permissions(
-        dir,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )?;
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     Ok(())
 }
 
@@ -330,9 +332,11 @@ mod tests {
         assert_eq!(one.fields.len(), 1);
         assert!(one.fields[0].secret);
         assert_eq!(one.wait, Duration::from_secs(600));
-        let two = ask(json!({"label": "Login", "reason": "why", "timeoutMs": 1, "fields": [
+        let two = ask(
+            json!({"label": "Login", "reason": "why", "timeoutMs": 1, "fields": [
             {"name": "email", "label": "Email", "secret": false},
-            {"name": "password", "label": "Password", "optional": true}]}))
+            {"name": "password", "label": "Password", "optional": true}]}),
+        )
         .unwrap();
         assert!(!two.fields[0].secret && two.fields[1].optional);
         assert_eq!(two.wait, Duration::from_secs(1));

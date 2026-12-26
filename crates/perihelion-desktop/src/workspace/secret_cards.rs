@@ -119,7 +119,10 @@ impl Workspace {
     }
 
     fn secret_card(&mut self, id: u64) -> Option<&mut Card> {
-        self.secret_cards.cards.iter_mut().find(|card| card.id == id)
+        self.secret_cards
+            .cards
+            .iter_mut()
+            .find(|card| card.id == id)
     }
 
     fn close_secret_card(&mut self, id: u64, why: SecretUnsaved, cx: &mut Context<Self>) {
