@@ -533,6 +533,27 @@ fn an_agent_shows_the_user_words_and_returns_data_when_asked() {
     assert!(error.contains("asked for no data"), "{error}");
 }
 
+/// A custom agent, which reviews nothing itself, so Auto allows it everything.
+fn unreviewing(setup: &Setup) -> perihelion_engine::AgentChoice {
+    setup
+        .fx
+        .engine
+        .upsert_custom_provider(perihelion_engine::CustomProviderConfig {
+            id: "mine".into(),
+            label: "Mine".into(),
+            program: "/bin/sh".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            default_model: "local-1".into(),
+            enabled: true,
+            registry: None,
+        })
+        .unwrap();
+    let mut mine = setup.fx.a.clone();
+    mine.provider = "mine".into();
+    mine
+}
+
 fn finish(setup: &Setup, chat: &ThreadId) {
     let store = setup.fx.engine.store();
     let run = store.latest_run(chat).unwrap().unwrap();
@@ -542,6 +563,139 @@ fn finish(setup: &Setup, chat: &ThreadId) {
     store
         .modify_thread(chat, |t| t.status = perihelion_core::ThreadStatus::Idle)
         .unwrap();
+}
+
+/// Every path by which an agent causes a turn, against Auto with an agent that
+/// reviews nothing.
+#[test]
+fn every_turn_an_agent_causes_asks_the_same_check() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let mine = unreviewing(&setup);
+    let parent = &setup.parent.id;
+    engine
+        .set_chat_runtime_mode(parent, RuntimeMode::Auto)
+        .unwrap();
+    let other = setup.fx.thread("Other", Isolation::ProjectRoot);
+    engine
+        .set_chat_runtime_mode(&other.id, RuntimeMode::Auto)
+        .unwrap();
+    let refused = |request: &perihelion_engine::AgentRequest, path: &str| {
+        let why = engine.agent_request_refusal_on(request, "mine");
+        let why = why.unwrap_or_else(|| panic!("{path} ran"));
+        assert!(why.contains("allow everything"), "{path}: {why}");
+    };
+
+    // A message to another chat.
+    let message = engine
+        .request_turn(&other.id, "go", None, Some(parent))
+        .unwrap();
+    refused(&message, "message");
+    // A message the user sent from a terminal, then edited by an agent.
+    let typed = engine
+        .request_user_turn(&other.id, "mine", None, None)
+        .unwrap();
+    assert_eq!(engine.agent_request_refusal_on(&typed, "mine"), None);
+    engine.edit_agent_request(typed, "theirs", parent).unwrap();
+    let edited = engine.pending_agent_requests().unwrap();
+    refused(
+        edited.iter().find(|r| r.text == "theirs").unwrap(),
+        "edited message",
+    );
+    // A message an agent wrote into the composer's queue asks this itself.
+    assert!(
+        engine
+            .agent_turn_refusal(Some(parent), &other.id, "mine")
+            .is_some()
+    );
+    // The chat changing its own agent.
+    let mut catalog = setup.catalog();
+    catalog.agents.push(AgentEntry {
+        id: "mine".into(),
+        provider: "mine".into(),
+        label: "Mine".into(),
+        available: true,
+        models: Vec::new(),
+        options: Vec::new(),
+    });
+    for chat in [parent, &other.id] {
+        let why = engine
+            .agent_tool(
+                parent,
+                "configure_chat",
+                &json!({"chat_id": chat.as_str(), "modelSelection": {"instanceId": "mine"}}),
+                &catalog,
+            )
+            .unwrap_err();
+        assert!(why.contains("allow everything"), "configure: {why}");
+    }
+    // A wake.
+    engine.claim_agent_request(&message).unwrap();
+    let (_, child) = setup.delegate("part");
+    setup.run_child(&child);
+    let wake = setup.wakes().remove(0);
+    refused(&wake, "wake");
+    assert_eq!(
+        engine.agent_request_refusal_on(&wake, &setup.fx.a.provider),
+        None,
+        "the chat carries on with the agent it runs"
+    );
+    engine.claim_agent_request(&wake).unwrap();
+    // A handoff continuation.
+    setup
+        .tool("worktree_handoff", json!({"branch": "feature/x"}))
+        .unwrap();
+    // A schedule an agent made, and a run of the user's that an agent asked for.
+    let made = setup
+        .tool(
+            "schedule_task",
+            json!({
+                "prompt": "p",
+                "bindToCurrentThread": false,
+                "schedule": {"type": "interval", "everyMs": 3_600_000},
+            }),
+        )
+        .unwrap();
+    let users = engine
+        .save_scheduled_task(
+            perihelion_engine::ScheduledTask {
+                name: "users".into(),
+                prompt: "p".into(),
+                project_id: Some(setup.fx.project.id.clone()),
+                runtime_mode: RuntimeMode::Auto,
+                ..Default::default()
+            },
+            &perihelion_engine::local_now(),
+        )
+        .unwrap();
+    let mut claimed = Vec::new();
+    for id in [made["scheduledTaskId"].as_str().unwrap(), users.id.as_str()] {
+        let mut answer = engine
+            .agent_tool(
+                parent,
+                "run_scheduled_task_now",
+                &json!({"scheduledTaskId": id}),
+                &setup.catalog(),
+            )
+            .unwrap();
+        let Some(AgentEffect::RunTask(dispatch)) = answer.effects.pop() else {
+            panic!("no run");
+        };
+        claimed.push(dispatch);
+    }
+    for dispatch in claimed {
+        let chat = engine.prepare_task_run(&dispatch).unwrap().thread.id;
+        let why = engine
+            .begin_task_turn(&dispatch, &chat, &mine, "p", false, Default::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("allow everything"), "schedule: {why}");
+    }
+    finish(&setup, parent);
+    engine.apply_worktree_handoffs().unwrap();
+    let waiting = engine.pending_agent_requests().unwrap();
+    let continuation = waiting.iter().find(|r| r.wake).unwrap();
+    refused(continuation, "handoff continuation");
 }
 
 #[test]

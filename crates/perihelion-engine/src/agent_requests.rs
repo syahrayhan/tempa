@@ -268,17 +268,47 @@ impl Engine {
         provider: &str,
     ) -> Option<String> {
         self.agent_request_refusal(request).or_else(|| {
-            let loose = !request.user
-                && !request.wake
-                && self.caller_runtime_mode(request.caller.as_ref()) != RuntimeMode::FullAccess
-                && self.chat_runtime_mode(&request.thread_id) == RuntimeMode::Auto
-                && !self.reviews_own_permissions(provider);
-            loose.then(|| {
-                "That agent does not review its own actions, so Auto would allow everything. \
-                 Perihelion did not send the message."
-                    .to_owned()
-            })
+            // What the user sent from a terminal is theirs. A wake or a
+            // handoff is the chat carrying itself on.
+            let author = match (request.wake, request.user) {
+                (true, _) => Some(&request.thread_id),
+                (false, true) => return None,
+                (false, false) => request.caller.as_ref(),
+            };
+            self.agent_turn_refusal(author, &request.thread_id, provider)
         })
+    }
+
+    /// Why a turn an agent causes in `chat` may not run on `provider`: Auto
+    /// approves everything for an agent that reviews nothing itself. Only a
+    /// full-access `author` may start that, or the chat itself carrying on with
+    /// the agent it already runs. Every path by which an agent causes a turn
+    /// asks here.
+    pub fn agent_turn_refusal(
+        &self,
+        author: Option<&ThreadId>,
+        chat: &ThreadId,
+        provider: &str,
+    ) -> Option<String> {
+        if self.caller_runtime_mode(author) == RuntimeMode::FullAccess
+            || self.chat_runtime_mode(chat) != RuntimeMode::Auto
+            || self.reviews_own_permissions(provider)
+        {
+            return None;
+        }
+        let runs_it = || {
+            let run = self.inner.store.latest_run(chat).ok()??;
+            let session = self.inner.store.get_session(&run.session_id).ok()??;
+            Some(session.provider == provider)
+        };
+        if author == Some(chat) && runs_it() == Some(true) {
+            return None;
+        }
+        Some(
+            "That agent does not review its own actions, so Auto would allow everything. \
+             Perihelion did not run it."
+                .to_owned(),
+        )
     }
 
     /// Why words `caller` wrote may not go to `chat` now.

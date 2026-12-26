@@ -19,6 +19,11 @@ use crate::settings::RuntimeMode;
 const MAX_PROMPT: usize = 120_000;
 const GONE: &str = "The scheduled task was not found.";
 
+/// The chat whose agent made or last changed a task, or asked for one run.
+fn author_key(task_or_run: &str) -> String {
+    format!("task_author:{task_or_run}")
+}
+
 fn error(error: crate::Error) -> String {
     error.to_string()
 }
@@ -170,6 +175,11 @@ impl Engine {
                 let dispatch = self
                     .run_scheduled_task_now(&task.id, &crate::local_now())
                     .map_err(error)?;
+                // The run is this agent's doing, whoever made the task.
+                let run = self.scheduled_task(&task.id).map_err(error)?;
+                if let Some(run) = run.as_ref().and_then(|task| task.runs.first()) {
+                    self.note_task_author(&run.id, caller)?;
+                }
                 let queued = dispatch.is_none();
                 let reply = json!({
                     "scheduledTaskId": task.id,
@@ -194,6 +204,32 @@ impl Engine {
             scope: session.provider_scope(),
             model: Some(session.model).filter(|model| !model.is_empty()),
         }))
+    }
+
+    fn note_task_author(&self, task_or_run: &str, chat: &ThreadId) -> Result<(), String> {
+        self.store()
+            .set_setting(&author_key(task_or_run), chat.as_str())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Forgets that an agent wrote `task`: the user saved it.
+    pub(crate) fn forget_task_author(&self, task: &str) -> crate::Result<()> {
+        self.store().delete_setting(&author_key(task))?;
+        Ok(())
+    }
+
+    /// Why the run `run` of `task` may not start on `provider` in `chat`.
+    pub(crate) fn task_turn_refusal(
+        &self,
+        (task, run): (&str, &str),
+        chat: &ThreadId,
+        provider: &str,
+    ) -> crate::Result<Option<String>> {
+        let author = match self.store().get_setting(&author_key(run))? {
+            Some(author) => Some(author),
+            None => self.store().get_setting(&author_key(task))?,
+        };
+        Ok(author.and_then(|author| self.agent_turn_refusal(Some(&author.into()), chat, provider)))
     }
 
     /// The task `id`, unless it runs in a mode looser than the caller's.
@@ -281,9 +317,20 @@ impl Engine {
             enabled: args["enabled"].as_bool().unwrap_or(true),
             ..ScheduledTask::default()
         };
+        let mut task = task;
+        // Auto allows everything for an agent that reviews nothing, so only
+        // the chat that runs it may carry it on that way.
+        let reviews = view
+            .active_session
+            .as_ref()
+            .is_none_or(|session| self.reviews_own_permissions(&session.provider));
+        if task.runtime_mode == RuntimeMode::Auto && !bind && !reviews {
+            task.runtime_mode = RuntimeMode::AutoAcceptEdits;
+        }
         let task = self
             .save_scheduled_task(task, &crate::local_now())
             .map_err(error)?;
+        self.note_task_author(&task.id, caller)?;
         if let Some(key) = retry {
             self.store()
                 .set_setting(&key, &task.id)
@@ -368,6 +415,7 @@ impl Engine {
         let task = self
             .save_scheduled_task(task, &crate::local_now())
             .map_err(error)?;
+        self.note_task_author(&task.id, caller)?;
         Ok(AgentAnswer::with(
             shown(&task, false),
             vec![AgentEffect::Reload],

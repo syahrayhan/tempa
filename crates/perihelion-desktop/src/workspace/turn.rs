@@ -200,8 +200,15 @@ impl Workspace {
             return;
         };
         let workdir = open.workdir.clone();
-        let held = (item.agent.as_ref())
-            .and_then(|agent| self.engine.agent_write_refusal(agent, &thread_id));
+        let held = item.agent.as_ref().and_then(|agent| {
+            self.engine
+                .agent_write_refusal(agent, &thread_id)
+                .or_else(|| {
+                    let provider = &self.agents.get(self.agent_ix)?.provider;
+                    self.engine
+                        .agent_turn_refusal(Some(agent), &thread_id, provider)
+                })
+        });
         if let Some(reason) = held {
             self.notice = Some(reason.into());
             self.queue.put_back(item);

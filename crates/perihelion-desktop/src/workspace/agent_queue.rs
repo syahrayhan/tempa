@@ -89,8 +89,8 @@ impl Workspace {
                 }
                 match (typed, request) {
                     (Some(typed), _) => {
-                        let editor = (caller != chat).then(|| caller.clone());
-                        self.queue.rewrite(typed, text.to_owned(), editor);
+                        self.queue
+                            .rewrite(typed, text.to_owned(), Some(caller.clone()));
                     }
                     (None, Some(request)) => self
                         .engine
@@ -317,6 +317,47 @@ mod tests {
                     .set_chat_runtime_mode(chat, RuntimeMode::FullAccess)
                     .unwrap();
                 assert!(this.engine.agent_write_refusal(caller, chat).is_some());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_queued_message_an_agent_wrote_does_not_go_out_looser(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["Caller", "Target"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let (caller, chat) = (&ids[0], &ids[1]);
+                // Auto allows everything for a custom agent.
+                this.engine
+                    .upsert_custom_provider(perihelion_engine::CustomProviderConfig {
+                        id: "mine".into(),
+                        label: "Mine".into(),
+                        program: "/bin/sh".into(),
+                        args: Vec::new(),
+                        env: Vec::new(),
+                        default_model: "local-1".into(),
+                        enabled: true,
+                        registry: None,
+                    })
+                    .unwrap();
+                for id in [caller, chat] {
+                    this.engine
+                        .set_chat_runtime_mode(id, RuntimeMode::Auto)
+                        .unwrap();
+                }
+                this.open_thread(chat, window, cx);
+                let ix = this.agent_ix;
+                this.agents[ix].provider = "mine".into();
+                let id = this.queue.push(chat.clone(), "one".into());
+                this.queue
+                    .rewrite(id, "theirs".into(), Some(caller.clone()));
+                this.dispatch_queued(window, cx);
+                let notice = this.notice.clone().unwrap_or_default();
+                assert!(notice.contains("allow everything"), "{notice}");
+                assert!(this.preparing.is_empty(), "no turn");
+                assert!(this.queue.is_paused(chat));
+                assert_eq!(this.queue.len_for(chat), 1);
             });
         })
         .unwrap();

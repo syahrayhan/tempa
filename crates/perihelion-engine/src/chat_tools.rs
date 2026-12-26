@@ -169,6 +169,9 @@ impl Engine {
             .unwrap_or_default();
         let options = options_of(&selection["options"])?.unwrap_or_else(|| held.clone());
         self.check_options(caller, agent, &options, &held)?;
+        if let Some(refusal) = self.agent_turn_refusal(Some(caller), chat, &agent.provider) {
+            return Err(refusal.replace("run it", "change it"));
+        }
         let effect = AgentEffect::Configure {
             chat: chat.clone(),
             agent: agent.id.clone(),
