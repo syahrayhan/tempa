@@ -825,15 +825,6 @@ pub(super) fn memory_matches(memory: &Memory, query: &str) -> bool {
         })
 }
 
-/// Notice shown after the first quit press of a double-press quit.
-pub(super) fn quit_notice() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Press ⌘Q again to quit"
-    } else {
-        "Press Ctrl+Q again to quit"
-    }
-}
-
 /// Largest image sent inline to an agent.
 pub(super) const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 

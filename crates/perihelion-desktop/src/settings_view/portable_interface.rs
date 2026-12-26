@@ -1,8 +1,12 @@
 //! The newer interface preferences a preset carries. An older preset has none
 //! and leaves them as they are.
 
-use perihelion_engine::{AppSettings, TimeFormat};
+use perihelion_engine::{AppSettings, QuitShortcut, TimeFormat};
 use serde::{Deserialize, Serialize};
+
+fn on_off(on: &bool) -> String {
+    if *on { "On" } else { "Off" }.to_owned()
+}
 
 macro_rules! portable {
     ($($field:ident: $type:ty => $label:literal, $show:expr;)+) => {
@@ -48,5 +52,7 @@ macro_rules! portable {
 }
 
 portable! {
+    confirm_unpin: bool => "Unpin confirmation", on_off;
+    quit_shortcut: QuitShortcut => "Quit shortcut", |v| v.label().to_owned();
     time_format: TimeFormat => "Time format", |v| v.label().to_owned();
 }

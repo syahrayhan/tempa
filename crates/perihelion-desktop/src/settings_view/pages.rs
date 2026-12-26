@@ -271,18 +271,27 @@ impl SettingsView {
             self.render_row_layout(&look, cx),
         ];
 
-        let quit = self.segmented(
+        let quit = self.choice(
             "quit",
             "Quit shortcut",
-            &[
-                ("Direct", QuitShortcut::Direct),
-                ("Double press", QuitShortcut::DoublePress),
-            ],
+            QuitShortcut::ALL
+                .iter()
+                .map(|&mode| (mode.label().into(), mode))
+                .collect(),
             s.quit_shortcut,
-            |this, v, _, cx| this.set(cx, |s| s.quit_shortcut = v),
+            |s, v| s.quit_shortcut = v,
             cx,
         );
         let confirmations = vec![
+            self.switch_row(
+                &look,
+                "confirm-unpin",
+                "Unpin confirmation",
+                "Ask before unpinning a thread from the pinned section.",
+                s.confirm_unpin,
+                |s, v| s.confirm_unpin = v,
+                cx,
+            ),
             self.switch_row(
                 &look,
                 "confirm-archive",
@@ -313,7 +322,7 @@ impl SettingsView {
             setting_row(
                 &look,
                 "Quit shortcut",
-                Some("Quit on the first press, or press twice to confirm.".into()),
+                Some("Hold mode also quits on two quick presses.".into()),
                 quit,
             ),
         ];

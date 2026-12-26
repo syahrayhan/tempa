@@ -1698,6 +1698,7 @@ impl Render for Workspace {
                 this.surface_key(Surface::SideChat, window, cx)
             }))
             .map(|root| self.on_shortcuts(root, cx))
+            .map(|root| self.quit_key_events(root, cx))
             .map(|root| self.strip_actions(root, cx))
             .child(crate::zoom::wheel())
             .child(
@@ -1765,7 +1766,8 @@ impl Render for Workspace {
                     .children(self.render_full_visual(cx))
                     .children(self.render_palette_overlay(palette_frame, window, cx))
                     // Over everything but dialogs, left of a native page.
-                    .children(self.render_toasts(dock_w, window, cx)),
+                    .children(self.render_toasts(dock_w, window, cx))
+                    .children(self.render_quit_hint(cx)),
             )
     }
 }

@@ -211,3 +211,32 @@ fn a_page_of_every_project_trades_the_links_for_back(cx: &mut TestAppContext) {
         assert!(window.try_find("open-issues").is_some());
     });
 }
+
+#[gpui_kit::test]
+fn unpinning_asks_only_when_the_confirmation_is_on(cx: &mut TestAppContext) {
+    let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+    let pins = |app: &App| owner.read(app).settings.pinned_threads.len();
+    let toggle = |w: &mut Window, app: &mut App| {
+        owner.update(app, |view, cx| view.request_toggle_pin(&ids[0], w, cx))
+    };
+    frame(window, cx, toggle);
+    frame(window, cx, toggle);
+    frame(window, cx, |_, app| {
+        assert_eq!(pins(app), 0, "off by default")
+    });
+
+    frame(window, cx, |_, app| {
+        owner.update(app, |view, _| {
+            view.settings = view
+                .engine
+                .update_settings(|s| s.confirm_unpin = true)
+                .unwrap();
+        })
+    });
+    frame(window, cx, toggle);
+    frame(window, cx, toggle);
+    frame(window, cx, |w, app| {
+        assert!(gpui_kit::component::WindowExt::has_active_dialog(w, app));
+        assert_eq!(pins(app), 1, "kept until confirmed");
+    });
+}

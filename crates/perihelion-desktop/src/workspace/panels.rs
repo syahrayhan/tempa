@@ -196,21 +196,6 @@ impl Workspace {
         self.pr_view = Some((view, subscription));
     }
 
-    /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
-    /// preference asks for a double press.
-    pub(super) fn quit_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let confirmed = self
-            .last_quit_press
-            .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
-        if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            self.quit_when_safe(window, cx);
-            return;
-        }
-        self.last_quit_press = Some(std::time::Instant::now());
-        self.notice = Some(quit_notice().into());
-        cx.notify();
-    }
-
     /// Where the terminal for the current screen runs.
     pub(super) fn terminal_dir(&self) -> PathBuf {
         self.open

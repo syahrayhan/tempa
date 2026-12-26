@@ -1731,8 +1731,9 @@ impl Workspace {
         let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
         let menu = menu.item(
             context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
-                move |_, _, cx| {
-                    let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
+                move |_, window, cx| {
+                    let _ = pin_owner
+                        .update(cx, |this, cx| this.request_toggle_pin(&pin_id, window, cx));
                 },
             ),
         );

@@ -140,9 +140,6 @@ const TUNING_OPTIONS: [&str; 10] = [
     "provider",
 ];
 
-/// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
-const QUIT_CONFIRM: Duration = Duration::from_secs(2);
-
 /// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {
     init_with_settings(&AppSettings::default(), cx);
@@ -161,10 +158,12 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     app_menu::init(cx);
     #[cfg(target_os = "macos")]
     crate::browser_view::finish_recordings_on_quit(cx);
+    // Only so the menu shows the key: the window reads it itself, to tell a
+    // tap from a hold. No element has this context.
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
-        Some(KEY_CONTEXT),
+        Some("PerihelionMenuBar"),
     )]);
     // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
@@ -771,8 +770,8 @@ pub struct Workspace {
     compare_picks: Vec<String>,
     /// The best-of-N comparison the open thread is a candidate of.
     open_comparison: Option<perihelion_engine::Comparison>,
-    /// When quit was last pressed, for [`QuitShortcut::DoublePress`].
-    last_quit_press: Option<std::time::Instant>,
+    /// The quit keys held or pressed once; see [`quit`].
+    quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
     /// A passage quoted into a chat's side chat and not asked yet.
@@ -886,6 +885,7 @@ mod publish_repository;
 mod pull_mentions;
 mod push_hooks;
 mod queue;
+mod quit;
 mod read_aloud;
 mod recent_threads;
 mod restart_session;
@@ -1417,7 +1417,7 @@ impl Workspace {
             compare_input,
             compare_picks: Vec::new(),
             open_comparison: None,
-            last_quit_press: None,
+            quit_keys: Default::default(),
             side_chats: HashMap::new(),
             side_quotes: HashMap::new(),
             side_chat_input,

@@ -291,11 +291,12 @@ settings_enum! {
 }
 
 settings_enum! {
-    /// How quitting the app is triggered.
+    /// "Quit shortcut": what the quit keys ask for. The menu always quits at once.
     QuitShortcut {
+        Direct => ("direct", "Direct"),
         #[default]
-        Direct => ("direct", "Quit immediately"),
-        DoublePress => ("double-press", "Press twice to quit"),
+        Hold => ("hold", "Hold"),
+        DoublePress => ("double-press", "Double press"),
     }
 }
 
@@ -785,6 +786,8 @@ pub struct AppSettings {
     /// Clone a new worktree's unchanged files copy-on-write (macOS).
     pub fast_worktree_checkout: bool,
     pub confirm_archive: bool,
+    /// "Unpin confirmation".
+    pub confirm_unpin: bool,
     pub confirm_delete: bool,
     /// Ask before a terminal tab closes and ends what runs in it.
     pub confirm_terminal_close: bool,
@@ -1018,6 +1021,7 @@ impl Default for AppSettings {
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
             confirm_archive: false,
+            confirm_unpin: false,
             confirm_delete: true,
             confirm_terminal_close: true,
             custom_title_instructions: String::new(),
@@ -1184,6 +1188,10 @@ impl Engine {
                 // queued.
                 if !raw.contains("\"queue_follow_ups\"") {
                     settings.queue_follow_ups = true;
+                }
+                // Saved before there was a choice: the keys quit at once.
+                if !raw.contains("\"quit_shortcut\"") {
+                    settings.quit_shortcut = QuitShortcut::Direct;
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -2103,6 +2111,25 @@ mod tests {
         assert!(queues(r#"{"dark_mode":true}"#), "saved before the choice");
         assert!(queues(r#"{"queue_follow_ups":true}"#));
         assert!(!queues(r#"{"queue_follow_ups":false}"#));
+    }
+
+    #[test]
+    fn quit_keys_hold_on_new_installs_and_stay_direct_for_older_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert_eq!(engine.settings().unwrap().quit_shortcut, QuitShortcut::Hold);
+        for (saved, mode) in [
+            (r#"{"dark_mode":true}"#, QuitShortcut::Direct),
+            (r#"{"quit_shortcut":"direct"}"#, QuitShortcut::Direct),
+            (
+                r#"{"quit_shortcut":"double-press"}"#,
+                QuitShortcut::DoublePress,
+            ),
+            (r#"{"quit_shortcut":"hold"}"#, QuitShortcut::Hold),
+        ] {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            assert_eq!(engine.settings().unwrap().quit_shortcut, mode, "{saved}");
+        }
     }
 
     #[test]

@@ -103,7 +103,7 @@ impl Group {
             Self::Confirmations => (
                 SettingsTab::General,
                 "Confirmations",
-                "confirm archive delete quit shortcut ask",
+                "confirm unpin archive delete quit shortcut hold double press ask",
             ),
             Self::Display => (
                 SettingsTab::General,
@@ -468,6 +468,7 @@ impl Group {
                 "Sidebar thread rows",
             ],
             Self::Confirmations => &[
+                "Unpin confirmation",
                 "Archive confirmation",
                 "Delete confirmation",
                 "Terminal close confirmation",
@@ -810,6 +811,7 @@ impl Group {
                 sidebar_row_layout => "Sidebar thread rows",
             },
             Self::Confirmations => restore! {
+                confirm_unpin => "Unpin confirmation",
                 confirm_archive => "Archive confirmation",
                 confirm_delete => "Delete confirmation",
                 confirm_terminal_close => "Terminal close confirmation",
