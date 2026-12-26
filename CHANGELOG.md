@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Usage history of Pi, GitHub Copilot and Muse Code, read from their local session files once you allow it.
+- Cursor usage limits, for a login with `CURSOR_API_KEY` set in Settings.
 - Project actions in Settings → Projects: add, edit, reorder and delete them, give them a shortcut, and import them from `perihelion.json`.
 - An action can run on a new worktree (the agent can wait for it) or when a chat settles, stop when the chat settles, and open a preview.
 - `perihelion.json` accepts `scripts` as a list of actions, and `iconPath`.

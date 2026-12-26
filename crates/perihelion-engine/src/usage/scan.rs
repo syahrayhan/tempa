@@ -30,6 +30,10 @@ pub(super) fn folder_vars(provider: UsageProvider) -> &'static [&'static str] {
         UsageProvider::Codex => &["CODEX_HOME"],
         UsageProvider::OpenCode => &["OPENCODE_DATA_DIR", "XDG_DATA_HOME"],
         UsageProvider::Antigravity => &["ANTIGRAVITY_DATA_DIR"],
+        UsageProvider::Pi => &["PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"],
+        UsageProvider::Copilot => &["COPILOT_HOME"],
+        UsageProvider::Muse => &["XDG_DATA_HOME"],
+        UsageProvider::Cursor => &[],
     }
 }
 
@@ -62,9 +66,33 @@ impl Sources {
                     UsageProvider::Codex => under("sessions") || under("archived_sessions"),
                     UsageProvider::OpenCode => directly || under("storage/message"),
                     UsageProvider::Antigravity => directly || under("conversations"),
+                    // The root is the sessions folder itself.
+                    UsageProvider::Pi => path.starts_with(root),
+                    UsageProvider::Copilot => under("session-state"),
+                    UsageProvider::Muse => under("sessions"),
+                    UsageProvider::Cursor => false,
                 }
             })
     }
+}
+
+/// A larger Pi `settings.json` is not looked at.
+const MAX_SETTINGS: u64 = 1024 * 1024;
+
+/// Where Pi keeps its sessions for the agent folder `agent`: what its settings
+/// name, when that is one folder, else `sessions` in it.
+fn pi_sessions(agent: &Path, expand: &dyn Fn(&str) -> PathBuf) -> PathBuf {
+    let file = agent.join("settings.json");
+    std::fs::metadata(&file)
+        .ok()
+        // Opening a pipe or device could block forever.
+        .filter(|meta| meta.is_file() && meta.len() <= MAX_SETTINGS)
+        .and_then(|_| std::fs::read(&file).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v["sessionDir"].as_str().map(expand))
+        // A relative one follows each run's folder.
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| agent.join("sessions"))
 }
 
 /// The environment's folders for `provider`, then Perihelion's account folders
@@ -93,6 +121,12 @@ pub(super) fn sources(
             .map(expand)
             .collect()
     };
+    // XDG ignores a relative folder.
+    let data = || {
+        one("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"))
+    };
     let mut roots = match provider {
         UsageProvider::Claude => {
             vec![one("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"))]
@@ -101,10 +135,7 @@ pub(super) fn sources(
         UsageProvider::OpenCode => {
             let configured = list("OPENCODE_DATA_DIR");
             if configured.is_empty() {
-                let data = one("XDG_DATA_HOME")
-                    .filter(|p| p.is_absolute())
-                    .unwrap_or_else(|| home.join(".local/share"));
-                vec![data.join("opencode")]
+                vec![data().join("opencode")]
             } else {
                 configured
             }
@@ -125,11 +156,29 @@ pub(super) fn sources(
                 configured
             }
         }
+        UsageProvider::Pi => vec![
+            one("PI_CODING_AGENT_SESSION_DIR")
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| {
+                    let agent =
+                        one("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent"));
+                    pi_sessions(&agent, &expand)
+                }),
+        ],
+        UsageProvider::Copilot => {
+            vec![one("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot"))]
+        }
+        UsageProvider::Muse => vec![data().join("muse")],
+        UsageProvider::Cursor => Vec::new(),
     };
     for account in std::fs::read_dir(accounts).into_iter().flatten().flatten() {
         let dir = account.path();
         roots.push(match provider {
-            UsageProvider::Claude | UsageProvider::Codex => dir,
+            UsageProvider::Claude | UsageProvider::Codex | UsageProvider::Copilot => dir,
+            UsageProvider::Pi => pi_sessions(&dir, &expand),
+            UsageProvider::Muse => dir.join("data/muse"),
+            // Nothing of its history is on disk.
+            UsageProvider::Cursor => continue,
             // See `perihelion_acp::isolate`.
             UsageProvider::OpenCode => dir.join("data/opencode"),
             UsageProvider::Antigravity => dir.join("antigravity-acp"),
@@ -353,12 +402,11 @@ fn read_transcript(
     let read = lines(
         BufReader::with_capacity(1 << 18, &file),
         |line, complete| {
-            match (provider, complete) {
-                (UsageProvider::Claude, true) => transcripts::parse_claude(line, records),
-                (UsageProvider::Claude, false) => transcripts::parse_claude(line, &mut tail),
-                (_, true) => transcripts::parse_codex(line, &mut state, records),
+            if complete {
+                parse(provider, line, &mut state, records);
+            } else {
                 // An unfinished line must not move the saved state.
-                (_, false) => transcripts::parse_codex(line, &mut state.clone(), &mut tail),
+                parse(provider, line, &mut state.clone(), &mut tail);
             }
         },
     )?;
@@ -367,8 +415,21 @@ fn read_transcript(
     entry.stamp = stamp;
     entry.tail = tail;
     entry.broken.clone_from(&state.malformed);
-    entry.state = (provider == UsageProvider::Codex).then_some(state);
+    entry.state = matches!(provider, UsageProvider::Codex | UsageProvider::Pi).then_some(state);
     Ok(entry)
+}
+
+/// One transcript line of `provider`.
+fn parse(provider: UsageProvider, line: &str, state: &mut CodexState, out: &mut Vec<Record>) {
+    match provider {
+        UsageProvider::Claude => transcripts::parse_claude(line, out),
+        UsageProvider::Codex => transcripts::parse_codex(line, state, out),
+        UsageProvider::Pi => transcripts::parse_pi(line, state, out),
+        UsageProvider::Copilot => transcripts::parse_copilot(line, out),
+        UsageProvider::Muse => transcripts::parse_muse(line, out),
+        // These keep no transcripts.
+        UsageProvider::OpenCode | UsageProvider::Antigravity | UsageProvider::Cursor => {}
+    }
 }
 
 /// The databases right in `dir`, by name without `.db`.
@@ -425,6 +486,21 @@ fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, 
             );
             !files.is_empty() || *unread > 0
         }
+        UsageProvider::Pi => {
+            walk(root, &|name| name.ends_with(".jsonl"), &mut files, unread);
+            root.is_dir()
+        }
+        UsageProvider::Copilot => {
+            let dir = root.join("session-state");
+            walk(&dir, &|name| name == "events.jsonl", &mut files, unread);
+            dir.is_dir()
+        }
+        UsageProvider::Muse => {
+            let dir = root.join("sessions");
+            walk(&dir, &|name| name == "session.jsonl", &mut files, unread);
+            dir.is_dir()
+        }
+        UsageProvider::Cursor => false,
         UsageProvider::Antigravity => {
             let nested = root.join("conversations");
             if nested.is_dir() {
@@ -473,7 +549,11 @@ fn read(
         ..Cached::default()
     };
     let entry = match provider {
-        UsageProvider::Claude | UsageProvider::Codex => {
+        UsageProvider::Claude
+        | UsageProvider::Codex
+        | UsageProvider::Pi
+        | UsageProvider::Copilot
+        | UsageProvider::Muse => {
             let cached = cache.get(path).filter(|_| !stale).map(|c| Cached {
                 provider: c.provider,
                 offset: c.offset,
@@ -499,6 +579,7 @@ fn read(
             let record = databases::parse_opencode(&data, id, None, None);
             whole(record.into_iter().collect(), Vec::new())
         }
+        UsageProvider::Cursor => return Err(()),
         UsageProvider::Antigravity => {
             match databases::read_antigravity(path, modified).map_err(drop)? {
                 // The database gives no time for them: take the file's.
@@ -623,9 +704,9 @@ fn drop_refused(
     Ok(now)
 }
 
-/// Drops everything kept for agents that are not in `allowed`. The file is
-/// written even when nothing was read from it: one of another version or a
-/// damaged one can still hold a refused agent's history. On `Err` the file is
+/// Drops everything kept for agents that are not in `allowed`. A file of another
+/// version or a damaged one is written anew: it can still hold a refused agent's
+/// history. On `Err` the file is
 /// as it was: the next launch purges again, and the next scan that can read it
 /// drops the same rows.
 pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
@@ -639,8 +720,12 @@ pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
         return Ok(());
     }
     let mut cache = load(history)?;
-    cache.version = VERSION;
+    let held = cache.files.len();
     cache.files.retain(|_, file| now.contains(&file.provider));
+    if cache.version == VERSION && cache.files.len() == held {
+        return Ok(());
+    }
+    cache.version = VERSION;
     write(history, &cache)
 }
 
@@ -869,6 +954,19 @@ mod tests {
         WALKS.set(0);
         scan(&history, &sources, i64::MIN, &all).unwrap();
         assert_eq!(WALKS.get(), 1);
+    }
+
+    #[test]
+    fn a_purge_that_removes_nothing_leaves_the_file_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let sources = claude_history(dir.path(), &[("a.jsonl", "m1", "2026-01-02T03:04:05Z")]);
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        // A rewrite would drop the space.
+        let text = std::fs::read_to_string(&history).unwrap() + " ";
+        std::fs::write(&history, &text).unwrap();
+        purge(&history, &|| Ok(vec![UsageProvider::Claude])).unwrap();
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), text);
     }
 
     #[test]
@@ -1133,5 +1231,304 @@ mod tests {
         assert_eq!(found(dir.path()), [dir.path().join("a.db")]);
         let other = dir.path().join("other");
         assert_eq!(found(&other), [other.join("conversations/c.db")]);
+    }
+
+    fn write(path: &Path, lines: &[serde_json::Value]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn append(path: &Path, line: &serde_json::Value) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+
+    fn output(records: &[Record]) -> u64 {
+        records.iter().map(|r| r.tokens.output).sum()
+    }
+
+    /// T3 Code's "reads Pi per-model usage and auxiliary costs once".
+    #[test]
+    fn pi_counts_each_model_and_auxiliary_call_once_across_forks() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let root = dir.path().join("sessions");
+        let usage = json!({"input":10,"output":5,"cacheRead":20,"cacheWrite":3,"reasoning":2,
+            "cost":{"total":1}});
+        let parent = json!({"type":"message","id":"a123abcd","timestamp":"2026-08-01T10:00:00Z",
+            "message":{"role":"assistant","provider":"anthropic","model":"requested-model",
+                "responseModel":"actual-model","content":"SECRET TEXT","usage":usage}});
+        let with = |mut entry: serde_json::Value, key: &str, value: serde_json::Value| {
+            entry[key] = value;
+            entry
+        };
+        let empty = json!({"input":0,"output":0,"cost":{"total":1}});
+        let aux: Vec<_> = [
+            // Skipped, while the unattributed entries after them still count.
+            with(
+                with(parent.clone(), "id", json!("faux")),
+                "message",
+                json!({"role":"assistant","provider":"faux","model":"faux-1","usage":usage}),
+            ),
+            json!({"type":"usage","id":"faux-usage","provider":"faux","model":"faux-1","usage":usage}),
+            json!({"type":"message","id":"tool","message":{"role":"toolResult","usage":usage}}),
+            json!({"type":"message","id":"image","message":{"role":"toolResult","usage":empty}}),
+            json!({"type":"compaction","id":"compact","usage":usage}),
+            json!({"type":"branch_summary","id":"summary","usage":usage}),
+        ]
+        .map(|entry| with(entry, "timestamp", json!("2026-08-01T11:00:00Z")))
+        .into();
+        let warm = json!({"type":"usage","id":"warm","timestamp":"2026-08-01T12:00:00Z",
+            "provider":"openai","model":"actual-model",
+            "usage":{"input":10,"output":5,"cacheRead":20,"cacheWrite":3,"cacheWrite1h":9,
+                "cost":{"total":0}}});
+        let mut lines = vec![json!({"type":"session","id":"parent"}), parent.clone()];
+        lines.extend(aux.clone());
+        lines.push(warm);
+        write(&root.join("project/a-parent.jsonl"), &lines);
+        let mut another = with(parent.clone(), "timestamp", json!("2026-08-01T13:00:00Z"));
+        another["message"]["provider"] = json!("openai");
+        another["message"]["responseModel"] = json!("another-model");
+        let mut lines = vec![
+            json!({"type":"session","id":"fork"}),
+            with(parent.clone(), "parentId", json!("relinked")),
+            parent.clone(),
+        ];
+        lines.extend(aux);
+        lines.push(another);
+        lines.push(json!({"type":"get_session_stats","usage":usage}));
+        let fork = root.join("project/b-fork.jsonl");
+        write(&fork, &lines);
+
+        let sources = only(UsageProvider::Pi, &root);
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
+        let total: u64 = records.iter().map(|r| r.tokens.total()).sum();
+        assert_eq!(total, 228);
+        assert_eq!(records.iter().filter_map(|r| r.cost).sum::<f64>(), 6.);
+        let mut models: Vec<&str> = records.iter().map(|r| r.model.as_str()).collect();
+        models.sort_unstable();
+        models.dedup();
+        assert_eq!(
+            models,
+            [
+                "Tools/summaries",
+                "anthropic/actual-model",
+                "openai/actual-model",
+                "openai/another-model",
+            ]
+        );
+        let warm = records
+            .iter()
+            .find(|r| r.model == "openai/actual-model")
+            .unwrap();
+        assert_eq!(warm.rate_model.as_deref(), Some("actual-model"));
+        assert_eq!((warm.cost, warm.hour_writes), (None, 3));
+        let unattributed = records
+            .iter()
+            .find(|r| r.model == "Tools/summaries")
+            .unwrap();
+        assert_eq!(unattributed.rate_model, None);
+        assert!(
+            !std::fs::read_to_string(&history)
+                .unwrap()
+                .contains("SECRET")
+        );
+
+        // The grown file resumes, still under its own session.
+        let mut new = with(parent, "id", json!("new"));
+        new["message"]["responseModel"] = json!("latest-model");
+        append(&fork, &new);
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
+        let latest = records.iter().find(|r| r.model.ends_with("latest-model"));
+        assert_eq!(latest.unwrap().session, "fork");
+        assert_eq!(records.iter().filter_map(|r| r.cost).sum::<f64>(), 7.);
+    }
+
+    /// T3 Code's "counts Copilot calls once across forks".
+    #[test]
+    fn copilot_calls_count_once_across_forks() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let call = |id: &str, session: &str, model: &str| {
+            serde_json::json!({"type":"session.usage_record","id":id,
+                "timestamp":"2026-08-01T10:15:00Z","data":{"usage":{
+                    "accounting":{"sourceSessionId":session},"model":model,"cost":1,
+                    "inputTokens":100,"cacheReadTokens":60,"cacheWriteTokens":10,
+                    "outputTokens":20,"reasoningTokens":8}}})
+        };
+        let root = dir.path().join("session-state");
+        let original = [
+            call("a", "parent", "claude-example-7.3"),
+            call("b", "child", "unknown-model"),
+        ];
+        write(&root.join("parent/events.jsonl"), &original);
+        let fork = root.join("fork/events.jsonl");
+        let mut lines = original.to_vec();
+        lines.push(call("c", "fork", "claude-example-7.3"));
+        write(&fork, &lines);
+        // Only a session's events are read.
+        write(
+            &root.join("other.jsonl"),
+            &[call("d", "other", "unexpected")],
+        );
+
+        let sources = only(UsageProvider::Copilot, dir.path());
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
+        assert_eq!(records.len(), 3);
+        let priced: Vec<_> = records
+            .iter()
+            .filter(|r| r.model == "claude-example-7.3")
+            .collect();
+        assert_eq!(priced.len(), 2);
+        assert_eq!(priced[0].rate_model.as_deref(), Some("claude-example-7-3"));
+        let tokens = priced[0].tokens;
+        assert_eq!(
+            (tokens.input, tokens.cached, tokens.cache_write),
+            (30, 60, 10)
+        );
+        assert_eq!(
+            (tokens.output, tokens.reasoning, priced[0].cost),
+            (20, 8, None)
+        );
+
+        append(&fork, &call("e", "fork", "unknown-model"));
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
+        assert_eq!(output(&records), 80);
+    }
+
+    /// T3 Code's Muse parser and history cases.
+    #[test]
+    fn muse_counts_each_request_once_with_its_inclusive_counts() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let entry = |id: &str, session: &str| {
+            json!({"schema_version":1,"record_type":"event","payload_type":"runtime.session",
+                "payload_schema_version":1,"id":id,"recorded_at":1_785_578_400_123_456u64,
+                "stream":{"kind":"session","id":session},
+                "payload":{"source_run_record_id":id,"event":{"kind":"model_completed",
+                    "model":"muse-unknown","usage":{"input_tokens":100,"cached_tokens":60,
+                    "cache_read_tokens":60,"cache_write_tokens":10,"output_tokens":20,
+                    "reasoning_tokens":8}}}})
+        };
+        let parent = entry("inference-1", "parent");
+        let mut workflow = parent.clone();
+        workflow["payload"]["event"]["kind"] = json!("workflow_completed");
+        let mut goal = parent.clone();
+        goal["payload_type"] = json!("goal_usage_attribution");
+        let mut review = entry("review", "child");
+        review["payload_schema_version"] = json!(3);
+        review["payload"] = json!({"event":{"kind":"automated_review_completed",
+            "model":{"model_id":"priced-model"},"usage":{"input_tokens":100,
+            "cached_input_tokens":60,"output_tokens":20,"reasoning_tokens":8}}});
+        let folder = dir.path().join("sessions/2026/08/01/parent");
+        let file = folder.join("session.jsonl");
+        write(&file, &[parent.clone(), parent.clone(), workflow, goal]);
+        let mut broken = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        writeln!(broken, "{{broken \"model_completed\"}}").unwrap();
+        // A copy in another session's envelope is the same request.
+        let mut copy = parent;
+        copy["id"] = json!("copied-envelope");
+        copy["stream"]["id"] = json!("child");
+        let child = folder.join("subagent/child");
+        write(
+            &child.join("session.jsonl"),
+            &[copy, entry("child-inference", "child"), review],
+        );
+        write(
+            &child.join("telemetry.jsonl"),
+            &[entry("not-a-session", "x")],
+        );
+
+        let sources = only(UsageProvider::Muse, dir.path());
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
+        assert_eq!(records.len(), 3);
+        let first = &records[0];
+        assert_eq!(first.time, 1_785_578_400_123);
+        assert_eq!(first.session, "parent");
+        assert_eq!(
+            (
+                first.tokens.input,
+                first.tokens.cached,
+                first.tokens.cache_write,
+                first.tokens.output,
+                first.tokens.reasoning,
+                first.tokens.total()
+            ),
+            (30, 60, 10, 20, 8, 120)
+        );
+        let review = records.iter().find(|r| r.model == "priced-model").unwrap();
+        assert_eq!((review.tokens.input, review.tokens.cached), (40, 60));
+
+        append(&file, &entry("inference-2", "parent"));
+        let (records, _) = scan(&history, &sources, i64::MIN, &all).unwrap();
+        assert_eq!(records.len(), 4);
+    }
+
+    #[test]
+    fn the_new_agents_folders_follow_their_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Path::new("/home/x");
+        let accounts = dir.path().join("accounts");
+        std::fs::create_dir_all(accounts.join("work")).unwrap();
+        let roots = |provider, vars: &[(&str, &str)]| {
+            let env = |key: &str| {
+                vars.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| (*value).to_owned())
+            };
+            sources(provider, home, &env, &accounts).roots
+        };
+        let account = accounts.join("work");
+        assert_eq!(
+            roots(UsageProvider::Pi, &[]),
+            [home.join(".pi/agent/sessions"), account.join("sessions")]
+        );
+        assert_eq!(
+            roots(UsageProvider::Pi, &[("PI_CODING_AGENT_DIR", "~/pi")])[0],
+            home.join("pi/sessions")
+        );
+        assert_eq!(
+            roots(
+                UsageProvider::Pi,
+                &[
+                    ("PI_CODING_AGENT_DIR", "/a"),
+                    ("PI_CODING_AGENT_SESSION_DIR", "/s")
+                ]
+            )[0],
+            PathBuf::from("/s")
+        );
+        // Pi's settings can move the sessions, to an absolute folder only.
+        let agent = dir.path().join("agent");
+        std::fs::create_dir(&agent).unwrap();
+        let named = |session_dir: &str| {
+            let settings = serde_json::json!({ "sessionDir": session_dir });
+            std::fs::write(agent.join("settings.json"), settings.to_string()).unwrap();
+            let vars = [("PI_CODING_AGENT_DIR", agent.to_str().unwrap())];
+            roots(UsageProvider::Pi, &vars)[0].clone()
+        };
+        assert_eq!(named("/elsewhere"), PathBuf::from("/elsewhere"));
+        assert_eq!(named("~/elsewhere"), home.join("elsewhere"));
+        assert_eq!(named("relative"), agent.join("sessions"));
+
+        assert_eq!(roots(UsageProvider::Copilot, &[])[0], home.join(".copilot"));
+        assert_eq!(
+            roots(UsageProvider::Copilot, &[("COPILOT_HOME", "/c")])[0],
+            PathBuf::from("/c")
+        );
+        assert_eq!(
+            roots(UsageProvider::Muse, &[])[0],
+            home.join(".local/share/muse")
+        );
+        assert_eq!(
+            roots(UsageProvider::Muse, &[("XDG_DATA_HOME", "/d")])[0],
+            PathBuf::from("/d/muse")
+        );
+        assert!(roots(UsageProvider::Cursor, &[]).is_empty());
     }
 }
