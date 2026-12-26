@@ -86,12 +86,15 @@ fn destination(to: PublishHost, found: Option<&HostSignIn>) -> (String, String) 
     let server = match to {
         PublishHost::Bitbucket => "bitbucket.org".to_owned(),
         PublishHost::AzureDevOps => "dev.azure.com".to_owned(),
+        PublishHost::GitCafe => "git.cafe".to_owned(),
         PublishHost::GitHub => std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".to_owned()),
         _ => server.trim_end_matches('/').to_owned(),
     };
     // A Bitbucket or Azure account is not a workspace or a project.
     let account = match to {
-        PublishHost::GitHub | PublishHost::GitLab | PublishHost::Forgejo => account.to_owned(),
+        PublishHost::GitHub | PublishHost::GitLab | PublishHost::Forgejo | PublishHost::GitCafe => {
+            account.to_owned()
+        }
         _ => String::new(),
     };
     (server, account)

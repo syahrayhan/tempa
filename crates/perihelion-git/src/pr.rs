@@ -26,6 +26,8 @@ pub enum PrHost {
     Forgejo,
     /// dev.azure.com or Visual Studio Team Services (detection only; no CLI support yet).
     AzureDevOps,
+    /// git.cafe and its staging server.
+    GitCafe,
     /// Anything else, or no `origin` remote.
     Other,
 }
@@ -68,7 +70,10 @@ pub fn pr_host_from_url(url: &str) -> PrHost {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if host.contains("gitlab") {
+    // These two are one server each, and their tokens go to no other name.
+    if crate::gitcafe::DOMAINS.contains(&host.as_str()) {
+        PrHost::GitCafe
+    } else if host.contains("gitlab") {
         PrHost::GitLab
     } else if host.contains("github") {
         PrHost::GitHub
@@ -362,6 +367,7 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
         .env("GH_PROMPT_DISABLED", "1")
+        .env("CAFE_NO_UPDATE_CHECK", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GLAB_NO_PROMPT", "1")
         .env("AZURE_CORE_NO_COLOR", "true")

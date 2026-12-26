@@ -1,5 +1,5 @@
 //! "Source control providers" on "Source control & issues": a row per host with who is signed
-//! in, a switch, "Rescan", and the tokens Bitbucket is read with.
+//! in, a switch, "Rescan", and the tokens that can be saved for them.
 
 use gpui_kit::component::{
     Disableable as _, Sizable as _, WindowExt as _,
@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
-use perihelion_engine::{BitbucketField, Engine};
+use perihelion_engine::{Engine, SignInField};
 use perihelion_git::{HostSignIn, PrHost, SOURCE_HOSTS, host_sign_in};
 
 use super::{Look, SettingsView, setting_row};
@@ -23,8 +23,8 @@ use crate::motion::Button;
 pub(super) struct HostsPanel {
     /// What the last scan said; empty while the first one runs.
     states: Vec<(PrHost, HostSignIn)>,
-    /// Which of Bitbucket's fields hold something.
-    saved: Vec<BitbucketField>,
+    /// Which of the sign-in fields hold something.
+    saved: Vec<SignInField>,
     error: Option<SharedString>,
     _load: Option<Task<()>>,
 }
@@ -42,16 +42,16 @@ struct Group {
     title: &'static str,
     note: &'static str,
     /// Field, label, placeholder and whether it is a secret.
-    fields: &'static [(BitbucketField, &'static str, &'static str, bool)],
+    fields: &'static [(SignInField, &'static str, &'static str, bool)],
 }
 
-const BITBUCKET: [Group; 3] = [
+const SIGN_INS: [Group; 4] = [
     Group {
         id: "bitbucket-access",
         title: "Bitbucket access token",
         note: "For bitbucket.org. Used before the API token.",
         fields: &[(
-            BitbucketField::AccessToken,
+            SignInField::AccessToken,
             "Access token",
             "Paste the token",
             true,
@@ -63,17 +63,12 @@ const BITBUCKET: [Group; 3] = [
         note: "For bitbucket.org, instead of an access token.",
         fields: &[
             (
-                BitbucketField::Email,
+                SignInField::Email,
                 "Atlassian account email",
                 "you@example.com",
                 false,
             ),
-            (
-                BitbucketField::ApiToken,
-                "API token",
-                "Paste the token",
-                true,
-            ),
+            (SignInField::ApiToken, "API token", "Paste the token", true),
         ],
     },
     Group {
@@ -82,18 +77,24 @@ const BITBUCKET: [Group; 3] = [
         note: "Your server's address and an HTTP access token.",
         fields: &[
             (
-                BitbucketField::Server,
+                SignInField::Server,
                 "Server address",
                 "https://bitbucket.example.com",
                 false,
             ),
             (
-                BitbucketField::ServerToken,
+                SignInField::ServerToken,
                 "HTTP access token",
                 "Paste the token",
                 true,
             ),
         ],
+    },
+    Group {
+        id: "gitcafe-token",
+        title: "GitCafe token",
+        note: "For git.cafe, instead of CAFE_TOKEN or the cafe program's sign-in.",
+        fields: &[(SignInField::GitCafeToken, "Token", "Paste the token", true)],
     },
 ];
 
@@ -101,6 +102,7 @@ const BITBUCKET: [Group; 3] = [
 pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
     let (program, sign_in_with) = match host {
         PrHost::Bitbucket => ("curl", "Add a token below"),
+        PrHost::GitCafe => ("curl", "Add a token below, or run cafe auth login"),
         PrHost::GitHub => ("gh", "gh auth login"),
         PrHost::GitLab => ("glab", "glab auth login"),
         PrHost::AzureDevOps => (
@@ -115,7 +117,7 @@ pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
     match sign_in {
         None => "Checking\u{2026}".to_owned(),
         Some(HostSignIn::Missing) => format!("Not available: install {program}."),
-        Some(HostSignIn::SignedOut) if host == PrHost::Bitbucket => {
+        Some(HostSignIn::SignedOut) if matches!(host, PrHost::Bitbucket | PrHost::GitCafe) => {
             format!("Not signed in. {sign_in_with}.")
         }
         Some(HostSignIn::SignedOut) => format!("Not signed in. Run {sign_in_with}."),
@@ -143,7 +145,7 @@ impl SettingsView {
 
     /// Forgets the sign-ins found so far and asks each host's program again.
     pub(super) fn refresh_source_hosts(&mut self, cx: &mut Context<Self>) {
-        match self.engine.bitbucket_saved() {
+        match self.engine.sign_in_saved() {
             Ok(saved) => self.hosts.saved = saved,
             Err(error) => self.hosts.error = Some(error.to_string().into()),
         }
@@ -221,7 +223,7 @@ impl SettingsView {
                 super::managed_note(locked.clone(), switch),
             ));
         }
-        for group in &BITBUCKET {
+        for group in &SIGN_INS {
             rows.push(self.sign_in_row(look, group, cx));
         }
         if let Some(error) = &self.hosts.error {
@@ -288,14 +290,14 @@ impl SettingsView {
             .collect();
         self.hosts.error = self
             .engine
-            .set_bitbucket(&empty)
+            .set_sign_in(&empty)
             .err()
             .map(|error| error.to_string().into());
-        self.reload_bitbucket(cx);
+        self.reload_sign_ins(cx);
     }
 
     /// Reads what was just saved and asks who it belongs to.
-    fn reload_bitbucket(&mut self, cx: &mut Context<Self>) {
+    fn reload_sign_ins(&mut self, cx: &mut Context<Self>) {
         // The settings this view holds are older than what the engine just wrote.
         if let Ok(settings) = self.engine.settings() {
             self.settings.bitbucket = settings.bitbucket.clone();
@@ -320,7 +322,7 @@ impl SettingsView {
     }
 }
 
-/// The dialog that takes one sign-in of Bitbucket.
+/// The dialog that takes one sign-in.
 struct SignInForm {
     owner: WeakEntity<SettingsView>,
     engine: Engine,
@@ -343,7 +345,7 @@ impl SignInForm {
             .iter()
             .map(|&(field, _, placeholder, secret)| {
                 // What is not a secret is shown as saved, to be edited.
-                let held = engine.bitbucket_value(field).unwrap_or_default();
+                let held = engine.sign_in_value(field).unwrap_or_default();
                 cx.new(|cx| {
                     let mut state = InputState::new(window, cx)
                         .placeholder(placeholder)
@@ -380,7 +382,7 @@ impl SignInForm {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let values: Vec<(BitbucketField, String)> = self
+        let values: Vec<(SignInField, String)> = self
             .group
             .fields
             .iter()
@@ -392,12 +394,10 @@ impl SignInForm {
             cx.notify();
             return;
         }
-        match self.engine.set_bitbucket(&values) {
+        match self.engine.set_sign_in(&values) {
             Ok(()) => {
                 window.close_dialog(cx);
-                let _ = self
-                    .owner
-                    .update(cx, |owner, cx| owner.reload_bitbucket(cx));
+                let _ = self.owner.update(cx, |owner, cx| owner.reload_sign_ins(cx));
             }
             Err(error) => {
                 self.error = Some(error.to_string().into());
@@ -476,6 +476,10 @@ mod tests {
         assert_eq!(
             host_state(PrHost::GitHub, Some(&HostSignIn::Missing)),
             "Not available: install gh."
+        );
+        assert_eq!(
+            host_state(PrHost::GitCafe, Some(&HostSignIn::SignedOut)),
+            "Not signed in. Add a token below, or run cafe auth login."
         );
     }
 }

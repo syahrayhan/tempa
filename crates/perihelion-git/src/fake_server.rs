@@ -26,6 +26,11 @@ pub(crate) fn in_child(test: &str, programs: &[(&str, &str)]) -> Option<std::pat
         .env("HOME", tmp.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("XDG_DATA_HOME")
+        // The developer's own tokens are no part of a test.
+        .env_remove("CAFE_TOKEN")
+        .env_remove("CAFE_HOST")
+        .env_remove("SRC_TOKEN")
+        .env_remove("SRC_HOST")
         .env("PATH", format!("{}:/usr/bin:/bin", tmp.path().display()))
         .status()
         .unwrap();

@@ -60,6 +60,11 @@ impl RepoId {
             number.trim_end_matches("/overview").parse::<u64>().ok()?;
             Some((path, host))
         })?;
+        // GitCafe serves both `/pull/N` and `/pulls/N`.
+        let host = match crate::pr::pr_host_from_url(url) {
+            PrHost::GitCafe => PrHost::GitCafe,
+            _ => host,
+        };
         // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.
         if host == PrHost::Forgejo
             && matches!(

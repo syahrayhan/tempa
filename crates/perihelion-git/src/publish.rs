@@ -79,17 +79,19 @@ pub enum PublishHost {
     Bitbucket,
     BitbucketDataCenter,
     AzureDevOps,
+    GitCafe,
 }
 
 impl PublishHost {
     /// In T3 Code's order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::GitHub,
         Self::GitLab,
         Self::Forgejo,
         Self::Bitbucket,
         Self::BitbucketDataCenter,
         Self::AzureDevOps,
+        Self::GitCafe,
     ];
 
     /// The host Settings switch off and sign in to.
@@ -101,6 +103,7 @@ impl PublishHost {
             Self::Forgejo => PrHost::Forgejo,
             Self::Bitbucket | Self::BitbucketDataCenter => PrHost::Bitbucket,
             Self::AzureDevOps => PrHost::AzureDevOps,
+            Self::GitCafe => PrHost::GitCafe,
         }
     }
 
@@ -117,7 +120,7 @@ impl PublishHost {
     #[must_use]
     pub fn path_hint(self) -> &'static str {
         match self {
-            Self::GitHub | Self::Forgejo => "owner/repo",
+            Self::GitHub | Self::Forgejo | Self::GitCafe => "owner/repo",
             Self::GitLab => "group/project",
             Self::Bitbucket => "workspace/repository",
             Self::BitbucketDataCenter => "PROJECT/repository",
@@ -603,6 +606,7 @@ mod tests {
                 read_token: Some(std::sync::Arc::new(|_| Ok("sekret".to_owned()))),
                 cloud_api: format!("http://{at}/2.0"),
             },
+            ..Default::default()
         }));
     }
 

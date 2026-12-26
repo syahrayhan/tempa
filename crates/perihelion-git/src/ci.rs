@@ -238,9 +238,22 @@ pub fn failed_check_logs(
         return String::new();
     };
     let per_check = (max_chars / failed.len().max(1)).max(500);
+    let driven = repo.and_then(|repo| crate::forge::forge_for(repo).map(|forge| (forge, repo)));
     let mut seen_runs: HashSet<u64> = HashSet::new();
     let mut sections = Vec::new();
     for check in failed {
+        if let Some((forge, repo)) = driven {
+            let link = check.link.as_deref().unwrap_or_default();
+            let text = match forge.check_log(&dir, repo, link) {
+                Ok(Some(log)) if !log.trim().is_empty() => tail_log(&log, per_check),
+                Ok(Some(_)) => "(the log is empty)".to_string(),
+                Ok(None) if link.is_empty() => "(no log available)".to_string(),
+                Ok(None) => format!("({} holds no log; details at {link})", repo.host.name()),
+                Err(error) => format!("(couldn't read the log: {error})"),
+            };
+            sections.push(format!("=== {} ({}) ===\n{text}", check.name, check.state));
+            continue;
+        }
         let ids = check
             .link
             .as_deref()

@@ -668,6 +668,8 @@ impl Group {
                 "Atlassian email and API token",
                 "Bitbucket Data Center",
                 "Azure DevOps",
+                "GitCafe",
+                "GitCafe token",
             ],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],
