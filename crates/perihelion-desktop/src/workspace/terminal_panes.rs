@@ -178,9 +178,11 @@ impl Workspace {
                 })),
             action("terminal-restart", IconName::RefreshCw, "Restart shell")
                 .tooltip(format!("Restart this shell in {folder}"))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(terminal) = this.active_terminal_view().cloned() {
                         terminal.update(cx, |terminal, cx| terminal.restart_shell(cx));
+                        // Its find bar goes, and the focus may have been in there.
+                        this.focus_terminal(window, cx);
                     }
                 })),
         ];
