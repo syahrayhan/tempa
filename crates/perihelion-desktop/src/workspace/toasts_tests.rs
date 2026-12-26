@@ -637,3 +637,20 @@ fn work_left_half_done_is_said_until_dismissed(cx: &mut TestAppContext) {
         [Kind::Warning, Kind::Error, Kind::Error, Kind::Error]
     );
 }
+
+#[gpui_kit::test]
+fn an_emptied_stack_lets_go_of_a_held_toast(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("First"));
+    t.pass(cx, SECOND);
+    t.with(cx, |view, _, cx| {
+        let id = view.toasts.next;
+        view.toasts.drag = Some((id, point(px(0.), px(0.)), point(px(0.), px(0.))));
+        // Gone while it is held.
+        view.dismiss_toast(id, cx);
+    });
+    t.pass(cx, SECOND);
+    t.say(cx, Some("Second"));
+    t.pass(cx, SECOND * 7);
+    assert!(t.toasts(cx).is_empty());
+}

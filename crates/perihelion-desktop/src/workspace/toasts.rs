@@ -585,6 +585,7 @@ impl Workspace {
         // With nothing to draw, the kit never hears the pointer leave.
         if shown.is_empty() {
             self.toasts.stack = ToastStackState::default();
+            self.toasts.drag = None;
         }
         // The time stands still while the toasts are looked at, and while they
         // can't be: behind a dialog, or in a window that is not the active one.
