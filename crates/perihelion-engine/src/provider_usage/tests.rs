@@ -612,3 +612,88 @@ read c; printf '%s\n' "$c" >> "{}/asked"; {last}"#,
         Err(ResetFailure::Settled(_))
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn cursor_limits_trade_the_key_for_a_token_and_keep_both_off_the_command_line() {
+    let temp = tempfile::tempdir().unwrap();
+    let curl = fixture(
+        temp.path(),
+        r#"
+case "$*" in *api-key*|*access-token*|*--location*) exit 8;; esac
+case "$1 $*" in "-q "*"--proto =https"*"https://api2.cursor.sh/"*) :;; *) exit 9;; esac
+headers=$(cat)
+case "$*" in
+  */auth/exchange_user_api_key)
+    case "$headers" in *"Authorization: Bearer api-key"*) :;; *) exit 10;; esac
+    printf '{"accessToken":"access-token"}\n200';;
+  */aiserver.v1.DashboardService/GetCurrentPeriodUsage)
+    case "$headers" in *"Authorization: Bearer access-token"*"connect-protocol-version: 1"*) :;; *) exit 11;; esac
+    printf '{"billingCycleStart":"1787198000000","billingCycleEnd":"1789876386000","planUsage":{"totalPercentUsed":72.4,"apiPercentUsed":130}}\n200';;
+  *) exit 12;;
+esac
+"#,
+    );
+    let set = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+        vars.iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    let read = |vars: &[(&str, &str)], curl: &Path| {
+        limits::cursor(&set(vars), curl, Duration::from_secs(5))
+    };
+    let minutes = Some(44_640);
+    let reset = Some(1_789_876_386);
+    assert_eq!(
+        read(&[("CURSOR_API_KEY", "api-key")], &curl),
+        ProviderUsage::Reported {
+            credits: None,
+            source: "Cursor account usage",
+            windows: vec![
+                win("Overall", 72.4, minutes, reset),
+                win("Other Models", 100., minutes, reset),
+            ]
+        }
+    );
+    // Without a key, or with one for another server, nothing is run.
+    let absent = Path::new("/__missing__/curl");
+    for vars in [
+        &[][..],
+        &[("CURSOR_API_KEY", "two\nlines")][..],
+        &[
+            ("CURSOR_API_KEY", "api-key"),
+            ("CURSOR_API_ENDPOINT", "http://localhost:3000"),
+        ][..],
+    ] {
+        let ProviderUsage::Unavailable { reason } = read(vars, absent) else {
+            panic!("read without a usable key");
+        };
+        assert!(reason.contains("CURSOR_API_KEY") || reason.contains("default Cursor endpoint"));
+    }
+    let refused = fixture(temp.path(), "cat >/dev/null; printf '{}\\n401'");
+    assert_eq!(
+        read(&[("CURSOR_API_KEY", "api-key")], &refused),
+        ProviderUsage::Unavailable {
+            reason: "Cursor did not accept the API key."
+        }
+    );
+    assert_eq!(limits::parse_cursor("{}"), ProviderUsage::Unsupported);
+    assert_eq!(limits::parse_cursor("<html>"), UNAVAILABLE);
+}
+
+#[test]
+fn cursor_limits_need_usage_access() {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = Engine::open(temp.path()).unwrap();
+    let cli = Path::new("");
+    assert_eq!(
+        engine.provider_usage("cursor", None, cli),
+        ProviderUsage::Unsupported
+    );
+    allow(&engine, crate::UsageProvider::Cursor);
+    // No key set in Settings: nothing is asked of anyone.
+    assert!(matches!(
+        engine.provider_usage("cursor", None, cli),
+        ProviderUsage::Unavailable { reason } if reason.contains("CURSOR_API_KEY")
+    ));
+}

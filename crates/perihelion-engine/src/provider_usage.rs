@@ -53,6 +53,8 @@ pub enum UsageAmount {
     RemainingCount(u64),
 }
 
+/// The system's `curl`, which reads the limits that have no CLI command.
+const CURL: &str = if cfg!(unix) { "/usr/bin/curl" } else { "curl" };
 const UNAVAILABLE: ProviderUsage = ProviderUsage::Unavailable {
     reason: "The provider did not return account quota for this sign-in.",
 };
@@ -93,13 +95,13 @@ impl ProfileGuard {
 }
 
 /// The command [`Engine::provider_usage`] runs for a provider's limits, on the
-/// login shell's PATH. OpenCode needs none.
+/// login shell's PATH. OpenCode and Cursor need none.
 pub fn limits_cli(provider: &str) -> Option<PathBuf> {
     match provider {
         "claude-code" => perihelion_acp::resolve_program("claude"),
         "codex" => perihelion_acp::resolve_program("codex"),
         "antigravity" => perihelion_acp::resolve_program("agy"),
-        "opencode" => Some(PathBuf::new()),
+        "opencode" | "cursor" => Some(PathBuf::new()),
         _ => None,
     }
 }
@@ -119,7 +121,8 @@ impl Engine {
 
     /// Blocking, read-only, explicitly requested quota of one sign-in. `None` selects
     /// only the terminal account. No cache, active-account lookup or cross-profile fallback.
-    /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode).
+    /// `cli` is the agent's own command (`agy` for Antigravity, unused for OpenCode
+    /// and Cursor). Cursor is read only for a login that has `CURSOR_API_KEY`.
     ///
     /// Unsupported until usage access is allowed for that agent; nothing is
     /// started before. Antigravity is read only for a Perihelion account.
@@ -174,13 +177,17 @@ impl Engine {
                 limits::antigravity(&self.inner.agy, dir, cli, &env, SLOW_TIMEOUT)
             }
             (UsageProvider::Antigravity, None) => ProviderUsage::Unsupported,
-            (UsageProvider::OpenCode, dir) => {
-                let curl = if cfg!(unix) { "/usr/bin/curl" } else { "curl" };
-                limits::opencode(
-                    &limits::OpenCodeAuth::of(dir, &env),
-                    Path::new(curl),
-                    Duration::from_secs(5),
-                )
+            (UsageProvider::OpenCode, dir) => limits::opencode(
+                &limits::OpenCodeAuth::of(dir, &env),
+                Path::new(CURL),
+                Duration::from_secs(5),
+            ),
+            (UsageProvider::Cursor, _) => {
+                limits::cursor(&env, Path::new(CURL), Duration::from_secs(10))
+            }
+            // These report no account limits.
+            (UsageProvider::Pi | UsageProvider::Copilot | UsageProvider::Muse, _) => {
+                ProviderUsage::Unsupported
             }
         };
         #[cfg(unix)]

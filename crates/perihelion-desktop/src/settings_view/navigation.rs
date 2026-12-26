@@ -663,6 +663,10 @@ impl Group {
                 "Codex",
                 "OpenCode",
                 "Antigravity",
+                "Pi",
+                "GitHub Copilot",
+                "Muse Code",
+                "Cursor",
                 "Usage history",
             ],
             Self::Devices => &[

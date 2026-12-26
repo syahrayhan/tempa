@@ -119,6 +119,8 @@ impl SettingsView {
         let usage = &self.settings.usage;
         let mut rows: Vec<AnyElement> = UsageProvider::ALL
             .into_iter()
+            // An answered one stays, so it can be refused again.
+            .filter(|p| usage.access.contains_key(p.id()) || p.offered(&self.agents))
             .map(|provider| {
                 let toggle = Switch::new(SharedString::from(format!(
                     "usage-access-{}",
