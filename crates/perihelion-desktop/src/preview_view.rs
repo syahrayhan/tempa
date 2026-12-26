@@ -4,6 +4,7 @@
 
 mod font;
 mod offline_html;
+mod pdf_find;
 mod rich_data;
 mod static_svg;
 mod zip_directory;
@@ -18,6 +19,7 @@ pub(crate) fn sample_wav() -> Vec<u8> {
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use native::sample_pdf;
 
+use crate::menus::{self, Entry};
 use crate::{mermaid, motion::Button};
 use std::collections::HashSet;
 use std::fs::File;
@@ -27,21 +29,22 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::browser_view::keys::FindInPage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::ContextMenuExt as _,
     text::TextView,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
-    uniform_list,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, div, img, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::theme::{self, Palette};
@@ -194,6 +197,9 @@ pub struct PreviewView {
     /// Bumped by every load; older answers are dropped.
     revision: u64,
     pdf_loading: bool,
+    find: Option<pdf_find::PdfFind>,
+    /// Of the PDF viewer, made when it is first drawn.
+    focus: Option<FocusHandle>,
     _load_task: Task<()>,
     #[cfg(target_os = "macos")]
     player: Option<native::WavPlayer>,
@@ -224,6 +230,8 @@ impl PreviewView {
             status: None,
             revision: 0,
             pdf_loading: false,
+            find: None,
+            focus: None,
             _load_task: Task::ready(()),
             #[cfg(target_os = "macos")]
             player: None,
@@ -254,6 +262,8 @@ impl PreviewView {
             status: None,
             revision: 0,
             pdf_loading: false,
+            find: None,
+            focus: None,
             _load_task: Task::ready(()),
             #[cfg(target_os = "macos")]
             player: None,
@@ -340,6 +350,7 @@ impl PreviewView {
         self.password = None;
         self.status = None;
         self.pdf_loading = false;
+        self.find = None;
         self.revision += 1;
         let revision = self.revision;
         let (text, added) = (cx.text_system().clone(), font::added(cx));
@@ -950,6 +961,56 @@ impl PreviewView {
 }
 
 impl PreviewView {
+    /// T3 Code's menu of a picture or video, with the rows that apply here.
+    fn media_entries(&self, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        let file =
+            |label: &'static str, path: &Path, run: fn(&mut Self, PathBuf, &mut Context<Self>)| {
+                let (owner, path) = (owner.clone(), path.to_owned());
+                Entry::new(label).run(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| run(this, path.clone(), cx));
+                })
+            };
+        let path = self.path.as_deref().filter(|_| !self.attachment);
+        let mut rows = Vec::new();
+        if let Some(path) = path {
+            rows.push(Entry::copy("Copy full path", path.display().to_string()));
+            if let Ok(relative) = path.strip_prefix(&self.root) {
+                rows.push(Entry::copy(
+                    "Copy relative path",
+                    relative.display().to_string(),
+                ));
+            }
+            let save = match self.kind {
+                PreviewKind::Image | PreviewKind::Svg => Some("Save image"),
+                PreviewKind::Video => Some("Save video"),
+                _ => None,
+            };
+            rows.extend(save.map(|label| file(label, path, Self::save_copy)));
+        }
+        if let Content::Image { image, .. } = &self.content {
+            let image = image.clone();
+            rows.push(
+                Entry::new("Copy image")
+                    .run(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_image(&image))),
+            );
+        }
+        rows.extend(path.map(|path| file("Copy file", path, Self::copy_file)));
+        rows
+    }
+
+    fn save_copy(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let saved = crate::file_clipboard::save_copy(path, &self.root, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = saved.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn copy_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let copied = crate::file_clipboard::copy_file(path, cx);
         cx.spawn(async move |this, cx| {
@@ -990,25 +1051,32 @@ impl Render for PreviewView {
             .overflow_scroll()
             .on_scroll(scrolls_sideways)
             .child(body);
-        // A picture, a sound, a video or a PDF can be copied as the file it is.
-        let media = matches!(
-            self.content,
-            Content::Image { .. } | Content::Media { .. } | Content::Pdf { .. }
-        );
-        let preview = match self.path.clone().filter(|_| media && !self.attachment) {
-            Some(path) => {
-                let owner = cx.weak_entity();
-                preview
-                    .context_menu(move |menu, _, _| {
-                        let (owner, path) = (owner.clone(), path.clone());
-                        menu.item(PopupMenuItem::new("Copy file").on_click(move |_, _, cx| {
-                            let path = path.clone();
-                            let _ = owner.update(cx, |this, cx| this.copy_file(path, cx));
-                        }))
-                    })
-                    .into_any_element()
-            }
-            None => preview.into_any_element(),
+        // An attachment has no file on disk, so only its picture can be copied.
+        let media = match self.content {
+            Content::Image { .. } => true,
+            Content::Media { .. } | Content::Pdf { .. } => !self.attachment && self.path.is_some(),
+            _ => false,
+        };
+        let preview = if media {
+            let owner = cx.weak_entity();
+            preview
+                .context_menu(move |menu, window, cx| {
+                    let Some(entries) = owner
+                        .upgrade()
+                        .map(|this| this.read(cx).media_entries(&owner))
+                    else {
+                        return menu;
+                    };
+                    menus::fill(menu, &entries, window, cx)
+                })
+                .into_any_element()
+        } else {
+            preview.into_any_element()
+        };
+        let preview = if matches!(self.content, Content::Pdf { .. }) {
+            self.find_pane(preview, cx)
+        } else {
+            preview
         };
         v_flex()
             .size_full()
@@ -1857,6 +1925,39 @@ mod tests {
                 assert!(
                     status.starts_with("Not opened"),
                     "the click lands: {status:?}"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_pictures_menu_has_t3_codes_rows(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("dot.png");
+        // A 1x1 PNG.
+        let png = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+        std::fs::write(&path, png).unwrap();
+        let (root, file) = (folder.path().to_path_buf(), path.clone());
+        let window = cx.add_window(|window, cx| PreviewView::new(root, Some(file), window, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                let rows = view.media_entries(&cx.weak_entity());
+                assert_eq!(
+                    crate::menus::outline(&rows),
+                    [
+                        "Copy full path",
+                        "Copy relative path",
+                        "Save image",
+                        "Copy image",
+                        "Copy file"
+                    ]
                 );
             })
             .unwrap();

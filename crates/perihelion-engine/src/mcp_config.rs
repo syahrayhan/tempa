@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use perihelion_acp::McpServerSpec;
+use perihelion_core::{ProjectId, ThreadId};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -17,6 +18,25 @@ fn env_scope(id: &str) -> String {
 
 fn header_scope(id: &str) -> String {
     format!("mcp/{id}/header")
+}
+
+pub(crate) fn oauth_scope(id: &str) -> String {
+    format!("mcp/{id}/oauth")
+}
+
+/// A saved value with its `${NAME}` references filled in.
+pub(crate) fn fill_from_environment(value: &str) -> std::result::Result<String, String> {
+    let mut names = BTreeSet::new();
+    referenced(
+        &McpServerSpec {
+            command: value.to_owned(),
+            ..McpServerSpec::default()
+        },
+        &mut names,
+    );
+    let values = environment(&names);
+    expand(value, &|name| values.get(name).cloned())
+        .map_err(|name| format!("environment variable {name} is not set"))
 }
 
 fn is_name(name: &str) -> bool {
@@ -77,10 +97,26 @@ fn expand(
     Ok(out)
 }
 
+/// Perihelion's own server is told apart by its name in approvals and in the
+/// tools an agent lists, so no server of the user's takes it, in any letters.
+fn is_reserved_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(crate::MCP_SERVER_NAME)
+}
+
+fn reserved(name: &str) -> String {
+    format!("The name {name} is Perihelion's own. Rename the server.")
+}
+
 /// The saved server that saving one called `name` replaces.
-pub fn replaced_by<'a>(servers: &'a [McpServerConfig], name: &str) -> Option<&'a McpServerConfig> {
+pub fn replaced_by<'a>(
+    servers: &'a [McpServerConfig],
+    name: &str,
+    project: Option<&str>,
+) -> Option<&'a McpServerConfig> {
     let name = name.trim();
-    servers.iter().find(|m| m.name == name)
+    servers
+        .iter()
+        .find(|m| m.name == name && m.project.as_deref() == project)
 }
 
 /// An id not in `taken`, readable where the name allows.
@@ -185,11 +221,15 @@ impl Engine {
         if server.name.is_empty() {
             return Err(Error::Invalid("Enter a server name.".into()));
         }
+        if is_reserved_name(&server.name) {
+            return Err(Error::Invalid(reserved(&server.name)));
+        }
         if server.url.is_empty() {
             if server.command.is_empty() {
                 return Err(Error::Invalid("Enter a command or a URL.".into()));
             }
             server.headers.clear();
+            server.oauth = None;
         } else {
             if !(server.url.starts_with("http://") || server.url.starts_with("https://")) {
                 return Err(Error::Invalid(
@@ -206,13 +246,33 @@ impl Engine {
         for header in &mut server.headers {
             header.sensitive = !is_reference(&header.value);
         }
+        if let Some(oauth) = &mut server.oauth {
+            oauth.client_id = oauth.client_id.trim().to_owned();
+            oauth
+                .client_secret
+                .retain(|v| v.keep_saved || !v.value.is_empty());
+            oauth.client_secret.truncate(1);
+            for secret in &mut oauth.client_secret {
+                secret.name = "client_secret".into();
+                secret.sensitive = !is_reference(&secret.value);
+            }
+            for address in [&oauth.issuer, &oauth.token_endpoint] {
+                if !address.trim().is_empty() && crate::mcp_oauth::destination(address).is_none() {
+                    return Err(Error::Invalid(
+                        "An OAuth address must start with https://, or http:// for this computer."
+                            .into(),
+                    ));
+                }
+            }
+        }
+        server.oauth = server.oauth.filter(|o| !o.client_id.is_empty());
 
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
         let _secrets = self.secrets_write();
         let servers = self.settings()?.mcp_servers;
         if server.id.is_empty() {
-            server.id = match replaced_by(&servers, &server.name) {
+            server.id = match replaced_by(&servers, &server.name, server.project.as_deref()) {
                 Some(same) => same.id.clone(),
                 None => {
                     let taken: Vec<&str> = servers.iter().map(|m| m.id.as_str()).collect();
@@ -221,15 +281,23 @@ impl Engine {
             };
         }
         let old = servers.iter().find(|m| m.id == server.id);
+        // Set by its own switch, not by the form that replaces a server.
+        server.eager = old.is_some_and(|m| m.eager);
         // A saved secret was entered for one destination; never send it to another.
         let moved = old.is_some_and(|m| {
             (&m.url, &m.command, &m.args) != (&server.url, &server.command, &server.args)
         });
+        let secret_of = |m: &McpServerConfig| {
+            m.oauth
+                .as_ref()
+                .map_or_else(Vec::new, |o| o.client_secret.clone())
+        };
         if moved
             && let Some(var) = server
                 .env
                 .iter()
                 .chain(&server.headers)
+                .chain(server.oauth.iter().flat_map(|o| &o.client_secret))
                 .find(|v| v.keep_saved && v.value.is_empty())
         {
             return Err(Error::Invalid(format!(
@@ -256,6 +324,22 @@ impl Engine {
             }
         };
         let new_headers = server.headers.clone();
+        let old_secret = old.map(secret_of).unwrap_or_default();
+        let oauth_scope = oauth_scope(&server.id);
+        let stored = self.store_vars(&oauth_scope, VarKind::Env, &old_secret, secret_of(&server));
+        let new_secret = match stored {
+            Ok(secret) => secret,
+            Err(error) => {
+                self.drop_secrets(&env_scope, &new_env, &old_env);
+                self.drop_secrets(&header_scope, &new_headers, &old_headers);
+                return Err(error);
+            }
+        };
+        if let Some(oauth) = &mut server.oauth {
+            oauth.client_secret.clone_from(&new_secret);
+        }
+        // A sign-in is for one address.
+        let left_behind = old.filter(|m| !m.url.is_empty() && m.url != server.url);
         let saved = self.update_settings(|s| {
             s.mcp_servers.retain(|m| m.id != server.id);
             s.mcp_servers.push(server);
@@ -265,12 +349,19 @@ impl Engine {
             Err(error) => {
                 self.drop_secrets(&env_scope, &new_env, &old_env);
                 self.drop_secrets(&header_scope, &new_headers, &old_headers);
+                self.drop_secrets(&oauth_scope, &new_secret, &old_secret);
                 return Err(error);
             }
         };
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
-        self.forget_old_plain_text(&[new_env, new_headers].concat());
+        self.drop_secrets(&oauth_scope, &old_secret, &new_secret);
+        if let Some(old) = left_behind
+            && let Err(error) = self.sign_out_mcp(old)
+        {
+            log::warn!("{error}");
+        }
+        self.forget_old_plain_text(&[new_env, new_headers, new_secret].concat());
         Ok(settings)
     }
 
@@ -281,6 +372,52 @@ impl Engine {
                 server.enabled = on;
             }
         })
+    }
+
+    /// Starts a command server with every session, or at its first use.
+    pub fn set_mcp_eager(&self, id: &str, eager: bool) -> Result<AppSettings> {
+        self.update_settings(|s| {
+            if let Some(server) = s.mcp_servers.iter_mut().find(|m| m.id == id) {
+                server.eager = eager;
+            }
+        })
+    }
+
+    /// The servers of `project` as Settings has them: those of every project and its
+    /// own, which replace one of the same name.
+    pub fn mcp_project_servers(&self, project: &ProjectId) -> Vec<McpServerConfig> {
+        let Ok(settings) = self.settings() else {
+            return Vec::new();
+        };
+        let own = |s: &McpServerConfig| s.project.as_deref() == Some(project.as_str());
+        let replaced: BTreeSet<String> = settings
+            .mcp_servers
+            .iter()
+            .filter(|s| own(s))
+            .map(|s| s.name.clone())
+            .collect();
+        settings
+            .mcp_servers
+            .into_iter()
+            .filter(|s| own(s) || s.project.is_none() && !replaced.contains(&s.name))
+            .collect()
+    }
+
+    /// [`Engine::mcp_project_servers`], each switched as the project says.
+    pub fn mcp_servers_of(&self, project: &ProjectId) -> Vec<McpServerConfig> {
+        let switched = self
+            .project_defaults(project)
+            .unwrap_or_default()
+            .mcp_enabled;
+        self.mcp_project_servers(project)
+            .into_iter()
+            .map(|mut server| {
+                if let Some(on) = switched.get(&server.name) {
+                    server.enabled = *on;
+                }
+                server
+            })
+            .collect()
     }
 
     /// Removes the server and its saved secrets.
@@ -294,6 +431,14 @@ impl Engine {
         if let Some(old) = old {
             self.drop_secrets(&env_scope(id), &old.env, &[]);
             self.drop_secrets(&header_scope(id), &old.headers, &[]);
+            if let Some(oauth) = &old.oauth {
+                self.drop_secrets(&oauth_scope(id), &oauth.client_secret, &[]);
+            }
+            if !old.url.is_empty()
+                && let Err(error) = self.sign_out_mcp(&old)
+            {
+                log::warn!("{error}");
+            }
         }
         Ok(settings)
     }
@@ -316,6 +461,7 @@ impl Engine {
 
     fn mcp_launch_with(
         &self,
+        project: Option<&ProjectId>,
         resolve: &dyn Fn(&BTreeSet<String>) -> HashMap<String, String>,
     ) -> McpLaunch {
         // So a save can't replace the entries between reading rows and values.
@@ -324,10 +470,28 @@ impl Engine {
             return McpLaunch::default();
         };
         let mut launch = McpLaunch::default();
-        let loaded: Vec<_> = settings
-            .mcp_servers
+        let servers = match project {
+            Some(project) => self.mcp_servers_of(project),
+            None => settings
+                .mcp_servers
+                .iter()
+                .filter(|m| m.project.is_none())
+                .cloned()
+                .collect(),
+        };
+        // One saved before the name was reserved.
+        for server in servers
             .iter()
-            .filter(|m| m.enabled)
+            .filter(|m| m.enabled && is_reserved_name(&m.name))
+        {
+            let why = reserved(&server.name);
+            launch
+                .problems
+                .push(format!("MCP server {} was left out: {why}", server.name));
+        }
+        let loaded: Vec<_> = servers
+            .iter()
+            .filter(|m| m.enabled && !is_reserved_name(&m.name))
             .map(|server| (&server.name, self.mcp_spec(server)))
             .collect();
         // Reading the login shell below can be slow.
@@ -356,7 +520,13 @@ impl Engine {
     /// and secrets filled in. Reads the Keychain and may start the login
     /// shell, so call it off the UI thread; never save or log the result.
     pub fn mcp_launch(&self) -> McpLaunch {
-        self.mcp_launch_with(&environment)
+        self.mcp_launch_with(None, &environment)
+    }
+
+    /// [`Engine::mcp_launch`] for a session of `chat`: its project's servers.
+    pub fn mcp_launch_of_chat(&self, chat: &ThreadId) -> McpLaunch {
+        let project = self.thread_of(chat).ok().map(|thread| thread.project_id);
+        self.mcp_launch_with(project.as_ref(), &environment)
     }
 
     /// [`Engine::mcp_launch`] without the reasons for what was left out.
@@ -445,7 +615,7 @@ mod tests {
         assert!(!saved.contains("very-secret"), "{saved}");
         assert!(saved.contains("${TOKEN}"));
 
-        let launch = engine.mcp_launch_with(&resolve);
+        let launch = engine.mcp_launch_with(None, &resolve);
         assert!(launch.problems.is_empty());
         assert_eq!(
             launch.servers[0].headers,
@@ -477,7 +647,7 @@ mod tests {
         for s in [broken, fine, off] {
             engine.save_mcp_server(s).unwrap();
         }
-        let launch = engine.mcp_launch_with(&resolve);
+        let launch = engine.mcp_launch_with(None, &resolve);
         assert_eq!(launch.servers.len(), 1);
         assert_eq!(launch.servers[0].command, "t0ken");
         assert_eq!(launch.servers[0].env[0].1, "t0ken");
@@ -544,7 +714,7 @@ mod tests {
             engine.save_mcp_server(web).unwrap();
         }
         let calls = RefCell::new(Vec::new());
-        let launch = engine.mcp_launch_with(&|names| {
+        let launch = engine.mcp_launch_with(None, &|names| {
             calls.borrow_mut().push(names.clone());
             HashMap::from([
                 ("ONE".to_owned(), "fine".to_owned()),
@@ -628,5 +798,65 @@ mod tests {
         inject.headers = vec![var("X", "a\r\nY: b", false)];
         assert!(engine.save_mcp_server(inject).is_err());
         assert!(engine.settings().unwrap().mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn a_project_gets_its_own_servers_and_its_own_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&dir.path().join("demo"))
+            .unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Tools", crate::Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let add = |name: &str, command: &str, only: Option<&ProjectId>| {
+            engine
+                .save_mcp_server(McpServerConfig {
+                    name: name.into(),
+                    command: command.into(),
+                    enabled: true,
+                    project: only.map(ToString::to_string),
+                    ..McpServerConfig::default()
+                })
+                .unwrap();
+        };
+        add("tracker", "everywhere", None);
+        add("search", "everywhere", None);
+        add("tracker", "here", Some(&project.id));
+        add("local", "here", Some(&project.id));
+        let commands = |launch: McpLaunch| {
+            let mut found: Vec<_> = launch
+                .servers
+                .into_iter()
+                .map(|s| (s.name, s.command))
+                .collect();
+            found.sort();
+            found
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            commands(engine.mcp_launch()),
+            [pair("search", "everywhere"), pair("tracker", "everywhere")]
+        );
+        assert_eq!(
+            commands(engine.mcp_launch_of_chat(&chat)),
+            [
+                pair("local", "here"),
+                pair("search", "everywhere"),
+                pair("tracker", "here")
+            ]
+        );
+        let mut defaults = engine.project_defaults(&project.id).unwrap();
+        defaults.mcp_enabled.insert("search".into(), false);
+        engine
+            .save_project_defaults(&project.id, &defaults)
+            .unwrap();
+        assert_eq!(
+            commands(engine.mcp_launch_of_chat(&chat)),
+            [pair("local", "here"), pair("tracker", "here")]
+        );
+        assert_eq!(engine.mcp_launch().servers.len(), 2);
     }
 }

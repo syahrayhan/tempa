@@ -60,14 +60,21 @@ impl Engine {
             asks_first: choice.provider == "opencode",
             ..ClientOptions::default()
         };
-        let env = self
-            .thread_of(thread_id)
-            .and_then(|thread| self.worktree_env(&thread));
+        let thread = self.thread_of(thread_id);
+        let project = thread.as_ref().ok().map(|thread| thread.project_id.clone());
+        let env = thread.and_then(|thread| self.worktree_env(&thread));
         match env {
-            Ok(env) => self.connect_with(&with_env(choice, env), workdir, options, None),
+            Ok(env) => self.connect_with(
+                &with_env(choice, env),
+                workdir,
+                options,
+                true,
+                project.as_ref(),
+                None,
+            ),
             Err(error) => {
                 log::warn!("starting the side chat without PERIHELION_* variables: {error}");
-                self.connect_with(choice, workdir, options, None)
+                self.connect_with(choice, workdir, options, true, project.as_ref(), None)
             }
         }
     }

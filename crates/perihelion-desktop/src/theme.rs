@@ -1520,6 +1520,11 @@ pub struct Palette {
     pub terminal_foreground: Hsla,
     pub terminal_cursor: Hsla,
     pub terminal_selection: Hsla,
+    /// Behind a match of "Find", and behind the selected one.
+    pub find_match: Hsla,
+    pub find_match_active: Hsla,
+    /// Text on `find_match_active`.
+    pub find_match_active_text: Hsla,
 }
 
 /// Background, raised-surface and accent swatches of `preset` in its default
@@ -1573,6 +1578,10 @@ fn palette_of(s: &Scheme) -> Palette {
         terminal_foreground: solid(s.terminal_foreground),
         terminal_cursor: solid(s.terminal_cursor),
         terminal_selection: hsla(rgba(s.terminal_selection)),
+        // T3 Code's `--app-theme-search-match-*` defaults.
+        find_match: solid(if s.dark { 0x8c6c1f } else { 0xffde8b }),
+        find_match_active: solid(0xeea52b),
+        find_match_active_text: solid(0x21180a),
     }
 }
 

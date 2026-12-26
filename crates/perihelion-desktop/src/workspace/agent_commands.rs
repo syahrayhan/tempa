@@ -227,7 +227,10 @@ impl Workspace {
             Some(files) if self.skills_are_current() => files.as_slice(),
             _ => &[],
         };
-        let hidden = &self.settings.hidden_skills;
+        // What is switched off for agents is not offered either.
+        let mut hidden = self.settings.hidden_skills.clone();
+        hidden.extend(self.engine.disabled_skills(Some(&open.thread.project_id)));
+        let hidden = &hidden;
         let skills = offered_skills(files, &commands, hidden);
         commands.retain(|command| {
             !command.name.starts_with('$')

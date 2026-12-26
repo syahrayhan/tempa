@@ -66,6 +66,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod github_accounts;
 mod history_import;
 mod history_swipe;
 mod html_render;
@@ -75,14 +76,18 @@ mod keep_awake;
 mod kept_files;
 mod layout;
 pub use kept_files::remove_recording;
+mod find;
 mod licenses;
 mod limit_sources;
 mod limits;
 mod linked;
 pub mod markdown_depth;
+pub use find::visible_markdown;
 pub mod math;
 mod mcp_config;
+mod mcp_gateway;
 mod mcp_import;
+mod mcp_oauth;
 mod mcp_server;
 mod memory;
 mod mentionable;
@@ -172,14 +177,22 @@ pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
     DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
 };
+pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use mcp_config::{McpLaunch, replaced_by};
+pub use mcp_gateway::apps::{
+    MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
+    mcp_app_of,
+};
+pub use mcp_gateway::run_relay_from_env;
 pub use mcp_import::FoundMcpServer;
+pub use mcp_oauth::McpSignIn;
 pub use outside_agents::{
     AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
 };
 pub use pages::{
     PageSource, PrEntry, PrGroup, Viewers, group_prs, partial_matches, review_requested, says,
 };
+pub use perihelion_git::HostLogins;
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
@@ -255,8 +268,11 @@ pub use composer_text::{
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
-    AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
-    HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
+    AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
+    Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
+    DeviceSettings, Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess, Listing,
+    Orientation as DeviceOrientation, Permission as DevicePermission, Platform, ScreenFrame,
+    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
@@ -343,11 +359,11 @@ pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, ChatWidth,
     CustomProviderConfig, CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope,
-    FileViewSettings, HtmlPreviewWidth, InstanceSettings, InteractionMode, McpServerConfig,
-    PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut,
-    SettleMark, StreamingMode, TimeFormat, UpdateTrack, WORKFLOW_ARGS, WorkflowConfig,
-    current_theme_id, is_settled, match_workflow, merge_settings, normalize_trigger,
-    workflows_matching,
+    FileViewSettings, HtmlPreviewWidth, InstanceSettings, InteractionMode, McpOauthClient,
+    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
+    SendShortcut, SettleMark, StreamingMode, TimeFormat, UpdateTrack, WORKFLOW_ARGS,
+    WorkflowConfig, current_theme_id, is_settled, match_workflow, merge_settings,
+    normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,

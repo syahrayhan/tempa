@@ -1623,7 +1623,9 @@ impl SettingsView {
                     Select::new(select)
                         .accessibility_label(slot.label())
                         .search_placeholder("Search fonts…")
-                        .small(),
+                        .small()
+                        // As the size beside it.
+                        .h(px(32.)),
                 ),
             )
             .child(size);

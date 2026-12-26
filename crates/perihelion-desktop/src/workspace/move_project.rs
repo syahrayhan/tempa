@@ -1,9 +1,8 @@
 //! "Move thread to project": the chat keeps its conversation and runs in
 //! another project's folder, or in none, from the next message on.
 
-use gpui_kit::component::{WindowExt as _, menu::PopupMenu};
+use gpui_kit::component::WindowExt as _;
 
-use super::render::context_menu;
 use super::*;
 
 /// Where a chat can go; `None` is "No project".
@@ -96,24 +95,6 @@ impl Render for MoveForm {
 }
 
 impl Workspace {
-    /// The "Move to project…" entry of a thread's menu.
-    pub(super) fn move_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        busy: bool,
-    ) -> PopupMenu {
-        let (owner, id) = (owner.clone(), thread_id.clone());
-        menu.item(
-            context_menu::command("Move to project…")
-                .disabled(busy)
-                .on_click(move |_, window, cx| {
-                    let _ =
-                        owner.update(cx, |this, cx| this.open_move_thread(&id, None, window, cx));
-                }),
-        )
-    }
-
     /// Asks before moving, with `chosen` already picked.
     pub(super) fn open_move_thread(
         &mut self,

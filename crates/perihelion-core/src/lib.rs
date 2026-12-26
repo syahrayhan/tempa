@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod assistant_image;
+mod find;
 mod reply;
+pub use find::find_ranges;
 mod sent_attachment;
 pub use reply::{
     CHAT_REFERENCE_DIVIDER, CITATIONS_CLOSE, CITATIONS_COMMENTED, CITATIONS_OPEN, CITATIONS_PLAIN,

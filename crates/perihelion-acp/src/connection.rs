@@ -95,6 +95,9 @@ pub struct ClientOptions {
     /// Ask for the next message the user is likely to write, which an agent
     /// that predicts one then sends after a turn.
     pub prompt_suggestions: bool,
+    /// The `_meta` of the requests that open, resume or load a session: what one
+    /// agent takes beyond the protocol.
+    pub session_meta: Option<Value>,
 }
 
 impl Default for ClientOptions {
@@ -108,6 +111,7 @@ impl Default for ClientOptions {
             assistant_images: false,
             asks_first: false,
             prompt_suggestions: false,
+            session_meta: None,
         }
     }
 }
@@ -360,6 +364,12 @@ impl Core {
         )
     }
 
+    fn add_meta(&self, params: &mut Value) {
+        if let Some(meta) = &self.options.session_meta {
+            params["_meta"] = meta.clone();
+        }
+    }
+
     /// Sends `session/resume` or `session/load` for `session_id`. With `done`
     /// the outcome goes there instead of becoming an [`AgentEvent::Error`].
     fn send_restore(
@@ -370,11 +380,12 @@ impl Core {
         mcp_servers: &[McpServerSpec],
         done: Option<RestoreDone>,
     ) -> Result<u64> {
-        let params = json!({
+        let mut params = json!({
             "sessionId": session_id,
             "cwd": cwd,
             "mcpServers": self.mcp_json(mcp_servers),
         });
+        self.add_meta(&mut params);
         {
             let mut state = lock(&self.state);
             state.image_sessions.remove(session_id);
@@ -1430,7 +1441,8 @@ impl AgentConnection {
         let cwd = cwd
             .canonicalize()
             .map_err(|source| AcpError::InvalidCwd { path: cwd, source })?;
-        let params = json!({"cwd": cwd, "mcpServers": self.core.mcp_json(mcp_servers)});
+        let mut params = json!({"cwd": cwd, "mcpServers": self.core.mcp_json(mcp_servers)});
+        self.core.add_meta(&mut params);
         self.core
             .send_request("session/new", params, Pending::NewSession { cwd })
     }

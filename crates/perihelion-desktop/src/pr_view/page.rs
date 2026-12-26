@@ -52,6 +52,7 @@ pub(crate) use issues::IssueKey;
 use issues::{IssueEntry, IssueSource};
 pub(crate) use panel::PanelState;
 use panel::{Opened, Tab};
+pub(crate) use rows::link_entries;
 
 /// How many pull requests each repository is first asked for; "Load more" adds as many.
 const PR_PAGE: usize = 30;
@@ -811,7 +812,9 @@ impl ListPage {
                 cx.notify();
                 this.claimed.insert(key(&repo)).then(|| {
                     let viewer = (this.kind == PageKind::PullRequests
-                        && !this.viewers.contains_key(&repo.domain.to_ascii_lowercase()))
+                        && !this
+                            .viewers
+                            .contains_key(&perihelion_git::gh_account_key(&repo)))
                     .then(|| (source.folder.clone(), repo.clone()));
                     let choices =
                         this.kind == PageKind::Issues && !this.choices.contains_key(&key(&repo));
@@ -830,14 +833,14 @@ impl ListPage {
             return Some(());
         };
         if let Some((folder, of)) = viewer {
-            let domain = of.domain.to_ascii_lowercase();
+            let account = perihelion_git::gh_account_key(&of);
             let login = lane
                 .run(cx, move || perihelion_git::viewer_login(&folder, &of))
                 .await;
             match login {
                 Ok(login) => this
                     .update(cx, |this, _| {
-                        this.viewers.insert(domain, login);
+                        this.viewers.insert(account, login);
                     })
                     .ok()?,
                 // The list reads without it; groups by the reader stay empty.

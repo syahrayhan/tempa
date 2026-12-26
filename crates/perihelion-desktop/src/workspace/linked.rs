@@ -8,6 +8,7 @@ use perihelion_git::{CommitInfo, ItemRef};
 use super::ci::SessionHint;
 use super::render::details_card::row as details_row;
 use super::*;
+use crate::menus::{self, Entry};
 use crate::workspace::header::icon_button;
 
 /// `#12`, or the key of a Linear or Jira issue.
@@ -23,6 +24,30 @@ fn label(item: &LinkedItem) -> String {
     } else {
         format!("{reference} {}", item.title)
     }
+}
+
+/// The menu of a linked item's row: its link first, then what the chat does with it.
+fn line_entries(
+    owner: &WeakEntity<Workspace>,
+    thread_id: &ThreadId,
+    url: &str,
+    issue: bool,
+    watched: bool,
+) -> Vec<Entry> {
+    type Act = fn(&mut Workspace, &ThreadId, &str, &mut Context<Workspace>);
+    let act = |label: &'static str, run: Act| {
+        let (owner, id, url) = (owner.clone(), thread_id.clone(), url.to_owned());
+        Entry::new(label).run(move |_, cx| {
+            let _ = owner.update(cx, |this, cx| run(this, &id, &url, cx));
+        })
+    };
+    let mut entries = crate::pr_view::link_entries(url);
+    if !issue {
+        let label = if watched { "Stop watching" } else { "Watch" };
+        entries.push(act(label, Workspace::toggle_watch));
+    }
+    entries.push(act("Unlink", Workspace::unlink_item).separated());
+    entries
 }
 
 impl Workspace {
@@ -295,35 +320,9 @@ impl Workspace {
             .w_full()
             .child(open_row)
             .children(watch)
-            .context_menu(move |menu, _, _| {
-                let copy = url.clone();
-                let browser = url.clone();
-                let menu = menu
-                    .item(
-                        PopupMenuItem::new("Open in browser").on_click(move |_, _, cx| {
-                            let _ = crate::links::open_url(&browser, cx);
-                        }),
-                    )
-                    .item(PopupMenuItem::new("Copy link").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
-                    }));
-                let act =
-                    |label: &'static str,
-                     run: fn(&mut Self, &ThreadId, &str, &mut Context<Self>)| {
-                        let (owner, id, url) = (owner.clone(), id.clone(), url.clone());
-                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let _ = owner.update(cx, |this, cx| run(this, &id, &url, cx));
-                        })
-                    };
-                let menu = if is_issue {
-                    menu
-                } else {
-                    menu.item(act(
-                        if watched { "Stop watching" } else { "Watch" },
-                        Self::toggle_watch,
-                    ))
-                };
-                menu.separator().item(act("Unlink", Self::unlink_item))
+            .context_menu(move |menu, window, cx| {
+                let entries = line_entries(&owner, &id, &url, is_issue, watched);
+                menus::fill(menu, &entries, window, cx)
             })
             .into_any_element()
     }
@@ -430,6 +429,12 @@ mod tests {
             let item = view.engine.link_item(id, "#7", "Fix it").unwrap();
             assert_eq!(item.url, "https://github.com/o/r/pull/7");
             assert_eq!(super::label(&item), "#7 Fix it");
+            let owner = cx.entity().downgrade();
+            let rows = super::line_entries(&owner, id, &item.url, false, false);
+            assert_eq!(
+                crate::menus::outline(&rows),
+                ["Copy link", "Open on GitHub", "Watch", "---", "Unlink"]
+            );
             view.toggle_watch(id, &item.url, cx);
             assert_eq!(view.watch_candidates(), std::slice::from_ref(id));
             view.settle_thread(id, true, cx);

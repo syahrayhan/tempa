@@ -142,9 +142,10 @@ impl Workspace {
                     return div()
                         .text_sm()
                         .text_color(palette.text_secondary)
-                        .child(item.text.clone())
+                        .child(self.found_text(item, &item.text, 0, &mut 0, cx))
                         .into_any_element();
                 }
+                let mut seen = 0;
                 v_flex()
                     .gap_1()
                     .child(
@@ -153,30 +154,36 @@ impl Workspace {
                             .text_color(cx.theme().muted_foreground)
                             .child("Plan"),
                     )
-                    .children(entries.into_iter().map(|(content, status)| {
-                        let done = status == "completed";
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(if done {
-                                cx.theme().muted_foreground
-                            } else {
-                                palette.text_secondary
-                            })
-                            .child(
-                                Icon::new(if done {
-                                    IconName::CircleCheck
-                                } else if status == "in_progress" {
-                                    IconName::CircleDot
-                                } else {
-                                    IconName::Circle
-                                })
-                                .small()
-                                .mt_0p5(),
-                            )
-                            .child(div().min_w_0().child(content))
-                    }))
+                    .children(
+                        entries
+                            .into_iter()
+                            .enumerate()
+                            .map(|(part, (content, status))| {
+                                let content = self.found_text(item, &content, part, &mut seen, cx);
+                                let done = status == "completed";
+                                h_flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .text_sm()
+                                    .text_color(if done {
+                                        cx.theme().muted_foreground
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .child(
+                                        Icon::new(if done {
+                                            IconName::CircleCheck
+                                        } else if status == "in_progress" {
+                                            IconName::CircleDot
+                                        } else {
+                                            IconName::Circle
+                                        })
+                                        .small()
+                                        .mt_0p5(),
+                                    )
+                                    .child(div().min_w_0().child(content))
+                            }),
+                    )
                     .into_any_element()
             }
             ItemKind::Error => h_flex()
@@ -192,7 +199,16 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child("Stopped before finishing.")
                 .into_any_element(),
-            ItemKind::HandoffMarker => self.render_handoff(item, expanded, toggle, cx),
+            ItemKind::HandoffMarker => match perihelion_engine::mcp_app_of(item) {
+                Some(app) => {
+                    let visual = perihelion_engine::HtmlRender {
+                        title: format!("App from {}: {}", app.server, app.tool),
+                        height: perihelion_engine::MCP_APP_HEIGHT,
+                    };
+                    self.render_visual(open, item, visual, cx)
+                }
+                None => self.render_handoff(item, expanded, toggle, cx),
+            },
         }
     }
 
@@ -320,6 +336,9 @@ impl Workspace {
         let detail = item.detail.clone().unwrap_or_default();
         let text = |name: &str| detail.get(name).and_then(|value| value.as_str());
         let number = |name: &str| detail.get(name).and_then(|value| value.as_u64());
+        if let Some(server) = text("mcp_sign_in") {
+            return self.render_mcp_sign_in(item, server, cx);
+        }
         let Some(to_provider) = text("to_provider") else {
             // A merge-back marker carries only its summary line.
             return h_flex()
@@ -793,7 +812,7 @@ impl Workspace {
                 Row::Working { .. } => self.render_working(open, window, cx),
             };
             let found = !matches!(row, Row::Fold { .. } | Row::Working { .. })
-                && self.is_find_selection(&open.thread.id, &open.items[row.item()].id);
+                && self.find_outlines(open, row.item());
             return div()
                 .w_full()
                 .when(ix != 0, |el| {
