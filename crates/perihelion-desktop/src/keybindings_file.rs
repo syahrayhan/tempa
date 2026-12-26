@@ -490,7 +490,7 @@ mod tests {
               {"key":"x","command":"chat.new"},
               {"key":"mod+shift+u","command":"chat.find","when":"nothingKnown"},
               {"key":"mod+c","command":"usage.open"},
-              {"key":"mod+shift+i","command":"terminal.split"}
+              {"key":"mod+shift+i","command":"terminal.unknown"}
             ]"#,
         );
         cx.update(|app| {
@@ -518,7 +518,7 @@ mod tests {
             // What cannot be used is named, and stays in the file.
             let problems = problems(app);
             assert_eq!(problems.len(), 2, "{problems:?}");
-            assert!(problems.iter().any(|it| it.contains("terminal.split")));
+            assert!(problems.iter().any(|it| it.contains("terminal.unknown")));
             assert!(problems.iter().any(|it| it.contains("Usage: Toggle")));
             // A change on disk takes effect without a restart.
             write(&engine, "[]");
