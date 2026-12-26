@@ -249,7 +249,7 @@ fn all() -> Vec<Value> {
         tool(
             "chat_transfer",
             false,
-            "Move context between chats. Omit `chat_id` for this chat. fork: copy it up to its latest finished turn into a new chat with the same setup; no turn runs yet. merge_back: merge a fork into the chat it came from (into this chat: when your turn ends).",
+            "Move context between chats. Omit `chat_id` for this chat. fork: copy it up to its latest finished turn into a new chat with the same setup; no turn runs yet. merge_back: merge a fork into the chat it came from; while either has a turn running, it waits for the end (`mergesWhenTurnEnds`).",
             json!({
                 "action": {"type": "string", "enum": ["fork", "merge_back"]},
                 "chat_id": id(), "target_chat_id": id(), "title": id(),

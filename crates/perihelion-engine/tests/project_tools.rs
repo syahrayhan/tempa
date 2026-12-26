@@ -74,7 +74,10 @@ fn a_project_is_added_changed_and_removed_but_its_folder_stays() {
     assert_eq!(read["title"], "Renamed");
 
     let (_, effects) = s.call("project_delete", json!({"projectId": id})).unwrap();
-    assert!(matches!(effects[..], [AgentEffect::RemoveProject(_)]));
+    assert!(matches!(
+        effects[..],
+        [AgentEffect::RemoveProject(_), AgentEffect::Notice(_)]
+    ));
     let own = s.call(
         "project_delete",
         json!({"projectId": s.fx.project.id.as_str()}),

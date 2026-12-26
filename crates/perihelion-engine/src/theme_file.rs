@@ -462,7 +462,8 @@ impl Engine {
     }
 
     /// With `settings_write` held.
-    fn write_custom_themes(&self, themes: &[CustomTheme]) -> Result<()> {
+    pub(crate) fn write_custom_themes(&self, themes: &[CustomTheme]) -> Result<()> {
+        self.keep_agent_themes(themes)?;
         let json = serde_json::to_string(themes)
             .map_err(|e| Error::Invalid(format!("serializing themes: {e}")))?;
         self.inner.store.set_setting(THEMES_KEY, &json)?;

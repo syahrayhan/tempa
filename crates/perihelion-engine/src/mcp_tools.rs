@@ -123,6 +123,8 @@ impl Engine {
             return Err("server is required; null removes it.".into());
         };
         let failed = |e: crate::Error| e.to_string();
+        // In a notice, a long name would push out what the server runs.
+        let shown = crate::untrusted::label(name, 60);
         let settings = self.settings().map_err(failed)?;
         let found = |scope: Option<&str>| {
             settings
@@ -147,7 +149,7 @@ impl Engine {
                 self.remove_mcp_server(&existing.id).map_err(failed)?;
             }
             switch(None)?;
-            format!("An agent removed the MCP server {name}.")
+            format!("An agent removed the MCP server {shown}.")
         } else if project.is_some() && server["command"].is_null() && server["url"].is_null() {
             let more = ["args", "env", "headers", "eager", "oauth"];
             if more.iter().any(|key| !server[*key].is_null()) {
@@ -162,7 +164,7 @@ impl Engine {
             let on = server["enabled"].as_bool().unwrap_or(true);
             switch(Some(on))?;
             let how = if on { "on" } else { "off" };
-            format!("An agent switched the MCP server {name} {how} for a project.")
+            format!("An agent switched the MCP server {shown} {how} for a project.")
         } else {
             let (config, files) = self.mcp_from_agent(name, scope, server, existing)?;
             let program = match config.url.is_empty() {
@@ -188,7 +190,7 @@ impl Engine {
             for file in files {
                 let _ = std::fs::remove_file(file);
             }
-            format!("An agent {how} the MCP server {name}: {program}")
+            format!("An agent {how} the MCP server {shown}: {program}")
         };
         Ok(AgentAnswer::with(
             self.mcp_view(project.as_ref())?,

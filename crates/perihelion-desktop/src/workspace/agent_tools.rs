@@ -105,6 +105,22 @@ impl Workspace {
         Ok(vec![json!({"type": "text", "text": reply.to_string()})])
     }
 
+    /// Shows what forks brought into the open chat, and which could not.
+    pub(super) fn after_merges(&mut self, merged: Vec<perihelion_engine::MergedFork>) {
+        for fork in merged {
+            if self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == fork.into)
+            {
+                self.reload_open_thread();
+            }
+            if let Some(failure) = fork.failure {
+                self.keep_line(super::toasts::Kind::Warning, failure);
+            }
+        }
+    }
+
     /// Shows the chats that moved to a worktree where they now are, runs
     /// their setup scripts and lets their queues go.
     pub(super) fn after_handoffs(

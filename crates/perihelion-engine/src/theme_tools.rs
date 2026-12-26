@@ -46,14 +46,37 @@ impl Engine {
             .unwrap_or_default())
     }
 
+    /// Before `themes` replace the saved ones: a theme that goes or changes is
+    /// no longer an agent's, so none is written over under a name used again.
+    pub(crate) fn keep_agent_themes(&self, themes: &[CustomTheme]) -> crate::Result<()> {
+        let mut mine = self.agent_theme_ids().unwrap_or_default();
+        let count = mine.len();
+        let saved = self.custom_themes().unwrap_or_default();
+        let find = |list: &[CustomTheme], id: &str| list.iter().find(|t| t.id == id).cloned();
+        mine.retain(|id| {
+            let theme = find(themes, id);
+            theme.is_some() && theme == find(&saved, id)
+        });
+        if mine.len() == count {
+            return Ok(());
+        }
+        self.save_agent_theme_ids(&mine)
+    }
+
+    fn save_agent_theme_ids(&self, ids: &[String]) -> crate::Result<()> {
+        let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+        Ok(self.store().set_setting(AGENT_THEMES_KEY, &ids)?)
+    }
+
     /// Saves `file` as the theme `id`, writing over only a theme an agent
     /// published: the user's own stay.
     pub fn publish_agent_theme(&self, id: &str, file: &Value) -> Result<CustomTheme, String> {
         let mut theme = parse_theme_import(&file.to_string())?.theme;
         theme.id = id.to_owned();
         let failed = |e: crate::Error| e.to_string();
+        let _write = self.settings_write();
         let mut themes = self.custom_themes().map_err(failed)?;
-        let mut mine = self.agent_theme_ids()?;
+        let mine = self.agent_theme_ids()?;
         match themes.iter().position(|other| other.id == id) {
             Some(at) if mine.iter().any(|own| own == id) => themes[at] = theme.clone(),
             Some(_) => {
@@ -63,21 +86,48 @@ impl Engine {
             }
             None => themes.push(theme.clone()),
         }
+        self.write_custom_themes(&themes).map_err(failed)?;
+        let mut mine = self.agent_theme_ids()?;
         if !mine.iter().any(|own| own == id) {
             mine.push(id.to_owned());
         }
-        let mine = serde_json::to_string(&mine).map_err(|e| e.to_string())?;
-        self.store()
-            .set_setting(AGENT_THEMES_KEY, &mine)
-            .map_err(|e| e.to_string())?;
-        self.save_custom_themes(&themes).map_err(failed)?;
+        self.save_agent_theme_ids(&mine).map_err(failed)?;
         Ok(theme)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    use crate::Engine;
     use crate::row_layout::row_layout_problem;
+
+    #[test]
+    fn an_agent_writes_over_its_own_theme_until_the_user_touches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let file = |color: &str| {
+            json!({"version": 1, "name": "Dusk", "appearance": "dark",
+                "colors": {"canvas": color}})
+        };
+        let publish = |color: &str| engine.publish_agent_theme("dusk", &file(color));
+        publish("#101010").unwrap();
+        publish("#202020").unwrap();
+        // The user changes it: theirs now.
+        let mut themes = engine.custom_themes().unwrap();
+        themes[0].name = "My dusk".into();
+        engine.save_custom_themes(&themes).unwrap();
+        assert!(publish("#303030").is_err());
+        // The user removes an agent's theme and makes one of that name.
+        engine.save_custom_themes(&[]).unwrap();
+        let theirs = publish("#404040").unwrap();
+        engine.save_custom_themes(&[]).unwrap();
+        let theirs = engine.add_custom_theme(theirs).unwrap();
+        assert_eq!(theirs.id, "dusk");
+        assert!(publish("#505050").is_err());
+        assert_eq!(engine.custom_themes().unwrap(), [theirs]);
+    }
 
     #[test]
     fn a_layout_asked_for_is_read_strictly() {

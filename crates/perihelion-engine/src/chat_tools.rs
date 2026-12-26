@@ -15,11 +15,20 @@ use crate::settings::RuntimeMode;
 
 /// Store key of a fork to merge back once the chat it came from is idle.
 const MERGE_PREFIX: &str = "merge_at_turn_end:";
+/// Characters of the message that goes with files, as the tool says.
+const MAX_MESSAGE: usize = 120_000;
 /// Files one `chat_send_attachments` may name.
 const MAX_ATTACHMENTS: usize = 8;
 
 /// Store key for a chat that settles or archives when its turn ends.
 const CLOSE_PREFIX: &str = "close_at_turn_end:";
+
+/// A fork that waited, now merged into the chat it came from.
+pub struct MergedFork {
+    pub into: ThreadId,
+    /// Why it could not be merged, for the user.
+    pub failure: Option<String>,
+}
 
 impl Engine {
     pub(crate) fn chat_tool(
@@ -152,8 +161,8 @@ impl Engine {
                     return Err(refusal.replace("send the message", "merge into it"));
                 }
                 let mut reply = json!({"targetChatId": parent.to_string()});
-                // The caller's own chat is busy with this very turn.
-                if parent == *caller {
+                // Merging takes everything the fork wrote, so once, at its end.
+                if self.has_turn_running(chat)? || self.has_turn_running(&parent)? {
                     self.store()
                         .set_setting(&format!("{MERGE_PREFIX}{chat}"), parent.as_str())
                         .map_err(|e| e.to_string())?;
@@ -230,6 +239,9 @@ impl Engine {
         }
         let mut message = references.join(" ");
         let words = args["message"].as_str().map(str::trim).unwrap_or("");
+        if words.chars().count() > MAX_MESSAGE {
+            return Err(format!("message is at most {MAX_MESSAGE} characters."));
+        }
         if !words.is_empty() {
             message.push_str("\n\n");
             message.push_str(words);
@@ -447,20 +459,33 @@ impl Engine {
         }
     }
 
-    /// Merges the forks that waited for the chat they go into to be idle.
-    fn merge_finished_forks(&self) -> Result<bool, String> {
+    /// Whether a turn runs in `chat`. Its run ends a little before the chat is
+    /// idle, and until both are, nothing can be merged there.
+    fn has_turn_running(&self, chat: &ThreadId) -> Result<bool, String> {
+        let failed = |e: perihelion_store::StoreError| e.to_string();
+        let run = self.store().latest_run(chat).map_err(failed)?;
+        let thread = self.store().get_thread(chat).map_err(failed)?;
+        Ok(run.is_some_and(|run| run.finished_at.is_none())
+            || thread.is_some_and(|thread| {
+                matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval
+                )
+            }))
+    }
+
+    /// Merges the forks that waited for a turn to end, theirs or that of the
+    /// chat they go into.
+    pub fn merge_finished_forks(&self) -> Result<Vec<MergedFork>, String> {
         let waiting = self
             .store()
             .settings_with_prefix(MERGE_PREFIX)
             .map_err(|e| e.to_string())?;
-        let mut merged = false;
+        let mut merged = Vec::new();
         for (key, parent) in waiting {
             let parent = ThreadId::from(parent);
-            let latest = self
-                .store()
-                .latest_run(&parent)
-                .map_err(|e| e.to_string())?;
-            if latest.is_some_and(|run| run.finished_at.is_none()) {
+            let fork = ThreadId::from(key[MERGE_PREFIX.len()..].to_owned());
+            if self.has_turn_running(&parent)? || self.has_turn_running(&fork)? {
                 continue;
             }
             if !self
@@ -470,11 +495,19 @@ impl Engine {
             {
                 continue;
             }
-            let fork = ThreadId::from(key[MERGE_PREFIX.len()..].to_owned());
-            match self.merge_back(&fork) {
-                Ok(_) => merged = true,
-                Err(error) => log::warn!("couldn't merge {fork} back: {error}"),
-            }
+            let there = self.store().get_thread(&fork);
+            let Some(thread) = there.map_err(|e| e.to_string())? else {
+                // Deleted since.
+                continue;
+            };
+            let failure = self.merge_back(&fork).err().map(|error| {
+                let title = crate::untrusted::label(&thread.title, 80);
+                format!("Couldn't merge {title} back into the chat it came from: {error}")
+            });
+            merged.push(MergedFork {
+                into: parent,
+                failure,
+            });
         }
         Ok(merged)
     }
@@ -483,12 +516,11 @@ impl Engine {
     /// A failed turn, or a later one for a queued message, cancels it. Says
     /// whether any chat changed.
     pub fn close_finished_chats(&self) -> Result<bool, String> {
-        let merged = self.merge_finished_forks()?;
         let waiting = self
             .store()
             .settings_with_prefix(CLOSE_PREFIX)
             .map_err(|e| e.to_string())?;
-        let mut changed = merged;
+        let mut changed = false;
         for (key, value) in waiting {
             let chat = ThreadId::from(key[CLOSE_PREFIX.len()..].to_owned());
             let Some((action, run)) = value.split_once(' ') else {

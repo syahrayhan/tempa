@@ -124,7 +124,7 @@ impl Workspace {
         };
         let previous = current(&settings);
         let themes = self.engine.custom_themes().map_err(failed)?;
-        let mut next = settings;
+        let mut next = settings.clone();
         if let Some(id) = &chosen {
             crate::theme::pick_theme(&mut next, &themes, id, None);
         }
@@ -142,6 +142,8 @@ impl Workspace {
         // A managed policy keeps what it locks.
         let saved = self.engine.settings().map_err(failed)?;
         if saved != next {
+            // All of it or nothing.
+            self.engine.save_settings(&settings).map_err(failed)?;
             return Err("A policy of this machine locks a setting this would change.".into());
         }
         let mode = if saved.dark_mode {
@@ -152,6 +154,10 @@ impl Workspace {
         self.apply_settings(saved, cx);
         crate::theme::apply_settings(&self.settings, &themes, mode, Some(window), cx);
         self.save_appearance(cx);
+        self.keep_line(
+            super::toasts::Kind::Info,
+            "An agent changed how Perihelion looks. Settings, Appearance changes it back.",
+        );
         cx.notify();
         let mut said = json!({"published": file.is_some(), "previous": previous});
         if let Some(id) = theme_id {

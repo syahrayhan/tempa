@@ -69,7 +69,7 @@ fn a_fork_takes_the_finished_turns_and_is_no_looser_than_its_caller() {
     let args = json!({"action": "merge_back", "chat_id": fork.as_str()});
     let reply = s.call("chat_transfer", args).unwrap();
     assert_eq!(reply["mergesWhenTurnEnds"], true);
-    assert!(!s.fx.engine.close_finished_chats().unwrap());
+    assert!(s.fx.engine.merge_finished_forks().unwrap().is_empty());
 
     s.fx.engine
         .set_chat_runtime_mode(&s.chat.id, RuntimeMode::ApprovalRequired)
@@ -79,6 +79,38 @@ fn a_fork_takes_the_finished_turns_and_is_no_looser_than_its_caller() {
         .unwrap();
     let args = json!({"action": "fork", "chat_id": fork.as_str()});
     assert!(s.call("chat_transfer", args).is_err());
+}
+
+#[test]
+fn a_fork_merges_once_when_neither_chat_has_a_turn_running() {
+    let s = Setup::new();
+    let engine = &s.fx.engine;
+    let reply = s.call("chat_transfer", json!({"action": "fork"})).unwrap();
+    let fork = ThreadId::from(reply["targetChatId"].as_str().unwrap().to_owned());
+    let turn = |chat: &ThreadId, text: &str| engine.begin_turn(chat, &s.fx.a, text, false);
+    let work = turn(&fork, "work").unwrap();
+    let args = json!({"action": "merge_back", "chat_id": fork.as_str()});
+    s.call("chat_transfer", args.clone()).unwrap();
+    let end = |chat: &ThreadId| {
+        let run = engine.store().latest_run(chat).unwrap().unwrap();
+        let done = RunStatus::Completed;
+        engine.store().finish_run(&run.id, done, 1).unwrap();
+        // The run is over a moment before the chat is idle.
+        assert!(engine.merge_finished_forks().unwrap().is_empty());
+        let idle = |thread: &mut Thread| thread.status = perihelion_core::ThreadStatus::Idle;
+        engine.store().modify_thread(chat, idle).unwrap();
+    };
+    end(&s.chat.id);
+    assert!(engine.merge_finished_forks().unwrap().is_empty());
+    assert_eq!(work.run.thread_id, fork);
+    end(&fork);
+    let merged = engine.merge_finished_forks().unwrap();
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].into, s.chat.id);
+    assert_eq!(merged[0].failure, None);
+    assert!(engine.merge_finished_forks().unwrap().is_empty());
+    let there = texts(&s, &s.chat.id);
+    assert_eq!(there.iter().filter(|text| *text == "work").count(), 1);
 }
 
 #[test]

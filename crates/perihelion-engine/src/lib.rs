@@ -283,6 +283,7 @@ pub use browser_profiles::{
     BROWSER_PROFILE_NAME_MAX, BrowserProfile, DEFAULT_PROFILE, INCOGNITO_PROFILE,
     MAX_BROWSER_PROFILES, profile_store_id,
 };
+pub use chat_tools::MergedFork;
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
