@@ -346,6 +346,16 @@ pub fn apply_typography(font_size: u16, mono_font_size: u16, cx: &mut App) {
     });
 }
 
+/// Changes the interface font size by less than can be seen and back, so that
+/// every text laid out for the old size is laid out again.
+pub(crate) fn nudge_font_size(cx: &mut App) {
+    let size = f32::from(cx.theme().font_size);
+    let whole = size.floor();
+    let nudged = whole + 1. / 1024.;
+    let next = if size == whole { nudged } else { whole };
+    Theme::update(cx, |theme| theme.font_size = px(next));
+}
+
 /// The font families the user chose; empty keeps the default.
 #[derive(Clone, Default)]
 struct Fonts {

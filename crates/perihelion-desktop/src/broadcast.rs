@@ -284,6 +284,9 @@ fn relayout(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(Vec::new()) {
         log::warn!("could not redraw text for broadcast mode: {error}");
     }
+    // A paragraph with inline code keeps its rows until its font size changes,
+    // whatever GPUI does. Rows without the whole line would show a split key.
+    crate::theme::nudge_font_size(cx);
     cx.refresh_windows();
 }
 
@@ -304,10 +307,15 @@ pub(crate) fn uncovered(font: Font) -> Font {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use std::sync::{Mutex, PoisonError};
+
     use gpui_kit::component::input::TextareaState;
     use gpui_kit::{AppContext as _, EntityId, TestAppContext};
 
     use super::{Seen, apply, install, seen};
+
+    /// Held by the tests that switch the mode, which is one for the process.
+    static SWITCH: Mutex<()> = Mutex::new(());
 
     fn hidden<'a>(seen: &mut Seen, line: &'a str) -> Vec<&'a str> {
         seen.covered(line)
@@ -468,6 +476,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn what_is_typed_is_searched_whole(cx: &mut TestAppContext) {
+        let _alone = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(cx);
@@ -505,5 +514,96 @@ mod tests {
         assert!(seen().round > 0);
         window.update(|_, cx| apply(false, cx));
         assert!(seen().inputs.is_empty());
+    }
+
+    /// Each line the painter asks for, with what it then covers.
+    #[cfg(target_os = "macos")]
+    static ASKED: Mutex<Vec<(String, Vec<std::ops::Range<usize>>)>> = Mutex::new(Vec::new());
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_split_key_beside_inline_code_stays_covered() {
+        use gpui_kit::component::{Root, text::TextViewState};
+        use gpui_kit::{
+            Context, Entity, IntoElement, NoopTextSystem, ParentElement as _, Render, Styled as _,
+            TestDispatcher, Window, div, px,
+        };
+
+        struct Reply(Entity<TextViewState>);
+        impl Render for Reply {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let text = crate::workspace::assistant_markdown(&self.0, cx);
+                div().w(px(420.)).child(text)
+            }
+        }
+        fn asked(line: &str) -> Vec<std::ops::Range<usize>> {
+            let found = super::covered(line);
+            let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.push((line.to_owned(), found.clone()));
+            found
+        }
+
+        let _alone = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = ["ghp", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ1234"].join("_");
+        let text = format!("Set the key to {key} and then run `cargo` now.");
+        // GPUI's text system for tests, where a letter is 0.6 em wide.
+        let mut cx = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            std::sync::Arc::new(gpui_macos::Covering::new(std::sync::Arc::new(
+                NoopTextSystem::new(),
+            ))),
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+        });
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&text, cx)));
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| Reply(state)), window, cx));
+        let draw = |window: &mut gpui_kit::VisualTestContext| {
+            window.run_until_parked();
+            window.update(|window, cx| gpui_kit::test::TestWindowExt::render_frame(window, cx));
+        };
+        draw(window);
+
+        let covers_every_row = |when: &str| {
+            let asked = std::mem::take(&mut *ASKED.lock().unwrap_or_else(PoisonError::into_inner));
+            let line = text.split('`').next().unwrap();
+            let from = line.find(&key).unwrap();
+            let mut rows = 0;
+            for (row, found) in asked {
+                let Some(at) = line.find(&row).filter(|_| row.len() > 1) else {
+                    continue;
+                };
+                let part = from.max(at)..(from + key.len()).min(at + row.len());
+                if part.is_empty() {
+                    continue;
+                }
+                rows += usize::from(row.len() < line.trim_end().len());
+                assert_eq!(found, [part.start - at..part.end - at], "{when}: {row:?}");
+            }
+            assert!(rows >= 2, "{when}: the key is split over {rows} rows");
+        };
+        // Switched on with the text already on screen.
+        window.update(|_, cx| {
+            apply(true, cx);
+            gpui_macos::set_text_cover(Some(asked));
+        });
+        draw(window);
+        covers_every_row("switched on");
+        // Each round forgets the lines of the last one.
+        for round in 1..=3 {
+            for n in 0..1_100 {
+                super::covered(&format!("{round} from user{n}@example.com"));
+            }
+            seen().limit = 0;
+            window.executor().advance_clock(super::SWEEP_EVERY * 2);
+            draw(window);
+            assert_eq!(seen().round, round);
+            covers_every_row(&format!("round {round}"));
+        }
+        window.update(|_, cx| apply(false, cx));
+        cx.quit();
     }
 }
