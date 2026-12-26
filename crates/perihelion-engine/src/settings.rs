@@ -666,6 +666,8 @@ pub struct AppSettings {
     pub always_reduce_motion: bool,
     /// How long panels take to open and close, in milliseconds. 0: at once.
     pub panel_animation_ms: u16,
+    /// Contrast of text and lines, in percent (50 to 200), as T3 Code has it.
+    pub appearance_contrast: u16,
     #[serde(deserialize_with = "or_default")]
     pub time_format: TimeFormat,
     pub chat_width: u16,
@@ -960,6 +962,7 @@ impl Default for AppSettings {
             mono_font_size: 13,
             always_reduce_motion: false,
             panel_animation_ms: 0,
+            appearance_contrast: 100,
             time_format: TimeFormat::default(),
             chat_width: 736,
             composer_context: false,

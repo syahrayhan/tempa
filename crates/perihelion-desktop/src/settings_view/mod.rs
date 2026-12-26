@@ -22,6 +22,7 @@ mod pages;
 mod palette;
 pub use palette::SettingKey;
 pub(crate) use palette::setting_entries;
+mod contrast;
 mod panel_animations;
 mod portable;
 mod portable_interface;
@@ -557,6 +558,7 @@ pub struct SettingsView {
     writing: writing::WritingPanel,
     voice: voice::VoicePanel,
     panel_animations: panel_animations::PanelAnimations,
+    contrast: contrast::Contrast,
     // Threads
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
@@ -766,6 +768,7 @@ impl SettingsView {
         let writing = writing::WritingPanel::new(&settings, window, cx);
         let voice_panel = voice::VoicePanel::new(&settings, window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
+        let contrast = contrast::Contrast::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -863,6 +866,7 @@ impl SettingsView {
             writing,
             voice: voice_panel,
             panel_animations,
+            contrast,
             settle_days,
             new_projects,
             terminal_shell,
@@ -1100,6 +1104,8 @@ impl SettingsView {
         self.writing.show(&self.settings, window, cx);
         self.panel_animations
             .show(self.settings.panel_animation_ms, window, cx);
+        self.contrast
+            .show(self.settings.appearance_contrast, window, cx);
         theme::apply_fonts(&self.settings, cx);
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);

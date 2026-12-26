@@ -17,6 +17,7 @@ pub(super) enum Group {
     Microphone,
     ReadAloud,
     Theme,
+    Interface,
     Motion,
     Type,
     Background,
@@ -155,6 +156,11 @@ impl Group {
                 "Themes",
                 "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code open vsx community search install",
             ),
+            Self::Interface => (
+                SettingsTab::Appearance,
+                "Interface",
+                "contrast colors colours borders chat column width pixels effort composer context branch worktree math latex panel animations",
+            ),
             Self::Motion => (
                 SettingsTab::Appearance,
                 "Accessibility",
@@ -163,7 +169,7 @@ impl Group {
             Self::Type => (
                 SettingsTab::Appearance,
                 "Typography",
-                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels composer context branch worktree",
+                "interface prompt terminal font family size monospace mono code text word wrap",
             ),
             Self::Background => (
                 SettingsTab::Appearance,
@@ -475,17 +481,21 @@ impl Group {
             ],
             Self::Display => &["Time format"],
             Self::Terminal => &["Terminal shell"],
-            Self::Motion => &["Reduced motion", "Panel animations"],
+            Self::Interface => &[
+                "Contrast",
+                "Chat column width (px)",
+                "Effort display",
+                "Render math",
+                "Panel animations",
+                "Composer context",
+            ],
+            Self::Motion => &["Reduced motion"],
             Self::Type => &[
                 "Interface font",
                 "Word wrap",
-                "Render math",
                 "Separate fonts",
                 "Interface font size (px)",
                 "Monospace font size (px)",
-                "Chat column width (px)",
-                "Composer context",
-                "Effort display",
             ],
             Self::Background => &["Background image"],
             Self::Transcription => &[
@@ -719,6 +729,7 @@ impl Group {
         Self::Microphone,
         Self::ReadAloud,
         Self::Theme,
+        Self::Interface,
         Self::Motion,
         Self::Type,
         Self::Background,
@@ -824,10 +835,15 @@ impl Group {
                 theme_light => "Light theme",
                 theme_dark => "Dark theme",
             },
-            Self::Motion => restore! {
-                always_reduce_motion => "Reduced motion",
+            Self::Interface => restore! {
+                appearance_contrast => "Contrast",
+                chat_width => "Chat width",
+                effort_bars => "Effort display",
+                render_math => "Render math",
                 panel_animation_ms => "Panel animations",
+                composer_context => "Composer context",
             },
+            Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
             Self::Type => restore! {
                 ui_font => "Interface font",
                 prompt_font => "Prompt font",
@@ -835,12 +851,8 @@ impl Group {
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
                 word_wrap => "Word wrap",
-                render_math => "Render math",
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
-                chat_width => "Chat width",
-                composer_context => "Composer context",
-                effort_bars => "Effort display",
             },
             Self::Transcription => {
                 if current.voice.shortcut != default.voice.shortcut {
@@ -1127,8 +1139,8 @@ mod tests {
             Group::restore_all(&mut settings),
             [
                 "Cleanup model",
-                "Reduced motion",
                 "Chat width",
+                "Reduced motion",
                 "Toggle File Explorer"
             ]
         );

@@ -374,8 +374,8 @@ pub use text_generation::{
     TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,
 };
 pub use theme_color::{
-    ThemeColors, default_theme_colors, normalize_color, readable_color, update_theme_color,
-    vivid_theme_colors,
+    ThemeColors, default_theme_colors, mix_oklab, normalize_color, readable_color,
+    update_theme_color, vivid_theme_colors,
 };
 pub use theme_file::{
     BACKGROUND_MAX_BYTES, CustomTheme, ImportedTheme, PERIHELION_THEME_ROLES, SyntaxStyle,

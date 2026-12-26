@@ -61,4 +61,5 @@ portable! {
     confirm_unpin: bool => "Unpin confirmation", on_off;
     quit_shortcut: QuitShortcut => "Quit shortcut", |v| v.label().to_owned();
     time_format: TimeFormat => "Time format", |v| v.label().to_owned();
+    appearance_contrast: u16 => "Contrast", |v| format!("{v}%");
 }

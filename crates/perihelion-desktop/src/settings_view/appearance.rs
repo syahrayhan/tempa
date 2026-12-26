@@ -1504,6 +1504,10 @@ impl SettingsView {
             Some("Wrap long lines in diffs and file previews.".into()),
             wrap,
         ));
+        rows
+    }
+
+    fn render_math_row(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let math = Switch::new("render-math")
             .accessibility_label("Render math")
             .checked(self.settings.render_math)
@@ -1513,13 +1517,12 @@ impl SettingsView {
                 theme::apply_fonts(&this.settings, cx);
                 window.refresh();
             }));
-        rows.push(setting_row(
+        setting_row(
             look,
             "Render math",
             Some("Typeset LaTeX in agent replies and Markdown previews.".into()),
             math,
-        ));
-        rows
+        )
     }
 
     fn render_background(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -1629,18 +1632,12 @@ impl SettingsView {
             None,
             card(
                 &look,
-                vec![
-                    setting_row(
-                        &look,
-                        "Reduced motion",
-                        Some(
-                            "Use your system setting or reduce animations in Perihelion only."
-                                .into(),
-                        ),
-                        motion,
-                    ),
-                    self.render_panel_animations(&look, cx),
-                ],
+                vec![setting_row(
+                    &look,
+                    "Reduced motion",
+                    Some("Use your system setting or reduce animations in Perihelion only.".into()),
+                    motion,
+                )],
             ),
         );
 
@@ -1688,16 +1685,10 @@ impl SettingsView {
         type_rows.extend([
             setting_row(&look, "Interface font size (px)", None, ui_size),
             setting_row(&look, "Monospace font size (px)", None, mono_size),
+        ]);
+        let interface_rows = vec![
+            self.render_contrast(&look, cx),
             setting_row(&look, "Chat column width (px)", None, chat_width),
-            self.switch_row(
-                &look,
-                "composer-context",
-                "Composer context",
-                "Keep branch and worktree controls below the composer after a thread starts.",
-                self.settings.composer_context,
-                |s, v| s.composer_context = v,
-                cx,
-            ),
             setting_row(
                 &look,
                 "Effort display",
@@ -1707,7 +1698,24 @@ impl SettingsView {
                 ),
                 effort,
             ),
-        ]);
+            self.render_math_row(&look, cx),
+            self.render_panel_animations(&look, cx),
+            self.switch_row(
+                &look,
+                "composer-context",
+                "Composer context",
+                "Keep branch and worktree controls below the composer after a thread starts.",
+                self.settings.composer_context,
+                |s, v| s.composer_context = v,
+                cx,
+            ),
+        ];
+        let section_interface = section_with_action(
+            &look,
+            Group::Interface.title(),
+            None,
+            card(&look, interface_rows),
+        );
         let section_type =
             section_with_action(&look, Group::Type.title(), None, card(&look, type_rows));
 
@@ -1720,6 +1728,7 @@ impl SettingsView {
 
         vec![
             (Group::Theme, section_theme),
+            (Group::Interface, section_interface),
             (Group::Motion, section_motion),
             (Group::Type, section_type),
             (Group::Background, section_background),

@@ -163,10 +163,71 @@ static LOOKS: Mutex<Option<[Look; 2]>> = Mutex::new(None);
 
 fn current_look(dark: bool) -> Look {
     let looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
-    match &*looks {
+    let look = match &*looks {
         Some(looks) => looks[usize::from(dark)].clone(),
         None => Look::plain(preset_scheme(ThemePreset::Perihelion, dark)),
+    };
+    Look {
+        scheme: contrasted(look.scheme, CONTRAST.load(Ordering::Relaxed)),
+        ..look
     }
+}
+
+/// `s` at `contrast` percent, mixed as T3 Code's CSS mixes it: below 100 text and
+/// lines fade into what they lie on, above it they move to black or white.
+fn contrasted(s: Scheme, contrast: u16) -> Scheme {
+    let contrast = contrast.clamp(50, 200);
+    if contrast == 100 {
+        return s;
+    }
+    let base = f64::from(contrast.min(100)) / 100.;
+    let boost = f64::from(contrast.saturating_sub(100)) / 100.;
+    let target = if s.dark { 0xffffff } else { 0 };
+    let text = |color: u32, surface: u32| {
+        let faded = perihelion_engine::mix_oklab(surface, color, base);
+        perihelion_engine::mix_oklab(faded, target, boost)
+    };
+    // Lines and row washes: `color-mix(in srgb, ...)` with alpha, then a quarter
+    // of the boost towards the text colour.
+    let line = |color: u32| {
+        let (color, alpha) = match color {
+            0..=0xff_ffff => (color, 0xff),
+            color => (color >> 8, color & 0xff),
+        };
+        let faded = f64::from(alpha) / 255. * base;
+        let toward = boost / 4.;
+        let alpha = faded * (1. - toward) + toward;
+        let channel = |shift: u32| {
+            let of = |color: u32| f64::from((color >> shift) & 0xff);
+            let mixed = of(color) * faded * (1. - toward) + of(s.foreground) * toward;
+            (mixed / alpha).round() as u32
+        };
+        let mixed = (channel(16) << 16) | (channel(8) << 8) | channel(0);
+        encode_wash(mixed, (alpha * 255.).round() as u8)
+    };
+    Scheme {
+        foreground: text(s.foreground, s.background),
+        sidebar_foreground: text(s.sidebar_foreground, s.sidebar),
+        muted_foreground: text(s.muted_foreground, s.background),
+        text_secondary: text(s.text_secondary, s.background),
+        text_faint: text(s.text_faint, s.background),
+        border: line(s.border),
+        input: line(s.input),
+        outline: line(s.outline),
+        list_hover: line(s.list_hover),
+        list_active: line(s.list_active),
+        row_hover: line(s.row_hover),
+        row_active: line(s.row_active),
+        ..s
+    }
+}
+
+/// Puts the "Contrast" setting on screen.
+pub fn apply_contrast(contrast: u16, window: &mut Window, cx: &mut App) {
+    CONTRAST.store(contrast, Ordering::Relaxed);
+    let mode = cx.theme().mode;
+    set_mode(mode, Some(window), cx);
+    window.refresh();
 }
 
 fn set_looks(looks: [Look; 2]) {
@@ -238,6 +299,8 @@ pub fn pick_theme(
 
 /// Interface and monospace font sizes (px) that `apply_preset` keeps.
 static FONT_SIZE: AtomicU16 = AtomicU16::new(16);
+/// The "Contrast" setting, in percent.
+static CONTRAST: AtomicU16 = AtomicU16::new(100);
 static MONO_FONT_SIZE: AtomicU16 = AtomicU16::new(13);
 
 /// Clamps UI and mono font sizes to the supported ranges (11..=20, 10..=18).
@@ -1261,6 +1324,7 @@ pub fn apply_settings(
             .unwrap_or_else(|| Look::plain(preset_scheme(ThemePreset::Perihelion, dark)))
     };
     set_looks([of(false), of(true)]);
+    CONTRAST.store(settings.appearance_contrast, Ordering::Relaxed);
     apply_fonts(settings, cx);
     store_diff_colors(settings.diff_colors);
     set_mode(mode, window, cx);
@@ -1692,6 +1756,32 @@ pub mod layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contrast_fades_and_strengthens_but_never_hides_text() {
+        for preset in ThemePreset::all() {
+            for dark in [false, true] {
+                let s = preset_scheme(*preset, dark);
+                assert!(contrasted(s, 100) == s);
+                for contrast in [50, 200] {
+                    let c = contrasted(s, contrast);
+                    for (text, surface) in [
+                        (c.foreground, c.background),
+                        (c.muted_foreground, c.background),
+                        (c.text_secondary, c.background),
+                        (c.text_faint, c.background),
+                        (c.sidebar_foreground, c.sidebar),
+                    ] {
+                        assert_ne!(text, surface, "{preset:?} {dark} {contrast}");
+                    }
+                }
+                let target = if s.dark { 0xffffff } else { 0 };
+                assert_eq!(contrasted(s, 200).foreground, target);
+                assert_ne!(contrasted(s, 50).border, s.border);
+                assert_ne!(contrasted(s, 150).border, s.border);
+            }
+        }
+    }
 
     #[test]
     fn layout_tokens_follow_4px_grid_and_width_bounds() {
