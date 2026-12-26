@@ -182,6 +182,10 @@ impl Engine {
                     Duration::from_secs(5),
                 )
             }
+            // These report no account limits.
+            (UsageProvider::Pi | UsageProvider::Copilot | UsageProvider::Muse, _) => {
+                ProviderUsage::Unsupported
+            }
         };
         #[cfg(unix)]
         if guard.is_some_and(|(handle, dir)| !handle.matches(dir)) {
