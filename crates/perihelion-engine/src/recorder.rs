@@ -352,7 +352,10 @@ impl TurnRecorder {
             | AgentEvent::ConfigOptionAnswered { .. }
             | AgentEvent::ModeUpdated { .. }
             | AgentEvent::AuthRequired { .. }
-            | AgentEvent::Authenticated { .. } => {}
+            | AgentEvent::Authenticated { .. }
+            | AgentEvent::Question { .. }
+            | AgentEvent::QuestionWithdrawn { .. }
+            | AgentEvent::QuestionCompleted { .. } => {}
         }
         if matches!(
             event,

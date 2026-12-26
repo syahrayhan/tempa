@@ -36,6 +36,7 @@ pub use account_quota::{
 };
 pub mod auth;
 mod connection;
+mod elicitation;
 mod error;
 mod event;
 mod fsops;
@@ -54,6 +55,9 @@ pub use auth::{
 };
 pub use connection::{
     AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess, launch_output,
+};
+pub use elicitation::{
+    Answer, Answers, Elicitation, Form, Link, Question, QuestionKind, QuestionOption,
 };
 pub use error::{AcpError, Result};
 pub use event::{

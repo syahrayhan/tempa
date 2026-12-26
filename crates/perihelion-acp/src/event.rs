@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::elicitation::Elicitation;
+
 /// An MCP server handed to the agent in `session/new`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerSpec {
@@ -515,6 +517,28 @@ pub enum AgentEvent {
         title: String,
         /// Choices to present.
         options: Vec<PermissionOption>,
+    },
+    /// The agent asks the user a question (`elicitation/create`). Answer with
+    /// [`crate::AgentConnection::respond_question`].
+    Question {
+        /// Id to answer with.
+        request_id: String,
+        /// Session it belongs to; `None` when it is tied to a request only.
+        session_id: Option<String>,
+        /// What the agent says about it, as Markdown.
+        message: String,
+        /// The form or the link.
+        elicitation: Box<Elicitation>,
+    },
+    /// The agent took a question back; it can no longer be answered.
+    QuestionWithdrawn {
+        /// The request.
+        request_id: String,
+    },
+    /// The agent says the visit of a link question is over.
+    QuestionCompleted {
+        /// The request.
+        request_id: String,
     },
     /// A prompt turn ended.
     PromptFinished {

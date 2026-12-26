@@ -10,7 +10,7 @@ description = "Agent Client Protocol (ACP) client for Perihelion: launches a cod
 perihelion-core = { workspace = true, features = ["image-normalization"] }
 thiserror.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 log.workspace = true
 semver = "1"
 async-channel.workspace = true

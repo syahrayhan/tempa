@@ -717,6 +717,14 @@ impl Mock {
                 &json!({"jsonrpc": "2.0", "method": "perihelion/unknown_notification", "params": {}}),
             );
         }
+        if let Some(asked) = [
+            "askone", "askmany", "askform", "asklink", "askdone", "askback", "askbad", "asktwo",
+        ]
+        .into_iter()
+        .find(|word| has_word(text, word))
+        {
+            return self.ask(s, asked);
+        }
         if has_word(text, "stubborn") {
             return self.ask_after_cancel(s, cwd);
         }
@@ -821,6 +829,120 @@ impl Mock {
             }),
         );
         Ok(())
+    }
+
+    /// The `ask…` words: questions in the shapes the real adapters send. What
+    /// came back is said, so a test can read it.
+    fn ask(&mut self, s: &str, word: &str) -> Step {
+        let choice = |title: &str, multi: bool| {
+            let options = json!([
+                {"const": "Redis", "title": "Redis", "description": "A store in memory, kept beside the database."},
+                {"const": "SQLite", "title": "SQLite", "description": "A table in the database you already have."},
+                {"const": "Files", "title": "Plain files", "description": "One file for each entry."},
+            ]);
+            if multi {
+                json!({"type": "array", "title": title, "items": {"anyOf": options}})
+            } else {
+                json!({"type": "string", "title": title, "oneOf": options})
+            }
+        };
+        let other = json!({"type": "string", "title": "Other"});
+        let form = |message: &str, properties: Value, required: Value| {
+            json!({"sessionId": s, "mode": "form", "message": message,
+                   "requestedSchema": {"type": "object", "properties": properties,
+                                       "required": required}})
+        };
+        let link = json!({"sessionId": s, "mode": "url", "elicitationId": "visit-1",
+            "message": "Sign in to the tracker so I can read the issue.",
+            "url": "https://tracker.example.com/authorize?state=1"});
+        let params = match word {
+            "askone" => form(
+                "Where should the **rate limit counters** live?",
+                json!({"question_0": choice("Storage", false), "question_0_custom": other}),
+                json!([]),
+            ),
+            "askmany" => form(
+                "Which stores should the tests cover?",
+                json!({"question_0": choice("Stores", true), "question_0_custom": other}),
+                json!([]),
+            ),
+            "askform" => form(
+                "Tell me about the release.",
+                json!({
+                    "name": {"type": "string", "title": "Name", "description": "What is it called?"},
+                    "count": {"type": "integer", "title": "Count", "default": 2},
+                    "ratio": {"type": "number", "title": "Ratio"},
+                    "draft": {"type": "boolean", "title": "Draft"},
+                    "stores": {"type": "array", "title": "Stores", "minItems": 2, "maxItems": 2,
+                               "items": {"type": "string", "enum": ["a", "b", "c"]}},
+                    "token": {"type": "string", "title": "Token", "format": "password"},
+                }),
+                json!(["name", "stores"]),
+            ),
+            "askbad" => form("Fill this in.", json!({"a": {"type": "object"}}), json!([])),
+            "asklink" | "askdone" | "askback" => link,
+            _ => form(
+                "Keep going?",
+                json!({"go": {"type": "boolean", "title": "Go on"}}),
+                json!([]),
+            ),
+        };
+        self.chunk(s, "agent_message_chunk", "I need an answer first. ");
+        self.next_id += 1;
+        let id = json!(self.next_id);
+        send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create",
+                     "params": params}),
+        );
+        let mut waiting = vec![id.clone()];
+        if word == "asktwo" {
+            self.next_id += 1;
+            let second = json!(self.next_id);
+            send(
+                &json!({"jsonrpc": "2.0", "id": second, "method": "elicitation/create",
+                "params": form("And the second?",
+                    json!({"name": {"type": "string", "title": "Name"}}), json!([]))}),
+            );
+            waiting.push(second);
+        }
+        if word == "askback" {
+            self.pause(s, self.delay)?;
+            send(&json!({"jsonrpc": "2.0", "method": "$/cancel_request",
+                         "params": {"requestId": id}}));
+        }
+        if word == "askdone" {
+            self.pause(s, self.delay)?;
+            send(&json!({"jsonrpc": "2.0", "method": "elicitation/complete",
+                         "params": {"elicitationId": "visit-1"}}));
+        }
+        let mut said = Vec::new();
+        while !waiting.is_empty() {
+            let message = self.rx.recv().map_err(|_| Stop::Closed)?;
+            if is_cancel(&message, s) {
+                return Err(Stop::Cancelled);
+            }
+            let Some(at) = waiting
+                .iter()
+                .position(|id| message.get("method").is_none() && message.get("id") == Some(id))
+            else {
+                self.backlog.push_back(message);
+                continue;
+            };
+            waiting.remove(at);
+            said.push(
+                message
+                    .get("result")
+                    .unwrap_or(&message["error"])
+                    .to_string(),
+            );
+        }
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            &format!("answered {}", said.join(" and ")),
+        );
+        // A stopped turn answers its questions first and says so right after.
+        self.beat(s)
     }
 
     /// Goes on after `session/cancel`, as a real agent can.
