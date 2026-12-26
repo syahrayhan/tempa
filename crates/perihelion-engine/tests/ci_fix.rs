@@ -63,6 +63,8 @@ fn an_issue_starts_a_titled_thread_with_its_prompt() {
         url: "https://github.com/o/r/issues/12".into(),
         body: "Open the app, it crashes.".into(),
         labels: vec!["bug".into()],
+        closed: false,
+        facts: Default::default(),
     };
     let (thread, prompt) = fx
         .engine

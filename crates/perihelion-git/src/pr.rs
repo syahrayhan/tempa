@@ -13,7 +13,7 @@ use crate::pr_detail::RepoId;
 use crate::{Error, Result};
 
 /// The hosting service behind the `origin` remote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrHost {
     /// github.com or a GitHub Enterprise host.
     GitHub,

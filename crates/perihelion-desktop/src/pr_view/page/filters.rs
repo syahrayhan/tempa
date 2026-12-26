@@ -3,9 +3,9 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Selectable as _, Sizable as _,
+    ActiveTheme as _, Icon, Side, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
     input::Input,
@@ -13,8 +13,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
     ChecksFilter, DraftFilter, PrInvolvement, PrListFilter, PrListSort, PrListState, ReviewFilter,
@@ -24,41 +25,108 @@ use perihelion_engine::{
 use super::{ListPage, PageKind};
 use crate::motion::Button;
 
-const STATES: [(&str, &str, PrListState); 4] = [
-    ("pr-state-all", "All", PrListState::All),
-    ("pr-state-open", "Open", PrListState::Open),
-    ("pr-state-closed", "Closed", PrListState::Closed),
-    ("pr-state-merged", "Merged", PrListState::Merged),
+/// Below this list width the search has a line of its own.
+pub(super) const SEARCH_ALONE_W: Pixels = px(512.);
+/// The search once it stands in the header.
+const HEADER_SEARCH_W: Pixels = px(224.);
+
+/// What a menu of one choice offers: its words, icon and value.
+pub(super) type Choice<T> = (&'static str, IconName, T);
+type Offer<T> = (SharedString, IconName, T);
+
+const STATES: [Choice<PrListState>; 4] = [
+    ("All", IconName::Layers, PrListState::All),
+    ("Open", IconName::GitPullRequest, PrListState::Open),
+    (
+        "Closed",
+        IconName::GitPullRequestClosed,
+        PrListState::Closed,
+    ),
+    ("Merged", IconName::GitMerge, PrListState::Merged),
 ];
 
-const INVOLVEMENT: [(&str, &str, PrInvolvement); 3] = [
-    ("pr-who-all", "All", PrInvolvement::All),
-    ("pr-who-reviewing", "Reviewing", PrInvolvement::Reviewing),
-    ("pr-who-authored", "Authored", PrInvolvement::Authored),
+const INVOLVEMENT: [Choice<PrInvolvement>; 3] = [
+    ("All", IconName::Layers, PrInvolvement::All),
+    ("Reviewing", IconName::Eye, PrInvolvement::Reviewing),
+    ("Authored", IconName::PenLine, PrInvolvement::Authored),
 ];
 
-pub(super) const SORTS: [(&str, PrListSort); 7] = [
-    ("Merge readiness", PrListSort::Ready),
-    ("Blocked on me", PrListSort::Blocked),
-    ("Recently updated", PrListSort::Updated),
-    ("Newest shown", PrListSort::Newest),
-    ("Oldest shown", PrListSort::Oldest),
-    ("Largest shown", PrListSort::Largest),
-    ("Smallest shown", PrListSort::Smallest),
+pub(super) const SORTS: [Choice<PrListSort>; 7] = [
+    ("Merge readiness", IconName::ListChecks, PrListSort::Ready),
+    ("Blocked on me", IconName::UserLock, PrListSort::Blocked),
+    ("Recently updated", IconName::Clock, PrListSort::Updated),
+    (
+        "Newest shown",
+        IconName::CalendarArrowDown,
+        PrListSort::Newest,
+    ),
+    (
+        "Oldest shown",
+        IconName::CalendarArrowUp,
+        PrListSort::Oldest,
+    ),
+    ("Largest shown", IconName::Maximize2, PrListSort::Largest),
+    ("Smallest shown", IconName::Minimize2, PrListSort::Smallest),
+];
+
+const DRAFTS: [Choice<Option<DraftFilter>>; 3] = [
+    ("All", IconName::Layers, None),
+    (
+        "Drafts only",
+        IconName::GitPullRequestDraft,
+        Some(DraftFilter::Only),
+    ),
+    ("Hide drafts", IconName::EyeOff, Some(DraftFilter::Hide)),
+];
+
+const REVIEWS: [Choice<Option<ReviewFilter>>; 5] = [
+    ("All", IconName::Layers, None),
+    (
+        "Approved",
+        IconName::CircleCheck,
+        Some(ReviewFilter::Approved),
+    ),
+    (
+        "Changes requested",
+        IconName::CircleX,
+        Some(ReviewFilter::ChangesRequested),
+    ),
+    (
+        "Review required",
+        IconName::CircleDashed,
+        Some(ReviewFilter::ReviewRequired),
+    ),
+    (
+        "No reviews",
+        IconName::CircleSlash,
+        Some(ReviewFilter::None),
+    ),
+];
+
+const CHECKS: [Choice<Option<ChecksFilter>>; 3] = [
+    ("All", IconName::Layers, None),
+    (
+        "Passing",
+        IconName::CircleCheck,
+        Some(ChecksFilter::Passing),
+    ),
+    ("Failing", IconName::CircleX, Some(ChecksFilter::Failing)),
 ];
 
 /// A menu of one choice among `options`, ticking the current one.
 pub(super) fn choose<T: Clone + PartialEq + 'static>(
     menu: PopupMenu,
     owner: &WeakEntity<ListPage>,
-    options: &[(SharedString, T)],
+    options: &[Offer<T>],
     current: &T,
     apply: impl Fn(&mut ListPage, T, &mut Context<ListPage>) + Clone + 'static,
 ) -> PopupMenu {
-    options.iter().fold(menu, |menu, (label, value)| {
+    let menu = menu.check_side(Side::Right);
+    options.iter().fold(menu, |menu, (label, icon, value)| {
         let (owner, value, apply) = (owner.clone(), value.clone(), apply.clone());
         menu.item(
             PopupMenuItem::new(label.clone())
+                .icon(*icon)
                 .checked(value == *current)
                 .on_click(move |_, _, cx| {
                     let value = value.clone();
@@ -68,29 +136,98 @@ pub(super) fn choose<T: Clone + PartialEq + 'static>(
     })
 }
 
-pub(super) fn options<T: Clone>(list: &[(&str, T)]) -> Vec<(SharedString, T)> {
+pub(super) fn options<T: Clone>(list: &[Choice<T>]) -> Vec<Offer<T>> {
     list.iter()
-        .map(|(label, value)| (SharedString::from(label.to_string()), value.clone()))
+        .map(|(label, icon, value)| ((*label).into(), *icon, value.clone()))
         .collect()
 }
 
-/// `Anyone`, then each name. The chosen one stays offered when no row has it any more.
+/// `none`, then each name. The chosen one stays offered when no row has it any more.
 pub(super) fn named(
-    none: &str,
+    none: &'static str,
+    icon: &IconName,
     names: impl IntoIterator<Item = String>,
     chosen: Option<&String>,
-) -> Vec<(SharedString, Option<String>)> {
+) -> Vec<Offer<Option<String>>> {
     let mut names: Vec<String> = names.into_iter().filter(|name| !name.is_empty()).collect();
     names.extend(chosen.cloned());
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    std::iter::once((SharedString::from(none.to_string()), None))
+    std::iter::once((none.into(), IconName::Layers, None))
         .chain(
             names
                 .into_iter()
-                .map(|name| (SharedString::from(name.clone()), Some(name))),
+                .map(|name| (name.clone().into(), *icon, Some(name))),
         )
         .collect()
+}
+
+/// What a row of the "Filters" menu says: what it narrows, and to what.
+pub(super) fn said_value(label: &str, value: &str) -> SharedString {
+    format!("{label}: {value}").into()
+}
+
+pub(super) fn said_list(label: &str, picked: &[String]) -> SharedString {
+    match picked {
+        [] => said_value(label, "Any"),
+        [only] => said_value(label, only),
+        all => said_value(label, &format!("{} selected", all.len())),
+    }
+}
+
+/// Adds a submenu of one choice among `choices`, which names the current one.
+pub(super) fn pick_one<T: Clone + PartialEq + 'static>(
+    owner: &WeakEntity<ListPage>,
+    label: &'static str,
+    choices: &'static [Choice<T>],
+    now: T,
+    apply: impl Fn(&mut ListPage, T, &mut Context<ListPage>) + Clone + 'static,
+) -> impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
+    let owner = owner.clone();
+    move |menu, window, cx| {
+        let current = choices.iter().find(|(.., value)| *value == now);
+        let (name, icon, _) = current.unwrap_or(&choices[0]);
+        menu.submenu_with_icon(
+            Some(Icon::new(*icon)),
+            said_value(label, name),
+            window,
+            cx,
+            move |menu, _, _| choose(menu, &owner, &options(choices), &now, apply.clone()),
+        )
+    }
+}
+
+/// A button of the bar, as tall as its search.
+pub(super) fn bar_button(id: &'static str) -> Button {
+    Button::new(id).outline().h(px(32.)).px(px(11.))
+}
+
+pub(super) fn sort_button(id: &'static str, now: &str) -> Button {
+    bar_button(id)
+        .icon(IconName::ArrowDownUp)
+        .label("Sort")
+        .accessibility_label(format!("Sort: {now}"))
+}
+
+/// "Filters", with how many are set.
+pub(super) fn filters_button(id: &'static str, count: usize, cx: &App) -> Button {
+    let button = bar_button(id).icon(IconName::ListFilter).label("Filters");
+    if count == 0 {
+        return button.accessibility_label("Filters");
+    }
+    button
+        .accessibility_label(format!("Filters, {count} set"))
+        .child(
+            h_flex()
+                .justify_center()
+                .h(px(18.))
+                .min_w(px(18.))
+                .px(px(5.))
+                .rounded_full()
+                .bg(cx.theme().muted)
+                .text_xs()
+                .child(count.to_string()),
+        )
 }
 
 /// A choice and how many rows have it.
@@ -177,107 +314,212 @@ impl ListPage {
         }
     }
 
+    /// The menu of hosts, which shows only its icon once one is picked.
+    pub(super) fn host_menu(
+        &self,
+        hosts: Vec<String>,
+        current: Option<String>,
+        apply: impl Fn(&mut Self, Option<String>, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.entity().downgrade();
+        let spoken = current.as_deref().unwrap_or("All");
+        bar_button("page-host")
+            .accessibility_label(format!("Filter by provider: {spoken}"))
+            .icon(IconName::Plug2)
+            .when(current.is_none(), |button| button.label("All"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let hosts = hosts.iter().cloned();
+                let list = named("All", &IconName::Plug2, hosts, current.as_ref());
+                choose(menu, &owner, &list, &current, apply.clone())
+            })
+            .into_any_element()
+    }
+
+    fn search_field(&self, cx: &App) -> Input {
+        let icon = Icon::new(IconName::Search).size(px(16.));
+        Input::new(&self.search)
+            .id("page-search")
+            .prefix(icon.text_color(cx.theme().muted_foreground.opacity(0.8)))
+    }
+
+    fn refresh_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("page-refresh")
+            .icon(IconName::RefreshCw)
+            .accessibility_label(format!("Refresh {}", self.kind.noun()))
+            .tooltip(format!("Refresh {}", self.kind.noun()))
+            .loading(self.pending > 0)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+    }
+
+    /// The search and `menus` in one line, over the list and scrolling with it.
+    pub(super) fn bar(
+        &self,
+        menus: Vec<AnyElement>,
+        note: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // The header has them now; one input is drawn in one place.
+        let away = self.condensed;
+        let alone = self.width < SEARCH_ALONE_W;
+        v_flex()
+            .w_full()
+            .pt_6()
+            .pb_4()
+            .gap_3()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h(px(32.))
+                            .map(|this| match alone {
+                                true => this.w_full(),
+                                false => this.flex_1().min_w(px(192.)),
+                            })
+                            .when(!away, |this| this.child(self.search_field(cx))),
+                    )
+                    .children(menus)
+                    .child(div().size(px(32.)).when(!away, |this| {
+                        this.child(self.refresh_button(cx).outline().size(px(32.)))
+                    })),
+            )
+            .children(self.naming_row(cx))
+            .children(note.map(|note| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn pr_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let filter = &self.pr_filter;
         let sort = filter.sort;
-        let sort_label = SORTS
-            .iter()
-            .find(|(_, value)| *value == sort)
-            .map_or(SORTS[0].0, |(label, _)| label);
+        let sorted = SORTS.iter().find(|(.., value)| *value == sort);
         let owner = cx.entity().downgrade();
         let sort_owner = owner.clone();
-        let count = usize::from(filter.draft.is_some())
+        let count = usize::from(filter.state != PrListState::Open)
+            + usize::from(filter.involvement != PrInvolvement::All)
+            + usize::from(filter.draft.is_some())
             + usize::from(filter.review.is_some())
             + usize::from(filter.checks.is_some())
             + usize::from(filter.author.is_some())
             + filter.labels.len()
             + usize::from(filter.host.is_some())
             + usize::from(filter.project.is_some());
-        let filters_label = match count {
-            0 => "Filters".to_string(),
-            n => format!("Filters ({n})"),
-        };
         let facets = std::rc::Rc::new(self.facets());
+        let hosts = facets.hosts.clone();
         let current = filter.clone();
-        let filters_owner = owner.clone();
         let gitlab = (filter.review.is_some() || filter.checks.is_some())
             && self
                 .prs
                 .iter()
                 .any(|entry| entry.repo.host == perihelion_git::PrHost::GitLab);
-        v_flex()
-            .flex_none()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .child(Input::new(&self.search).id("page-search"))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .children(INVOLVEMENT.map(|(id, label, value)| {
-                        Button::new(id)
-                            .ghost()
-                            .xsmall()
-                            .label(label)
-                            .accessibility_label(format!("{label} pull requests by involvement"))
-                            .selected(filter.involvement == value)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.narrow_prs(cx, |filter| filter.involvement = value);
-                            }))
-                    })),
-            )
-            .child(h_flex().gap_1().children(STATES.map(|(id, label, state)| {
-                Button::new(id)
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .accessibility_label(format!("{label} pull requests"))
-                    .selected(filter.state == state)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.narrow_prs(cx, |filter| filter.state = state);
-                    }))
-            })))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(
-                        Button::new("pr-sort")
-                            .outline()
-                            .xsmall()
-                            .label(sort_label)
-                            .accessibility_label(format!("Sort pull requests: {sort_label}"))
-                            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                                choose(menu, &sort_owner, &options(&SORTS), &sort, |this, v, cx| {
-                                    this.narrow_prs(cx, |filter| filter.sort = v)
-                                })
-                            }),
-                    )
-                    .child(
-                        Button::new("pr-filters")
-                            .outline()
-                            .xsmall()
-                            .label(filters_label.clone())
-                            .accessibility_label(filters_label)
-                            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                                pr_filter_menu(menu, &filters_owner, &current, &facets, window, cx)
-                            }),
-                    )
-                    .child(self.views_button(cx)),
-            )
-            .children(self.naming_row(cx))
-            .when(gitlab, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "GitLab cannot filter its list by review or checks, so its merge \
-                             requests are shown unfiltered by them.",
-                        ),
-                )
-            })
-            .into_any_element()
+        let note = gitlab.then_some(
+            "GitLab cannot filter its list by review or checks, so its merge requests are shown \
+             unfiltered by them.",
+        );
+        let menus = vec![
+            sort_button("pr-sort", sorted.unwrap_or(&SORTS[0]).0)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    choose(menu, &sort_owner, &options(&SORTS), &sort, |this, v, cx| {
+                        this.narrow_prs(cx, |filter| filter.sort = v)
+                    })
+                })
+                .into_any_element(),
+            filters_button("pr-filters", count, cx)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                    pr_filter_menu(menu, &owner, &current, &facets, window, cx)
+                })
+                .into_any_element(),
+            self.views_button(cx).into_any_element(),
+            self.host_menu(
+                hosts,
+                filter.host.clone(),
+                |this, host, cx| this.narrow_prs(cx, |filter| filter.host = host),
+                cx,
+            ),
+        ];
+        self.bar(menus, note, cx)
+    }
+
+    /// The page's part of the window's header: its title, and on the Pull requests page, once
+    /// the bar is scrolled away, the filters used most and the search.
+    pub(crate) fn header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let searching = self.search.focus_handle(cx).is_focused(window)
+            || !self.search.read(cx).value().is_empty();
+        let row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .pl_2()
+            .gap_3()
+            .text_sm()
+            .font_medium();
+        let title = div().min_w_0().truncate().child(self.kind.title());
+        if !self.condensed {
+            return row.child(title).into_any_element();
+        }
+        let filter = &self.pr_filter;
+        let hosts = self.facets().hosts;
+        let muted = cx.theme().muted_foreground;
+        row.when(!searching, |this| {
+            this.child(title)
+                .child(div().text_color(muted.opacity(0.6)).child("/"))
+        })
+        .child(
+            h_flex()
+                .gap_1p5()
+                .child(compact_menu(
+                    "page-head-state",
+                    "Filter by state",
+                    options(&STATES),
+                    filter.state,
+                    |this, v, cx| this.narrow_prs(cx, |filter| filter.state = v),
+                    cx,
+                ))
+                .child(compact_menu(
+                    "page-head-who",
+                    "Filter by involvement",
+                    options(&INVOLVEMENT),
+                    filter.involvement,
+                    |this, v, cx| this.narrow_prs(cx, |filter| filter.involvement = v),
+                    cx,
+                ))
+                .when(hosts.len() > 1, |this| {
+                    this.child(compact_menu(
+                        "page-head-host",
+                        "Filter by host",
+                        named("All", &IconName::Plug2, hosts, filter.host.as_ref()),
+                        filter.host.clone(),
+                        |this, v, cx| this.narrow_prs(cx, |filter| filter.host = v),
+                        cx,
+                    ))
+                }),
+        )
+        .child(div().flex_1())
+        .child(match searching {
+            true => div()
+                .w(HEADER_SEARCH_W)
+                .child(self.search_field(cx).small())
+                .into_any_element(),
+            false => Button::new("page-head-search")
+                .ghost()
+                .small()
+                .icon(IconName::Search)
+                .accessibility_label("Search pull requests")
+                .tooltip("Search pull requests")
+                .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
+                .into_any_element(),
+        })
+        .child(self.refresh_button(cx).ghost().small())
+        // Else the title bar behind takes a drag or a double click as its own.
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .into_any_element()
     }
 
     fn view_names(&self) -> Vec<String> {
@@ -317,12 +559,10 @@ impl ListPage {
             None => "Views".to_string(),
         };
         let owner = cx.entity().downgrade();
-        Button::new("page-views")
-            .outline()
-            .xsmall()
+        bar_button("page-views")
             .label(label.clone())
             .accessibility_label(format!("Saved views: {label}"))
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let menu = names.iter().fold(menu, |menu, name| {
                     let (owner, named) = (owner.clone(), name.clone());
                     let checked = selected.as_ref() == Some(name) && !modified;
@@ -542,6 +782,30 @@ pub(super) fn name_error(
     taken.then_some("Another view has this name.")
 }
 
+/// A menu of the header, named by its current choice.
+fn compact_menu<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    spoken: &'static str,
+    offers: Vec<Offer<T>>,
+    now: T,
+    apply: impl Fn(&mut ListPage, T, &mut Context<ListPage>) + Clone + 'static,
+    cx: &mut Context<ListPage>,
+) -> impl IntoElement {
+    let owner = cx.entity().downgrade();
+    let current = offers.iter().find(|(.., value)| *value == now);
+    let label = current.map_or_else(SharedString::default, |(label, ..)| label.clone());
+    Button::new(id)
+        .ghost()
+        .small()
+        .text_color(cx.theme().muted_foreground)
+        .label(label.clone())
+        .dropdown_caret(true)
+        .accessibility_label(format!("{spoken}: {label}"))
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            choose(menu, &owner, &offers, &now, apply.clone())
+        })
+}
+
 fn pr_filter_menu(
     menu: PopupMenu,
     owner: &WeakEntity<ListPage>,
@@ -555,92 +819,127 @@ fn pr_filter_menu(
     ) -> impl Fn(&mut ListPage, T, &mut Context<ListPage>) + Clone + 'static {
         move |this, value, cx| this.narrow_prs(cx, |filter| apply(filter, value))
     }
-    let o = owner.clone();
-    let now = current.review;
-    let menu = menu.submenu("Review", window, cx, move |menu, _, _| {
-        let list = [
-            ("All", None),
-            ("Approved", Some(ReviewFilter::Approved)),
-            ("Changes requested", Some(ReviewFilter::ChangesRequested)),
-            ("Review required", Some(ReviewFilter::ReviewRequired)),
-            ("No reviews", Some(ReviewFilter::None)),
-        ];
-        choose(menu, &o, &options(&list), &now, set(|f, v| f.review = v))
-    });
-    let o = owner.clone();
-    let now = current.checks;
-    let menu = menu.submenu("Checks", window, cx, move |menu, _, _| {
-        let list = [
-            ("All", None),
-            ("Passing", Some(ChecksFilter::Passing)),
-            ("Failing", Some(ChecksFilter::Failing)),
-        ];
-        choose(menu, &o, &options(&list), &now, set(|f, v| f.checks = v))
-    });
-    let o = owner.clone();
-    let now = current.draft;
-    let menu = menu.submenu("Drafts", window, cx, move |menu, _, _| {
-        let list = [
-            ("All", None),
-            ("Drafts only", Some(DraftFilter::Only)),
-            ("Hide drafts", Some(DraftFilter::Hide)),
-        ];
-        choose(menu, &o, &options(&list), &now, set(|f, v| f.draft = v))
-    });
+    let state = pick_one(
+        owner,
+        "State",
+        &STATES,
+        current.state,
+        set(|f, v| f.state = v),
+    );
+    let who = set(|f: &mut PrListFilter, v| f.involvement = v);
+    let who = pick_one(owner, "Involvement", &INVOLVEMENT, current.involvement, who);
+    let menu = who(state(menu, window, cx), window, cx).separator();
     let (o, now, f) = (owner.clone(), current.author.clone(), facets.clone());
-    let menu = menu.submenu("Author", window, cx, move |menu, _, _| {
-        let mut list: Vec<(SharedString, Option<String>)> =
-            std::iter::once((SharedString::from("Anyone"), None))
-                .chain(
-                    f.authors
-                        .iter()
-                        .map(|(name, count)| (counted(name, *count), Some(name.clone()))),
-                )
+    let menu = menu.submenu_with_icon(
+        Some(Icon::new(IconName::UserRound)),
+        said_value("Author", now.as_deref().unwrap_or("Anyone")),
+        window,
+        cx,
+        move |menu, _, _| {
+            let anyone = std::iter::once(("Anyone".into(), IconName::Layers, None));
+            let mut list: Vec<Offer<Option<String>>> = anyone
+                .chain(f.authors.iter().map(|(name, count)| {
+                    (
+                        counted(name, *count),
+                        IconName::UserRound,
+                        Some(name.clone()),
+                    )
+                }))
                 .collect();
-        if let Some(chosen) = &now
-            && !f.authors.iter().any(|(name, _)| name == chosen)
-        {
-            list.push((chosen.clone().into(), now.clone()));
-        }
-        let menu = menu.scrollable(true).max_h(px(320.));
-        choose(menu, &o, &list, &now, set(|f, v| f.author = v))
-    });
+            if let Some(chosen) = &now
+                && !f.authors.iter().any(|(name, _)| name == chosen)
+            {
+                list.push((chosen.clone().into(), IconName::UserRound, now.clone()));
+            }
+            let menu = menu.scrollable(true).max_h(px(320.));
+            choose(menu, &o, &list, &now, set(|f, v| f.author = v))
+        },
+    );
     let (o, now, f) = (owner.clone(), current.labels.clone(), facets.clone());
-    let menu = menu.submenu("Labels", window, cx, move |menu, _, _| {
-        let menu = menu.scrollable(true).max_h(px(320.));
-        if f.labels.is_empty() {
-            return menu.item(PopupMenuItem::new("No labels found").disabled(true));
-        }
-        f.labels.iter().fold(menu, |menu, (name, count)| {
-            let (owner, label) = (o.clone(), name.clone());
-            menu.item(
-                PopupMenuItem::new(counted(name, *count))
-                    .checked(now.contains(name))
-                    .on_click(move |_, _, cx| {
-                        let label = label.clone();
-                        let _ = owner.update(cx, |this, cx| {
-                            this.narrow_prs(cx, |filter| toggle(&mut filter.labels, label));
-                        });
-                    }),
-            )
-        })
-    });
-    let (o, now, f) = (owner.clone(), current.host.clone(), facets.clone());
-    let menu = menu.submenu("Host", window, cx, move |menu, _, _| {
-        let list = named("All", f.hosts.iter().cloned(), now.as_ref());
-        choose(menu, &o, &list, &now, set(|f, v| f.host = v))
-    });
-    let (o, now, f) = (owner.clone(), current.project.clone(), facets.clone());
-    menu.submenu("Project", window, cx, move |menu, _, _| {
-        let list: Vec<(SharedString, Option<String>)> =
-            std::iter::once((SharedString::from("All projects"), None))
-                .chain(
-                    f.projects
-                        .iter()
-                        .map(|(id, name)| (SharedString::from(name.clone()), Some(id.clone()))),
+    let menu = menu.submenu_with_icon(
+        Some(Icon::new(IconName::Tag)),
+        said_list("Labels", &now),
+        window,
+        cx,
+        move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(320.));
+            if f.labels.is_empty() {
+                return menu.item(PopupMenuItem::new("No labels found").disabled(true));
+            }
+            f.labels.iter().fold(menu, |menu, (name, count)| {
+                let (owner, label) = (o.clone(), name.clone());
+                menu.item(
+                    PopupMenuItem::new(counted(name, *count))
+                        .checked(now.contains(name))
+                        .on_click(move |_, _, cx| {
+                            let label = label.clone();
+                            let _ = owner.update(cx, |this, cx| {
+                                this.narrow_prs(cx, |filter| toggle(&mut filter.labels, label));
+                            });
+                        }),
                 )
+            })
+        },
+    );
+    let draft = pick_one(
+        owner,
+        "Draft",
+        &DRAFTS,
+        current.draft,
+        set(|f, v| f.draft = v),
+    );
+    let review = pick_one(
+        owner,
+        "Review",
+        &REVIEWS,
+        current.review,
+        set(|f, v| f.review = v),
+    );
+    let checks = pick_one(
+        owner,
+        "Checks",
+        &CHECKS,
+        current.checks,
+        set(|f, v| f.checks = v),
+    );
+    let menu = checks(review(draft(menu, window, cx), window, cx), window, cx);
+    let menu = if facets.hosts.len() > 1 {
+        let (o, now, f) = (owner.clone(), current.host.clone(), facets.clone());
+        menu.separator().submenu_with_icon(
+            Some(Icon::new(IconName::Plug2)),
+            said_value("Host", now.as_deref().unwrap_or("All")),
+            window,
+            cx,
+            move |menu, _, _| {
+                let list = named(
+                    "All",
+                    &IconName::Plug2,
+                    f.hosts.iter().cloned(),
+                    now.as_ref(),
+                );
+                choose(menu, &o, &list, &now, set(|f, v| f.host = v))
+            },
+        )
+    } else {
+        menu
+    };
+    let (o, now, f) = (owner.clone(), current.project.clone(), facets.clone());
+    let picked = f.projects.iter().find(|(id, _)| Some(id) == now.as_ref());
+    let said = said_value("Project", picked.map_or("All projects", |(_, name)| name));
+    menu.separator().submenu_with_icon(
+        Some(Icon::new(IconName::FolderGit2)),
+        said,
+        window,
+        cx,
+        move |menu, _, _| {
+            let all = std::iter::once(("All projects".into(), IconName::Layers, None));
+            let list: Vec<Offer<Option<String>>> = all
+                .chain(f.projects.iter().map(|(id, name)| {
+                    (name.clone().into(), IconName::FolderGit2, Some(id.clone()))
+                }))
                 .collect();
-        let menu = menu.scrollable(true).max_h(px(320.));
-        choose(menu, &o, &list, &now, set(|f, v| f.project = v))
-    })
+            let menu = menu.scrollable(true).max_h(px(320.));
+            choose(menu, &o, &list, &now, set(|f, v| f.project = v))
+        },
+    )
 }

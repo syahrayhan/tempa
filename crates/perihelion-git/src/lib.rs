@@ -80,10 +80,10 @@ pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
 pub use issues::{
-    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFilter, IssueInfo,
-    IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices, issue_detail,
-    list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
-    parse_gitlab_issue_list,
+    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
+    IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,
+    issue_comment_counts, issue_detail, list_issues, list_issues_in, list_open_issues,
+    parse_github_issue_list, parse_gitlab_issue_list,
 };
 pub use items::{
     ItemRef, alias_refusal, origin_alias_refusal, origin_repo, origin_unsupported, page_repo,

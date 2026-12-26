@@ -2,7 +2,7 @@
 //! project key, and a state change one of the transitions the workflow offers.
 
 use perihelion_git::{
-    Assignee, IssueChoices, IssueComment, IssueFilter, IssueState, NewIssue, Person,
+    Assignee, IssueChoices, IssueComment, IssueFacts, IssueFilter, IssueState, NewIssue, Person,
 };
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ use super::adf;
 use super::http::{Auth, Refused, request};
 use super::{
     TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, Who,
-    text,
+    named, text,
 };
 
 const PAGE: usize = 100;
@@ -46,6 +46,16 @@ impl Site<'_> {
 
 fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     value[key].as_array().into_iter().flatten()
+}
+
+/// Jira writes a zone as `+0700`, where RFC 3339 has `+07:00`.
+fn jira_time(at: &str) -> String {
+    match at.rfind(['+', '-']) {
+        Some(sign) if at.contains('T') && at.is_ascii() && at.len() == sign + 5 => {
+            format!("{}:{}", &at[..sign + 3], &at[sign + 3..])
+        }
+        _ => at.to_owned(),
+    }
 }
 
 pub(super) fn who(site: &Site<'_>) -> Result<Who, String> {
@@ -208,6 +218,15 @@ fn issue_from(site: &str, account: &str, value: &Value) -> TrackerIssue {
             .collect(),
         state: text(&fields["status"], "name"),
         closed: fields["status"]["statusCategory"]["key"] == "done",
+        facts: IssueFacts {
+            author: text(&fields["reporter"], "displayName"),
+            assignees: named(&fields["assignee"]),
+            // The list does not count them, and Jira's labels have no colour.
+            comments: 0,
+            created_at: jira_time(&text(fields, "created")),
+            updated_at: jira_time(&text(fields, "updated")),
+            label_colors: Vec::new(),
+        },
     }
 }
 
@@ -292,7 +311,7 @@ pub(super) fn list(
         let body = json!({
             "jql": jql(projects, state, query, by_key, (assignee.as_deref(), more)),
             "maxResults": limit.min(PAGE),
-            "fields": ["summary", "status", "labels"],
+            "fields": ["summary", "status", "labels", "reporter", "assignee", "created", "updated"],
         });
         site.request("POST", "/rest/api/3/search/jql", Some(&body))
     };
@@ -342,7 +361,7 @@ fn detail_from(
                 id: text(comment, "id"),
                 author,
                 body: adf::to_markdown(&comment["body"]),
-                at: text(comment, "created"),
+                at: jira_time(&text(comment, "created")),
             }
         })
         .collect();
@@ -474,6 +493,17 @@ mod tests {
         assert_eq!(detail.comments[0].author, "Kim");
         assert_eq!(detail.comments[1].author, "Sam (internal note)");
         assert_eq!(detail.comments[1].body, "newer");
+    }
+
+    #[test]
+    fn a_time_reads_as_the_standard_writes_it() {
+        assert_eq!(
+            jira_time("2026-02-02T10:00:00.000+0700"),
+            "2026-02-02T10:00:00.000+07:00"
+        );
+        for kept in ["", "2026-02-02", "2026-02-02T10:00:00Z"] {
+            assert_eq!(jira_time(kept), kept);
+        }
     }
 
     #[test]

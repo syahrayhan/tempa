@@ -365,12 +365,24 @@ fn list(state: &str) -> Value {
 }
 
 fn issues() -> Value {
-    let issue = |number: u64, title: &str, label: &str| {
-        json!({"number": number, "title": title, "url": URL, "body": "",
-            "labels": [{"name": label}]})
+    let issue = |number: u64, title: &str, label: &str, color: &str| {
+        json!({"number": number, "title": title, "url": URL, "body": "", "state": "OPEN",
+            "author": {"login": "dee"}, "assignees": [{"login": "ana"}],
+            "createdAt": "2026-12-20T08:00:00Z", "updatedAt": "2026-12-25T06:00:00Z",
+            "labels": [{"name": label, "color": color}]})
     };
     json!([
-        issue(130, "Notes are lost when the tab is closed offline", "bug"),
-        issue(122, "Search should find text in titles", "enhancement"),
+        issue(
+            130,
+            "Notes are lost when the tab is closed offline",
+            "bug",
+            "d73a4a"
+        ),
+        issue(
+            122,
+            "Search should find text in titles",
+            "enhancement",
+            "a2eeef"
+        ),
     ])
 }

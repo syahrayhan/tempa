@@ -18,7 +18,7 @@ use perihelion_core::ProjectId;
 use perihelion_engine::TrackerKind;
 use perihelion_git::{IssueChoices, NewIssue, RepoId};
 
-use super::{PrView, PrViewEvent, error_text, host_supported};
+use super::{IssueKey, PrLayout, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
 
 /// Where a new issue can go.
@@ -41,12 +41,6 @@ impl Target {
             Self::Tracker { kind, scope, .. } => format!("{} {scope}", kind.name()),
         }
     }
-}
-
-/// The page it was filed on, to open.
-enum Filed {
-    Repository(RepoId, u64),
-    Tracker(String, String),
 }
 
 pub(super) struct Form {
@@ -266,7 +260,7 @@ impl PrView {
                     match target {
                         Target::Repository(repo) => {
                             perihelion_git::create_issue(&dir, &repo, &issue)
-                                .map(|made| Filed::Repository(repo, made.number))
+                                .map(|made| IssueKey::Repository(repo, made.number))
                                 .map_err(error_text)
                         }
                         Target::Tracker {
@@ -276,7 +270,7 @@ impl PrView {
                             ..
                         } => engine
                             .create_tracker_issue(&project, &account, &scope, &issue)
-                            .map(|made| Filed::Tracker(account, made.key))
+                            .map(|made| IssueKey::Tracker(account, made.key))
                             .map_err(|error| error.to_string()),
                     }
                 })
@@ -286,12 +280,13 @@ impl PrView {
                     Ok(filed) => {
                         let shown = this.new_issue.take().is_some_and(|form| form.shown);
                         cx.emit(PrViewEvent::IssuesChanged);
+                        cx.emit(PrViewEvent::IssueFiled(filed.clone()));
                         // Left for another issue meanwhile, the reader stays there.
                         match filed {
-                            Filed::Repository(repo, number) if shown => {
+                            IssueKey::Repository(repo, number) if shown => {
                                 this.show_issue(Some(repo), number, window, cx)
                             }
-                            Filed::Tracker(account, key) if shown => {
+                            IssueKey::Tracker(account, key) if shown => {
                                 this.show_tracker_issue(account, key, window, cx)
                             }
                             _ => {}
@@ -501,6 +496,10 @@ impl PrView {
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.new_issue = None;
+                                    // Its tab goes with it.
+                                    if this.layout == PrLayout::Page {
+                                        cx.emit(PrViewEvent::Close);
+                                    }
                                     cx.notify();
                                 })),
                         ),

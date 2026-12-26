@@ -8,50 +8,50 @@
 
 mod filters;
 mod issues;
+mod panel;
+mod rows;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     input::{InputEvent, InputState},
-    list::ListItem,
-    resizable::{h_resizable, resizable_panel},
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, MouseMoveEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{
     Engine, IssueListFilter, PageSource, PrEntry, PrGroup, PrListFilter, PrListSort,
     SavedIssueView, SavedPrView, Viewers, choose_merge_method, group_prs, partial_matches,
 };
-use perihelion_git::{
-    IssueChoices, IssueInfo, PrAction, PrHost, PullRequestInfo, RepoId, StackPlace,
-};
+use perihelion_git::{IssueChoices, IssueInfo, PrAction, PrHost, RepoId, StackPlace};
 
 use super::confirm::{ARMED_FOR, Confirm};
 use super::create::CLI_HINT;
-use super::{PrLayout, PrView, PrViewEvent, age, error_text, open_link};
+use super::{PrLayout, PrView, PrViewEvent, error_text, open_link};
 use crate::motion::Button;
 use crate::theme;
 
 pub(crate) use issues::IssueKey;
 use issues::{IssueEntry, IssueSource};
+pub(crate) use panel::PanelState;
+use panel::{Opened, Tab};
 
 /// How many pull requests each repository is first asked for; "Load more" adds as many.
 const PR_PAGE: usize = 30;
@@ -59,6 +59,8 @@ const PR_PAGE: usize = 30;
 const ISSUE_PAGE: usize = 50;
 /// Programs running at once for one host.
 const LANES: usize = 3;
+/// A search is sent when nothing was typed for this long.
+const TYPING_RESTS: Duration = Duration::from_millis(400);
 
 /// Which of the two pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,8 +88,6 @@ impl PageKind {
 /// What a page asks of its owner. Each names the project it is about.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
-    /// The user asked to leave the page.
-    Close,
     /// A pull request was checked out into `folder`.
     CheckedOut(PathBuf),
     /// Text for the composer of a chat of `project`, working in `folder`. Never sent.
@@ -196,17 +196,25 @@ impl Lane {
 /// One line of the list, by what it shows: a change here is what has to be measured again.
 #[derive(Clone, Debug, PartialEq)]
 enum Line {
+    /// The search, sorts and filters, which scroll with the rows.
+    Bar,
+    Problems,
     Group(String, usize),
     PullRequest {
         of: String,
         number: u64,
-        /// It has the line of review, check and label marks.
-        marked: bool,
     },
     Issue {
         name: String,
     },
+    /// Rows still being read, when there are none yet.
+    Ghosts,
+    Empty {
+        narrowed: bool,
+    },
     More,
+    /// The room under the last line.
+    End,
 }
 
 /// A line and the place of its row: in the rows read, and among the rows of the list.
@@ -244,6 +252,12 @@ fn quick_actions(state: &str, draft: bool) -> &'static [Quick] {
         _ if draft => &[Quick::Close, Quick::Ready],
         _ => &[Quick::Close, Quick::Merge],
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Spans {
+    hosts: bool,
+    places: bool,
 }
 
 /// What a read of one repository gave.
@@ -328,12 +342,23 @@ pub struct ListPage {
 
     /// Headings folded shut.
     folded: HashSet<String>,
-    selected: Option<(RepoId, u64)>,
-    selected_issue: Option<IssueKey>,
+    /// What was opened from the list, in order, and which of them is on show.
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    strip: ScrollHandle,
+    /// Read by the workspace, which draws the panel.
+    pub(crate) panel: Rc<Cell<PanelState>>,
     detail: Option<Detail>,
     /// Views that were left with something typed or running.
     parked: Vec<Detail>,
-    new_issue: bool,
+    /// The list's own width, as last drawn.
+    width: Pixels,
+    /// The bar is scrolled away, so the header has the search and the filters used most.
+    condensed: bool,
+    /// Whether the rows come from several hosts or places, so that each says its own.
+    spans: Spans,
+    /// The search typed last, sent once the typing rests.
+    typing: Task<()>,
 
     /// The rows of the list, in order.
     shown: Vec<usize>,
@@ -420,10 +445,12 @@ impl ListPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(match kind {
-                PageKind::PullRequests => "Search pull requests",
-                PageKind::Issues => "Search issues",
-            })
+            InputState::new(window, cx)
+                .clean_on_escape()
+                .placeholder(match kind {
+                    PageKind::PullRequests => "Search pull requests, or label:bug",
+                    PageKind::Issues => "Search issues",
+                })
         });
         let name = cx.new(|cx| {
             InputState::new(window, cx).placeholder(match kind {
@@ -432,9 +459,17 @@ impl ListPage {
             })
         });
         let _search = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let query = search.read(cx).value().trim().to_string();
-                this.search_for(query, cx);
+            let query = search.read(cx).value().trim().to_string();
+            match event {
+                InputEvent::PressEnter { .. } => this.search_for(query, cx),
+                InputEvent::Change => {
+                    this.typing = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(TYPING_RESTS).await;
+                        let _ = this.update(cx, |this, cx| this.search_for(query, cx));
+                    });
+                }
+                // The search in the header closes when it is left.
+                InputEvent::Blur | InputEvent::Focus => cx.notify(),
             }
         });
         let settings = engine.settings().unwrap_or_default();
@@ -479,11 +514,16 @@ impl ListPage {
             revision: 0,
             _lanes: Vec::new(),
             folded: HashSet::new(),
-            selected: None,
-            selected_issue: None,
+            tabs: Vec::new(),
+            active: None,
+            strip: ScrollHandle::new(),
+            panel: Rc::default(),
             detail: None,
             parked: Vec::new(),
-            new_issue: false,
+            width: px(0.),
+            condensed: false,
+            spans: Spans::default(),
+            typing: Task::ready(()),
             shown: Vec::new(),
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -875,11 +915,7 @@ impl ListPage {
             .map(|(repo, _)| repo.clone())
             .collect();
         // A link may have opened an item of another listed repository in this column.
-        let picked = match (self.kind, &self.selected, &self.selected_issue) {
-            (PageKind::PullRequests, Some((repo, _)), _)
-            | (PageKind::Issues, _, Some(IssueKey::Repository(repo, _))) => Some(key(repo)),
-            _ => None,
-        };
+        let picked = self.active_tab().and_then(Tab::repository).map(key);
         repos.extend(
             picked
                 .filter(|repo| shown && self.found_in.contains_key(repo) && !repos.contains(repo)),
@@ -938,7 +974,18 @@ impl ListPage {
         }
     }
 
+    fn query(&self) -> &str {
+        match self.kind {
+            PageKind::PullRequests => &self.pr_filter.query,
+            PageKind::Issues => &self.issue_filter.query,
+        }
+    }
+
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
+        self.typing = Task::ready(());
+        if query == self.query() {
+            return;
+        }
         match self.kind {
             PageKind::PullRequests => self.narrow_prs(cx, |filter| filter.query = query),
             PageKind::Issues => self.narrow_issues(cx, |filter| filter.query = query),
@@ -982,6 +1029,23 @@ impl ListPage {
             .update(cx, |input, cx| input.set_value(query, window, cx));
     }
 
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_search(String::new(), window, cx);
+        self.search_for(String::new(), cx);
+    }
+
+    /// Puts the caret in the search, where it is on screen.
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.condensed {
+            self.list.scroll_to(ListOffset::default());
+        }
+        self.search.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
     fn load_more(&mut self, cx: &mut Context<Self>) {
         self.limit += match self.kind {
             PageKind::PullRequests => PR_PAGE,
@@ -999,7 +1063,6 @@ impl ListPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PrView> {
-        self.new_issue = false;
         if let Some(detail) = &self.detail
             && detail.source == *source
         {
@@ -1014,7 +1077,7 @@ impl ListPage {
             None => {
                 let (engine, folder) = (self.engine.clone(), source.folder.clone());
                 let view = cx.new(|cx| PrView::new(engine, folder, PrLayout::Page, window, cx));
-                let _events = cx.subscribe(&view, Self::column_event);
+                let _events = cx.subscribe_in(&view, window, Self::column_event);
                 Detail {
                     source: source.clone(),
                     view,
@@ -1031,10 +1094,16 @@ impl ListPage {
         view
     }
 
-    fn column_event(&mut self, view: Entity<PrView>, event: &PrViewEvent, cx: &mut Context<Self>) {
+    fn column_event(
+        &mut self,
+        view: &Entity<PrView>,
+        event: &PrViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(source) = self
             .columns()
-            .find(|detail| detail.view == view)
+            .find(|detail| detail.view == *view)
             .map(|detail| detail.source.clone())
         else {
             return;
@@ -1042,7 +1111,7 @@ impl ListPage {
         let shown = self
             .detail
             .as_ref()
-            .is_some_and(|detail| detail.view == view);
+            .is_some_and(|detail| detail.view == *view);
         let project = source.project.clone();
         match event.clone() {
             PrViewEvent::CheckedOut(_) => cx.emit(PageEvent::CheckedOut(source.folder)),
@@ -1071,7 +1140,8 @@ impl ListPage {
                 self.reread_after(&source, shown, cx);
                 cx.emit(PageEvent::Changed);
             }
-            PrViewEvent::Close => cx.emit(PageEvent::Close),
+            PrViewEvent::IssueFiled(issue) => self.filed(&source, issue, cx),
+            PrViewEvent::Close => self.close_active_tab(window, cx),
             // The page offers none of these: it has no chat of its own.
             PrViewEvent::SetAutoFix(_)
             | PrViewEvent::FixChecks
@@ -1093,11 +1163,7 @@ impl ListPage {
             entry.repo.clone(),
             entry.row.info.number,
         );
-        self.selected = Some((repo.clone(), number));
-        self.column(&source, window, cx).update(cx, |view, cx| {
-            view.show_of(Some(repo), number, cx);
-        });
-        cx.notify();
+        self.open_tab(source, Opened::PullRequest(repo, number), window, cx);
     }
 
     // --- closing several ---
@@ -1369,58 +1435,60 @@ impl ListPage {
 
     // --- drawing ---
 
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        theme::layout::panel_header(cx)
-            .child(
-                Button::new("page-back")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ArrowLeft)
-                    .accessibility_label("Back to chat")
-                    .tooltip("Back to chat")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Close))),
-            )
-            .child(div().text_sm().font_medium().child(self.kind.title()))
-            .child(div().flex_1())
-            .child(
-                Button::new("page-refresh")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RefreshCw)
-                    .label("Refresh")
-                    .accessibility_label(format!("Refresh {}", self.kind.noun()))
-                    .loading(self.pending > 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .into_any_element()
-    }
-
     /// What could not be read, each by its name, above whatever could.
-    fn render_problems(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_problems(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = theme::palette(cx);
         // With nothing to list, the list's own place says why.
         let listed = !self.unreadable() && !self.problems.is_empty();
-        if !listed && self.notice.is_none() {
-            return None;
-        }
-        let danger = cx.theme().danger;
         let lines = self
             .notice
             .clone()
             .into_iter()
             .chain(listed.then(|| self.problem_lines()).into_iter().flatten())
-            .map(|line: SharedString| div().text_xs().text_color(danger).child(line));
-        Some(
-            v_flex()
-                .id("page-problems")
-                .flex_none()
-                .max_h(px(96.))
-                .overflow_y_scroll()
-                .px_3()
-                .py_1p5()
-                .gap_1()
-                .children(lines)
-                .into_any_element(),
-        )
+            .map(|line: SharedString| div().child(line));
+        h_flex()
+            .w_full()
+            .mb_3()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_start()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(palette.warning.opacity(0.32))
+            .bg(palette.warning.opacity(0.04))
+            .text_xs()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(14.))
+                    .mt(px(1.))
+                    .text_color(palette.warning),
+            )
+            .child(
+                v_flex()
+                    .id("page-problems")
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(lines),
+            )
+            .when(listed, |this| {
+                this.child(
+                    Button::new("page-retry")
+                        .outline()
+                        .xsmall()
+                        .label("Retry")
+                        .disabled(self.pending > 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn has_problems(&self) -> bool {
+        self.notice.is_some() || (!self.unreadable() && !self.problems.is_empty())
     }
 
     fn problem_lines(&self) -> impl Iterator<Item = SharedString> {
@@ -1438,87 +1506,6 @@ impl ListPage {
         empty && self.pending == 0 && !self.read_any && !self.problems.is_empty()
     }
 
-    /// A spinner while the first rows are read, else why the list is empty.
-    fn render_empty(&self, narrowed: bool, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let text: SharedString = if self.pending > 0 {
-            format!("Loading {}\u{2026}", self.kind.noun()).into()
-        } else if self.sources.is_empty() {
-            format!(
-                "No projects in this workspace. Add a project, and the {} from its repository \
-                 appear here.",
-                self.kind.noun()
-            )
-            .into()
-        } else if self.unreadable() {
-            std::iter::once(format!("Couldn't read {}.", self.kind.noun()).into())
-                .chain(self.problem_lines())
-                .collect::<Vec<SharedString>>()
-                .join("\n")
-                .into()
-        } else if narrowed {
-            "Nothing under these filters".into()
-        } else {
-            format!(
-                "No {noun}. The {noun} of every project in this workspace appear here.",
-                noun = self.kind.noun()
-            )
-            .into()
-        };
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .px_4()
-            .when(self.pending > 0, |this| this.child(Spinner::new()))
-            .child(div().text_sm().text_center().text_color(muted).child(text))
-            .into_any_element()
-    }
-
-    fn group_header(&self, label: String, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let folded = self.folded.contains(&label);
-        let name = label.clone();
-        ListItem::new(SharedString::from(format!("page-group:{label}")))
-            .px_3()
-            .py_1p5()
-            .accessibility_label(format!("{label}, {count}"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.folded.remove(&name) {
-                    this.folded.insert(name.clone());
-                }
-                cx.notify();
-            }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .text_xs()
-                    .font_medium()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label)
-                    .child(count.to_string())
-                    .child(div().flex_1())
-                    .child(if folded { "\u{203a}" } else { "\u{2304}" }),
-            )
-            .into_any_element()
-    }
-
-    fn more_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .w_full()
-            .justify_center()
-            .py_2()
-            .child(
-                Button::new("page-more")
-                    .outline()
-                    .xsmall()
-                    .label(format!("Load more {}", self.kind.noun()))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-            )
-            .into_any_element()
-    }
-
     /// The groups of the pull requests on screen.
     pub(super) fn pr_groups(&self) -> Vec<PrGroup> {
         // Rows their host has not searched are narrowed here meanwhile.
@@ -1534,15 +1521,23 @@ impl ListPage {
             .filter(|group| !self.folded.contains(group.label))
             .flat_map(|group| group.rows.iter().copied())
             .collect();
-        if groups.is_empty() {
-            let narrowed = self.pr_filter
-                != PrListFilter {
-                    sort: self.pr_filter.sort,
-                    ..PrListFilter::default()
-                };
-            return self.render_empty(narrowed, cx);
-        }
+        let repos = groups.iter().flat_map(|group| &group.rows);
+        let repos: HashSet<&RepoId> = repos.map(|&at| &self.prs[at].repo).collect();
+        let hosts: HashSet<&str> = repos.iter().map(|repo| repo.domain.as_str()).collect();
+        self.spans = Spans {
+            hosts: hosts.len() > 1,
+            places: repos.len() > 1,
+        };
         let mut lines = Vec::new();
+        if groups.is_empty() {
+            lines.push(self.no_rows(
+                self.pr_filter
+                    != PrListFilter {
+                        sort: self.pr_filter.sort,
+                        ..PrListFilter::default()
+                    },
+            ));
+        }
         let mut row = 0;
         for group in groups {
             if !group.label.is_empty() {
@@ -1559,7 +1554,6 @@ impl ListPage {
                 let line = Line::PullRequest {
                     of: key(&entry.repo),
                     number: entry.row.info.number,
-                    marked: !self.marks(entry).is_empty(),
                 };
                 lines.push(Placed { line, at, row });
                 row += 1;
@@ -1593,11 +1587,33 @@ impl ListPage {
             .into_any_element()
     }
 
-    /// The list of `lines`, with "Load more" under them when there is more.
-    fn list_of(&mut self, mut lines: Vec<Placed>, cx: &mut Context<Self>) -> AnyElement {
-        if self.more && self.pending == 0 {
+    /// What stands in place of the rows when there are none.
+    fn no_rows(&self, narrowed: bool) -> Placed {
+        Placed::other(match self.pending {
+            0 => Line::Empty { narrowed },
+            _ => Line::Ghosts,
+        })
+    }
+
+    /// The list of `rows` under the bar, with "Load more" under them when there is more.
+    fn list_of(&mut self, rows: Vec<Placed>, cx: &mut Context<Self>) -> AnyElement {
+        let mut lines = vec![Placed::other(Line::Bar)];
+        if self.has_problems() {
+            lines.push(Placed::other(Line::Problems));
+        }
+        let some = rows
+            .iter()
+            .any(|placed| !matches!(placed.line, Line::Ghosts | Line::Empty { .. }));
+        lines.extend(rows);
+        // Another page of rows was asked for, or can be.
+        let base = match self.kind {
+            PageKind::PullRequests => PR_PAGE,
+            PageKind::Issues => ISSUE_PAGE,
+        };
+        if some && (self.more || (self.pending > 0 && self.limit > base)) {
             lines.push(Placed::other(Line::More));
         }
+        lines.push(Placed::other(Line::End));
         // Only what changed is measured again, so the reader stays where they were.
         let same = |(a, b): &(&Placed, &Placed)| a.line == b.line;
         let start = self.lines.iter().zip(&lines).take_while(same).count();
@@ -1628,156 +1644,45 @@ impl ListPage {
         let Some(Placed { line, at, row }) = self.lines.get(ix).cloned() else {
             return div().into_any_element();
         };
-        match line {
+        let is_row = |line: &Line| matches!(line, Line::PullRequest { .. } | Line::Issue { .. });
+        let above = ix.checked_sub(1).map(|above| &self.lines[above].line);
+        // A line between two rows; a heading has its own room above.
+        let ruled = is_row(&line) && above.is_some_and(is_row);
+        let spaced = matches!(line, Line::Group(..)) && above.is_some_and(is_row);
+        let content = match line {
+            Line::Bar => match self.kind {
+                PageKind::PullRequests => self.pr_bar(cx),
+                PageKind::Issues => self.issue_bar(cx),
+            },
+            Line::Problems => self.render_problems(cx),
             Line::Group(label, count) => self.group_header(label, count, cx),
             Line::PullRequest { .. } => self.pr_row(at, row, cx),
             Line::Issue { .. } => self.issue_row(at, row, cx),
+            Line::Ghosts => self.ghosts(cx),
+            Line::Empty { narrowed } => self.empty_state(narrowed, cx),
             Line::More => self.more_button(cx),
-        }
-    }
-
-    /// What is said of a row under its title: state, review, checks, stack and labels.
-    fn marks(&self, entry: &PrEntry) -> Vec<String> {
-        let row = &entry.row;
-        let state = row.info.state.as_str();
-        let open = state == "OPEN";
-        let mut marks: Vec<String> = Vec::new();
-        match state {
-            "MERGED" => marks.push("Merged".into()),
-            "CLOSED" => marks.push("Closed".into()),
-            _ => {}
-        }
-        if row.info.is_draft && open {
-            marks.push("Draft".into());
-        }
-        if row.conflicting && open {
-            marks.push("Conflicts".into());
-        }
-        marks.extend(match row.review {
-            Some(perihelion_git::ReviewDecision::Approved) => Some("Approved".into()),
-            Some(perihelion_git::ReviewDecision::ChangesRequested) => {
-                Some("Changes requested".into())
-            }
-            Some(perihelion_git::ReviewDecision::ReviewRequired) => Some("Review required".into()),
-            None => None,
-        });
-        marks.extend(match row.checks {
-            Some(perihelion_git::ChecksState::Passing) => Some("Checks passing".into()),
-            Some(perihelion_git::ChecksState::Failing) => Some("Checks failing".into()),
-            Some(perihelion_git::ChecksState::Pending) => Some("Checks running".into()),
-            None => None,
-        });
-        if let Some(place) = self.places.get(&(key(&entry.repo), row.info.number)) {
-            marks.push(format!("Stack {}/{}", place.position, place.size));
-        }
-        marks.extend(row.labels.iter().map(|(name, _)| name.clone()));
-        marks
-    }
-
-    fn pr_row(&self, at: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
-        let entry = &self.prs[at];
-        let palette = theme::palette(cx);
-        let muted = cx.theme().muted_foreground;
-        let mono = cx.theme().mono_font_family.clone();
-        let row = &entry.row;
-        let number = row.info.number;
-        let PullRequestInfo {
-            title,
-            state,
-            is_draft,
-            head_branch,
-            base_branch,
-            ..
-        } = &row.info;
-        let swept = self.swept(&entry.repo, number);
-        let selected = swept
-            || self
-                .selected
-                .as_ref()
-                .is_some_and(|(repo, shown)| entry.is(repo, *shown));
-        let actions: Vec<AnyElement> = quick_actions(state, *is_draft)
-            .iter()
-            .filter_map(|&quick| self.quick_button(at, line, quick, swept, cx))
-            .collect();
-        let marks = self.marks(entry);
-        let when = age(&row.updated_at);
-        let facts = [
-            entry.source.project_name.as_str(),
-            entry.repo.path.as_str(),
-            row.author.as_str(),
-            when.as_str(),
-        ]
-        .into_iter()
-        .filter(|fact| !fact.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-        let item = ListItem::new(SharedString::from(format!(
-            "pr-row:{}#{number}",
-            key(&entry.repo)
-        )))
-        .selected(selected)
-        .px_3p5()
-        .py_2p5()
-        .w_full()
-        .min_w_0()
-        .accessibility_label(format!("#{number} {title}, {}", entry.repo.path))
-        .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))
-        .child(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .text_color(muted)
-                                .child(format!("#{number}")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .truncate()
-                                .child(title.clone()),
-                        ),
-                )
-                .child(div().text_xs().truncate().text_color(muted).child(facts))
-                .child(
-                    div()
-                        .text_xs()
-                        .truncate()
-                        .font_family(mono)
-                        .text_color(muted)
-                        .child(format!("{head_branch} \u{2192} {base_branch}")),
-                )
-                .when(!marks.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(palette.text_secondary)
-                            .child(marks.join(" \u{b7} ")),
-                    )
-                }),
-        );
+            Line::End => div().h(px(48.)).into_any_element(),
+        };
+        // T3 Code's page: a column in the middle, which scrolls whole.
         h_flex()
-            .id(("page-row-line", line))
             .w_full()
-            .min_w_0()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_sweep(line, cx)))
-            .child(div().flex_1().min_w_0().child(item))
-            .children(actions)
+            .justify_center()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(rows::COLUMN_W))
+                    .px_6()
+                    .when(ruled, |this| {
+                        this.child(div().w_full().h(px(1.)).bg(cx.theme().border.opacity(0.6)))
+                    })
+                    .when(spaced, |this| {
+                        this.pt(px(match self.kind {
+                            PageKind::PullRequests => 12.,
+                            PageKind::Issues => 24.,
+                        }))
+                    })
+                    .child(content),
+            )
             .into_any_element()
     }
 
@@ -1866,27 +1771,6 @@ impl ListPage {
             )
             .into_any_element()
     }
-
-    fn render_column(&self, cx: &mut Context<Self>) -> AnyElement {
-        let picked = match self.kind {
-            PageKind::PullRequests => self.selected.is_some(),
-            PageKind::Issues => self.selected_issue.is_some() || self.new_issue,
-        };
-        match &self.detail {
-            Some(detail) if picked => detail.view.clone().into_any_element(),
-            _ => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(match self.kind {
-                    PageKind::PullRequests => "Select a pull request",
-                    PageKind::Issues => "Select an issue",
-                })
-                .into_any_element(),
-        }
-    }
 }
 
 /// Opens `url` in the browser.
@@ -1897,44 +1781,30 @@ fn open_in_browser(url: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + '
 
 impl Render for ListPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_view(cx);
         let rows = match self.kind {
             PageKind::PullRequests => self.render_pr_rows(cx),
             PageKind::Issues => self.render_issue_rows(cx),
         };
-        let filters = match self.kind {
-            PageKind::PullRequests => self.pr_bar(cx),
-            PageKind::Issues => self.issue_bar(cx),
-        };
-        let list = v_flex()
-            .size_full()
-            .min_h_0()
-            .child(filters)
-            .children(self.render_problems(cx))
-            .child(div().flex_1().min_h_0().child(rows));
-        let column = self.render_column(cx);
-        v_flex()
+        let page = cx.weak_entity();
+        div()
             .id("list-page")
             .size_full()
             .min_w_0()
             .min_h_0()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.render_header(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("page-panes")
-                        .child(
-                            resizable_panel()
-                                .size(px(360.))
-                                .size_range(px(260.)..px(560.))
-                                .child(list),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(360.)..px(4000.))
-                                .child(column),
-                        ),
-                ),
-            )
+            .child(rows)
+            .on_prepaint(move |bounds, _, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    let scrolled = page.list.logical_scroll_top().item_ix > 0;
+                    let condensed = scrolled && page.kind == PageKind::PullRequests;
+                    if page.width != bounds.size.width || page.condensed != condensed {
+                        page.width = bounds.size.width;
+                        page.condensed = condensed;
+                        cx.notify();
+                    }
+                });
+            })
     }
 }

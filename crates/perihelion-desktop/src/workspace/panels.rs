@@ -181,7 +181,7 @@ impl Workspace {
                     }
                     PrViewEvent::AddToChat(text) => this.add_to_composer(text, window, cx),
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
-                    PrViewEvent::OpenPage => {}
+                    PrViewEvent::OpenPage | PrViewEvent::IssueFiled(_) => {}
                     PrViewEvent::Changed(_) | PrViewEvent::IssuesChanged => {
                         this.refresh_side_data(cx)
                     }
@@ -344,6 +344,10 @@ impl Workspace {
     }
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The lists have no terminal, as in T3 Code.
+        if self.page_panel().is_some() {
+            return;
+        }
         if self.terminal_open && !self.chat_covered(window) {
             self.terminal_open = false;
             self.focus_content(window, cx);

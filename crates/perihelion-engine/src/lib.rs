@@ -169,7 +169,9 @@ pub use mcp_import::FoundMcpServer;
 pub use outside_agents::{
     AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
 };
-pub use pages::{PageSource, PrEntry, PrGroup, Viewers, group_prs, partial_matches};
+pub use pages::{
+    PageSource, PrEntry, PrGroup, Viewers, group_prs, partial_matches, review_requested, says,
+};
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{

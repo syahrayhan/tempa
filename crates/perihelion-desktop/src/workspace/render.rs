@@ -1493,8 +1493,7 @@ impl Render for Workspace {
                 None => self.render_chat(open, cx),
             },
         };
-        let terminal = self
-            .terminal_open
+        let terminal = (self.terminal_open && self.page_panel().is_none())
             .then(|| self.render_terminal(cx))
             .flatten();
         // The panel is a column beside the chat, takes the chat's place, or
@@ -1525,6 +1524,7 @@ impl Render for Workspace {
         let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
+        let dock_first_w = self.place_dock(dock_max_w, window, cx);
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
         let sidebar = v_flex()
             .size_full()
@@ -1682,7 +1682,9 @@ impl Render for Workspace {
                 this.surface_key(Surface::Browser, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
-                if this.idle_focus(window) && this.panel == Panel::Chat && this.palette.is_none() {
+                let page = this.shown_page().is_some() && this.panel != Panel::Settings;
+                let chat = this.panel == Panel::Chat && this.idle_focus(window);
+                if (page || chat) && this.palette.is_none() {
                     this.open_thread_find(window, cx);
                 } else {
                     cx.propagate();
@@ -1781,7 +1783,7 @@ impl Render for Workspace {
                                 columns.child(
                                     resizable_panel()
                                         .visible(right_dock.is_some())
-                                        .size(theme::layout::right_dock_w().min(dock_max_w))
+                                        .size(dock_first_w)
                                         .fixed()
                                         .size_range(theme::layout::right_dock_min_w()..dock_max_w)
                                         .children(right_dock.map(|body| {

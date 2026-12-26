@@ -1,45 +1,48 @@
 //! The "Issues" page's rows and filters, over the repositories and connected trackers of
 //! every project.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
-    button::ButtonVariants as _,
-    h_flex,
-    input::Input,
-    list::ListItem,
+    Icon,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-    v_flex,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, WeakEntity, Window, div, px,
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{IssueListFilter, IssueWho, PageSource, PrListState, TrackerIssue};
-use perihelion_git::{Assignee, IssueInfo, IssueState, ItemRef, Mine, PrHost, RepoId};
+use perihelion_git::{Assignee, IssueFacts, IssueInfo, IssueState, ItemRef, Mine, PrHost, RepoId};
 
-use super::filters::{choose, named, options, toggle};
-use super::{Lane, Line, ListPage, PageEvent, Placed, key, open_in_browser};
-use crate::motion::Button;
-use crate::pr_view::error_text;
+use super::filters::{
+    Choice, SEARCH_ALONE_W, bar_button, choose, filters_button, named, options, pick_one,
+    said_list, said_value, sort_button, toggle,
+};
+use super::panel::Opened;
+use super::rows::{host_icon, host_name};
+use super::{Lane, Line, ListPage, PageEvent, Placed, Spans, key};
+use crate::pr_view::{error_text, moment};
 
-const STATES: [(&str, &str, PrListState); 3] = [
-    ("issue-state-all", "All", PrListState::All),
-    ("issue-state-open", "Open", PrListState::Open),
-    ("issue-state-closed", "Closed", PrListState::Closed),
+const STATES: [Choice<PrListState>; 3] = [
+    ("All", IconName::Layers, PrListState::All),
+    ("Open", IconName::CircleDot, PrListState::Open),
+    ("Closed", IconName::CircleCheck, PrListState::Closed),
 ];
 
-const WHO: [(&str, &str, IssueWho); 4] = [
-    ("issue-who-all", "All", IssueWho::All),
-    ("issue-who-assigned", "Assigned", IssueWho::Assigned),
-    ("issue-who-authored", "Authored", IssueWho::Authored),
-    ("issue-who-mentioned", "Mentioned", IssueWho::Mentioned),
+const WHO: [Choice<IssueWho>; 4] = [
+    ("All", IconName::Layers, IssueWho::All),
+    ("Assigned", IconName::UserRound, IssueWho::Assigned),
+    ("Authored", IconName::PenLine, IssueWho::Authored),
+    ("Mentioned", IconName::AtSign, IssueWho::Mentioned),
 ];
 
-const SORTS: [(&str, bool); 2] = [("Recently updated", false), ("Newest", true)];
+const SORTS: [Choice<bool>; 2] = [
+    ("Recently updated", IconName::Clock, false),
+    ("Newest", IconName::CalendarArrowDown, true),
+];
 
 /// Where a listed issue lives.
 #[derive(Clone, Debug)]
@@ -57,7 +60,7 @@ pub(super) struct IssueEntry {
 
 /// Names one issue among every project's.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum IssueKey {
+pub enum IssueKey {
     Repository(RepoId, u64),
     Tracker(String, String),
 }
@@ -95,20 +98,37 @@ impl IssueEntry {
     }
 
     /// Names its row in the list.
-    fn row_name(&self) -> String {
+    pub(super) fn row_name(&self) -> String {
         match &self.of {
             IssueSource::Repository(repo, issue) => format!("{}#{}", repo.slug(), issue.number),
             IssueSource::Tracker(issue) => format!("{}:{}", self.group(), issue.key),
         }
     }
 
-    /// The heading it goes under.
+    /// The heading it goes under: the tracker and its server, as in T3 Code.
     fn group(&self) -> String {
+        format!("{} \u{b7} {}", self.tracker(), self.host())
+    }
+
+    fn tracker(&self) -> &'static str {
         match &self.of {
-            IssueSource::Repository(repo, _) => repo.path.clone(),
-            IssueSource::Tracker(issue) => {
-                format!("{} \u{b7} {}", issue.kind.name(), self.source.project_name)
-            }
+            IssueSource::Repository(repo, _) => host_name(repo.host),
+            IssueSource::Tracker(issue) => issue.kind.name(),
+        }
+    }
+
+    /// The repository, or the project whose tracker it is in.
+    pub(super) fn place(&self) -> &str {
+        match &self.of {
+            IssueSource::Repository(repo, _) => &repo.path,
+            IssueSource::Tracker(_) => &self.source.project_name,
+        }
+    }
+
+    fn facts(&self) -> &IssueFacts {
+        match &self.of {
+            IssueSource::Repository(_, issue) => &issue.facts,
+            IssueSource::Tracker(issue) => &issue.facts,
         }
     }
 }
@@ -163,8 +183,20 @@ impl ListPage {
         let found = lane
             .run(cx, move || {
                 let (state, query, filter) = asked(&filter);
-                perihelion_git::list_issues_in(&folder, &of, state, &query, &filter, limit)
-                    .map_err(error_text)
+                let mut found =
+                    perihelion_git::list_issues_in(&folder, &of, state, &query, &filter, limit)
+                        .map_err(error_text)?;
+                let numbers: Vec<u64> = found.iter().map(|issue| issue.number).collect();
+                // The list reads without them.
+                match perihelion_git::issue_comment_counts(&folder, &of, &numbers) {
+                    Ok(counts) => found.iter_mut().for_each(|issue| {
+                        if let Some(count) = counts.get(&issue.number) {
+                            issue.facts.comments = *count;
+                        }
+                    }),
+                    Err(error) => log::warn!("couldn't count the comments of the list: {error}"),
+                }
+                Ok(found)
             })
             .await;
         let folder = source.folder.clone();
@@ -302,8 +334,7 @@ impl ListPage {
         cx.notify();
     }
 
-    /// The headings on screen, by name, and under each the rows in the order their host
-    /// gave them.
+    /// The headings on screen, by name, and under each the rows in the chosen order.
     pub(super) fn issue_groups(&self) -> BTreeMap<String, Vec<usize>> {
         let filter = &self.issue_filter;
         let shown = |entry: &IssueEntry| {
@@ -340,20 +371,37 @@ impl ListPage {
                 groups.entry(entry.group()).or_default().push(at);
             }
         }
+        // Each repository's rows came in order; those of several are put together.
+        for rows in groups.values_mut() {
+            rows.sort_by_cached_key(|&at| {
+                let facts = self.issues[at].facts();
+                Reverse(moment(match filter.newest {
+                    true => &facts.created_at,
+                    false => &facts.updated_at,
+                }))
+            });
+        }
         groups
     }
 
     pub(super) fn render_issue_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let groups = self.issue_groups();
+        let rows = groups.values().flatten();
+        let places: HashSet<&str> = rows.map(|&at| self.issues[at].place()).collect();
+        self.spans = Spans {
+            // The headings say it.
+            hosts: false,
+            places: places.len() > 1,
+        };
+        let mut lines = Vec::new();
         if groups.is_empty() {
             let narrowed = self.issue_filter
                 != IssueListFilter {
                     newest: self.issue_filter.newest,
                     ..IssueListFilter::default()
                 };
-            return self.render_empty(narrowed, cx);
+            lines.push(self.no_rows(narrowed));
         }
-        let mut lines = Vec::new();
         let mut row = 0;
         for (label, entries) in groups {
             lines.push(Placed::other(Line::Group(label.clone(), entries.len())));
@@ -376,94 +424,34 @@ impl ListPage {
             .into_any_element()
     }
 
-    pub(super) fn issue_row(&self, at: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
-        let entry = &self.issues[at];
-        let muted = cx.theme().muted_foreground;
-        let mono = cx.theme().mono_font_family.clone();
-        let (name, title, url, state) = match &entry.of {
-            IssueSource::Repository(_, issue) => (
-                format!("#{}", issue.number),
-                issue.title.clone(),
-                issue.url.clone(),
-                None,
-            ),
-            IssueSource::Tracker(issue) => (
-                issue.key.clone(),
-                issue.title.clone(),
-                issue.url.clone(),
-                Some(issue.state.clone()),
-            ),
+    /// The icon, the name and what else the heading `label` says: its host and projects.
+    pub(super) fn issue_heading(&self, label: &str) -> (IconName, String, String) {
+        let first = self.issues.iter().find(|entry| entry.group() == label);
+        let Some(entry) = first else {
+            return (IconName::CircleDot, label.to_string(), String::new());
         };
-        let facts = std::iter::once(entry.source.project_name.clone())
-            .chain(state)
-            .chain(entry.labels().iter().cloned())
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
-        let selected = self.selected_issue.as_ref() == Some(&entry.key());
-        let item = ListItem::new(SharedString::from(format!(
-            "issue-row:{}",
-            entry.row_name()
-        )))
-        .selected(selected)
-        .px_3p5()
-        .py_2p5()
-        .w_full()
-        .min_w_0()
-        .accessibility_label(format!("{name} {title}"))
-        .on_click(cx.listener(move |this, _, window, cx| this.pick_issue(at, window, cx)))
-        .child(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .font_family(mono)
-                                .text_color(muted)
-                                .child(name.clone()),
-                        )
-                        .child(div().flex_1().min_w_0().text_sm().truncate().child(title)),
-                )
-                .child(div().text_xs().truncate().text_color(muted).child(facts)),
-        );
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .pr_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().flex_1().min_w_0().child(item))
-            .child(
-                Button::new(("issue-start", line))
-                    .outline()
-                    .xsmall()
-                    .icon(IconName::Play)
-                    .accessibility_label(format!("Start thread on {name}"))
-                    .tooltip("New thread that works on this issue")
-                    .on_click(cx.listener(move |this, _, _, cx| this.start_from(at, cx))),
-            )
-            .child(
-                Button::new(("issue-open", line))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::ExternalLink)
-                    .accessibility_label(format!("Open issue {name} in the browser"))
-                    .tooltip("Open in browser")
-                    .on_click(open_in_browser(&url)),
-            )
-            .into_any_element()
+        let icon = match &entry.of {
+            IssueSource::Repository(repo, _) => host_icon(repo.host),
+            IssueSource::Tracker(_) => IconName::Ticket,
+        };
+        let projects: HashSet<&ProjectId> = self
+            .issues
+            .iter()
+            .filter(|entry| entry.group() == label)
+            .map(|entry| &entry.source.project)
+            .collect();
+        let projects = match projects.len() {
+            1 => "1 project".to_string(),
+            n => format!("{n} projects"),
+        };
+        (
+            icon,
+            entry.tracker().to_string(),
+            format!("\u{b7} {} \u{b7} {projects}", entry.host()),
+        )
     }
 
-    fn start_from(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub(super) fn start_from(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.issues.get(at) else {
             return;
         };
@@ -498,19 +486,7 @@ impl ListPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_issue = Some(key.clone());
-        let project = source.project.clone();
-        self.column(&source, window, cx)
-            .update(cx, |view, cx| match key {
-                IssueKey::Repository(repo, number) => {
-                    view.show_issue(Some(repo), number, window, cx);
-                }
-                IssueKey::Tracker(account, key) => {
-                    view.set_project(project);
-                    view.show_tracker_issue(account, key, window, cx);
-                }
-            });
-        cx.notify();
+        self.open_tab(source, Opened::Issue(key), window, cx);
     }
 
     /// Opens the new issue form for `project`.
@@ -523,14 +499,7 @@ impl ListPage {
         else {
             return;
         };
-        let project = source.project.clone();
-        self.selected_issue = None;
-        self.column(&source, window, cx).update(cx, |view, cx| {
-            view.set_project(project);
-            view.open_new_issue(window, cx);
-        });
-        self.new_issue = true;
-        cx.notify();
+        self.open_tab(source, Opened::NewIssue(project.clone()), window, cx);
     }
 
     fn new_issue_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -540,11 +509,15 @@ impl ListPage {
             .map(|source| (source.project.clone(), source.project_name.clone()))
             .collect();
         projects.dedup();
-        let button = Button::new("issue-new")
-            .outline()
-            .xsmall()
-            .label("New issue")
+        let button = bar_button("issue-new")
+            .icon(IconName::Plus)
             .accessibility_label("New issue");
+        let button = if self.width < SEARCH_ALONE_W {
+            // No room for the words beside the other menus.
+            button.px_0().w(px(32.)).tooltip("New issue")
+        } else {
+            button.label("New issue")
+        };
         match projects.as_slice() {
             [] => button.into_any_element(),
             [(only, _)] => {
@@ -579,17 +552,14 @@ impl ListPage {
     pub(super) fn issue_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let filter = &self.issue_filter;
         let newest = filter.newest;
-        let sort_label = if newest { "Newest" } else { "Recently updated" };
         let owner = cx.entity().downgrade();
         let sort_owner = owner.clone();
-        let count = usize::from(filter.assignee.is_some())
+        let count = usize::from(filter.state != PrListState::Open)
+            + usize::from(filter.who != IssueWho::All)
+            + usize::from(filter.assignee.is_some())
             + filter.labels.len()
             + usize::from(filter.host.is_some())
             + usize::from(!filter.hidden_projects.is_empty());
-        let filters_label = match count {
-            0 => "Filters".to_string(),
-            n => format!("Filters ({n})"),
-        };
         let current = filter.clone();
         let mut labels: Vec<String> = self
             .choices
@@ -607,6 +577,8 @@ impl ListPage {
             .collect();
         let mut hosts: Vec<String> = self.issues.iter().map(IssueEntry::host).collect();
         hosts.extend(filter.host.clone());
+        hosts.sort();
+        hosts.dedup();
         let mut projects: Vec<(String, String)> = self
             .sources
             .iter()
@@ -618,79 +590,38 @@ impl ListPage {
             })
             .collect();
         projects.dedup();
-        let facets = std::rc::Rc::new((labels, people, hosts, projects));
-        let others = github_only(filter);
-        v_flex()
-            .flex_none()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .child(Input::new(&self.search).id("page-search"))
-            .child(h_flex().gap_1().children(STATES.map(|(id, label, state)| {
-                Button::new(id)
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .accessibility_label(format!("{label} issues"))
-                    .selected(filter.state == state)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.narrow_issues(cx, |filter| filter.state = state);
-                    }))
-            })))
-            .child(h_flex().gap_1().children(WHO.map(|(id, label, who)| {
-                Button::new(id)
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .accessibility_label(format!("{label} issues by involvement"))
-                    .selected(filter.who == who)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.narrow_issues(cx, |filter| filter.who = who);
-                    }))
-            })))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(
-                        Button::new("issue-sort")
-                            .outline()
-                            .xsmall()
-                            .label(sort_label)
-                            .accessibility_label(format!("Sort issues: {sort_label}"))
-                            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                                let list = options(&SORTS);
-                                choose(menu, &sort_owner, &list, &newest, |this, v, cx| {
-                                    this.narrow_issues(cx, |filter| filter.newest = v)
-                                })
-                            }),
+        let facets = std::rc::Rc::new((labels, people, projects));
+        let note = github_only(filter).then_some(
+            "Only GitHub can list the issues you wrote or were mentioned in, so GitLab, Linear \
+             and Jira are left out.",
+        );
+        let menus = vec![
+            sort_button("issue-sort", SORTS[usize::from(newest)].0)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    choose(
+                        menu,
+                        &sort_owner,
+                        &options(&SORTS),
+                        &newest,
+                        |this, v, cx| this.narrow_issues(cx, |filter| filter.newest = v),
                     )
-                    .child(
-                        Button::new("issue-filters")
-                            .outline()
-                            .xsmall()
-                            .label(filters_label.clone())
-                            .accessibility_label(filters_label)
-                            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                                issue_filter_menu(menu, &owner, &current, &facets, window, cx)
-                            }),
-                    )
-                    .child(self.views_button(cx))
-                    .child(self.new_issue_button(cx)),
-            )
-            .children(self.naming_row(cx))
-            .when(others, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Only GitHub can list the issues you wrote or were mentioned in, so \
-                             GitLab, Linear and Jira are left out.",
-                        ),
-                )
-            })
-            .into_any_element()
+                })
+                .into_any_element(),
+            filters_button("issue-filters", count, cx)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                    issue_filter_menu(menu, &owner, &current, &facets, window, cx)
+                })
+                .into_any_element(),
+            self.views_button(cx).into_any_element(),
+            self.host_menu(
+                hosts,
+                filter.host.clone(),
+                |this, host, cx| this.narrow_issues(cx, |filter| filter.host = host),
+                cx,
+            ),
+            self.new_issue_button(cx),
+        ];
+        self.bar(menus, note, cx)
     }
 
     /// Opens the issue a link names, of the project the link was followed in.
@@ -710,7 +641,7 @@ impl ListPage {
     }
 }
 
-type Facets = (Vec<String>, Vec<String>, Vec<String>, Vec<(String, String)>);
+type Facets = (Vec<String>, Vec<String>, Vec<(String, String)>);
 
 fn issue_filter_menu(
     menu: PopupMenu,
@@ -720,62 +651,90 @@ fn issue_filter_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let (o, now, f) = (owner.clone(), current.assignee.clone(), facets.clone());
-    let menu = menu.submenu("Assignee", window, cx, move |menu, _, _| {
-        let list = named("Anyone", f.1.iter().cloned(), now.as_ref());
-        let menu = menu.scrollable(true).max_h(px(320.));
-        choose(menu, &o, &list, &now, |this, v, cx| {
-            this.narrow_issues(cx, |filter| filter.assignee = v)
-        })
+    let state = pick_one(owner, "State", &STATES, current.state, |this, v, cx| {
+        this.narrow_issues(cx, |filter| filter.state = v)
     });
+    let who = pick_one(owner, "Involvement", &WHO, current.who, |this, v, cx| {
+        this.narrow_issues(cx, |filter| filter.who = v)
+    });
+    let menu = who(state(menu, window, cx), window, cx);
     let (o, now, f) = (owner.clone(), current.labels.clone(), facets.clone());
-    let menu = menu.submenu("Labels", window, cx, move |menu, _, _| {
-        let menu = menu.scrollable(true).max_h(px(320.));
-        if f.0.is_empty() {
-            return menu.item(PopupMenuItem::new("No labels found").disabled(true));
-        }
-        f.0.iter().fold(menu, |menu, name| {
-            let (owner, label) = (o.clone(), name.clone());
-            menu.item(
-                PopupMenuItem::new(name.clone())
-                    .checked(now.contains(name))
-                    .on_click(move |_, _, cx| {
-                        let label = label.clone();
-                        let _ = owner.update(cx, |this, cx| {
-                            this.narrow_issues(cx, |filter| toggle(&mut filter.labels, label));
-                        });
-                    }),
-            )
-        })
-    });
-    let (o, now, f) = (owner.clone(), current.host.clone(), facets.clone());
-    let menu = menu.submenu("Host", window, cx, move |menu, _, _| {
-        let list = named("All", f.2.iter().cloned(), now.as_ref());
-        choose(menu, &o, &list, &now, |this, v, cx| {
-            this.narrow_issues(cx, |filter| filter.host = v)
-        })
-    });
+    let said = said_list("Labels", &now);
+    let menu = menu.separator().submenu_with_icon(
+        Some(Icon::new(IconName::Tag)),
+        said,
+        window,
+        cx,
+        move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(320.));
+            if f.0.is_empty() {
+                return menu.item(PopupMenuItem::new("No labels found").disabled(true));
+            }
+            f.0.iter().fold(menu, |menu, name| {
+                let (owner, label) = (o.clone(), name.clone());
+                menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(now.contains(name))
+                        .on_click(move |_, _, cx| {
+                            let label = label.clone();
+                            let _ = owner.update(cx, |this, cx| {
+                                this.narrow_issues(cx, |filter| toggle(&mut filter.labels, label));
+                            });
+                        }),
+                )
+            })
+        },
+    );
+    let (o, now, f) = (owner.clone(), current.assignee.clone(), facets.clone());
+    let menu = menu.submenu_with_icon(
+        Some(Icon::new(IconName::UserRound)),
+        said_value("Assignee", now.as_deref().unwrap_or("Anyone")),
+        window,
+        cx,
+        move |menu, _, _| {
+            let list = named(
+                "Anyone",
+                &IconName::UserRound,
+                f.1.iter().cloned(),
+                now.as_ref(),
+            );
+            let menu = menu.scrollable(true).max_h(px(320.));
+            choose(menu, &o, &list, &now, |this, v, cx| {
+                this.narrow_issues(cx, |filter| filter.assignee = v)
+            })
+        },
+    );
     let (o, hidden, f) = (
         owner.clone(),
         current.hidden_projects.clone(),
         facets.clone(),
     );
-    menu.submenu("Projects", window, cx, move |menu, _, _| {
-        f.3.iter()
-            .fold(menu.scrollable(true).max_h(px(320.)), |menu, (id, name)| {
-                let (owner, id) = (o.clone(), id.clone());
-                menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(!hidden.contains(&id))
-                        .on_click(move |_, _, cx| {
-                            let id = id.clone();
-                            let _ = owner.update(cx, |this, cx| {
-                                this.narrow_issues(cx, |filter| {
-                                    toggle(&mut filter.hidden_projects, id)
+    let said = match hidden.len() {
+        0 => said_value("Projects", "All projects"),
+        n => said_value("Projects", &format!("{n} hidden")),
+    };
+    menu.separator().submenu_with_icon(
+        Some(Icon::new(IconName::FolderGit2)),
+        said,
+        window,
+        cx,
+        move |menu, _, _| {
+            f.2.iter()
+                .fold(menu.scrollable(true).max_h(px(320.)), |menu, (id, name)| {
+                    let (owner, id) = (o.clone(), id.clone());
+                    menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(!hidden.contains(&id))
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.narrow_issues(cx, |filter| {
+                                        toggle(&mut filter.hidden_projects, id)
+                                    });
                                 });
-                            });
-                        }),
-                )
-            })
-    })
+                            }),
+                    )
+                })
+        },
+    )
 }

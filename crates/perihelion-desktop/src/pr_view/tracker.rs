@@ -666,6 +666,7 @@ mod tests {
                     labels: vec!["office".into()],
                     state: "Open".into(),
                     closed: false,
+                    facts: Default::default(),
                 };
                 view.shown_tracker_pane().unwrap().detail = Some(TrackerIssueDetail {
                     info,
@@ -717,6 +718,7 @@ mod tests {
             labels: Vec::new(),
             state: "Open".into(),
             closed: false,
+            facts: Default::default(),
         };
         TrackerIssueDetail {
             info,

@@ -58,7 +58,7 @@ fn authored(entry: &PrEntry, viewers: &Viewers) -> bool {
     viewer(entry, viewers).is_some_and(|me| entry.row.author.eq_ignore_ascii_case(me))
 }
 
-fn review_requested(entry: &PrEntry, viewers: &Viewers) -> bool {
+pub fn review_requested(entry: &PrEntry, viewers: &Viewers) -> bool {
     viewer(entry, viewers).is_some_and(|me| {
         entry
             .row
@@ -69,7 +69,7 @@ fn review_requested(entry: &PrEntry, viewers: &Viewers) -> bool {
 }
 
 /// Whether the row holds every word typed, each also as a part of a word.
-fn says(entry: &PrEntry, text: &str) -> bool {
+pub fn says(entry: &PrEntry, text: &str) -> bool {
     let all = format!(
         "#{} {} {} {} {}",
         entry.row.info.number,

@@ -31,7 +31,7 @@ mod timeline;
 mod tracker;
 mod writing;
 
-pub(crate) use page::IssueKey;
+pub(crate) use page::{IssueKey, PanelState};
 pub use page::{ListPage, PageEvent, PageKind};
 
 use std::cell::Cell;
@@ -106,6 +106,8 @@ pub enum PrViewEvent {
     Changed(u64),
     /// An issue was filed or changed, so a list of issues is out of date.
     IssuesChanged,
+    /// The new issue form filed this one.
+    IssueFiled(IssueKey),
     /// The user asked to link this pull request or issue to the open chat.
     LinkToThread { url: String, title: String },
 }
@@ -318,10 +320,14 @@ fn error_text(error: perihelion_git::Error) -> String {
     }
 }
 
+/// An RFC 3339 time, or nothing when it cannot be read.
+fn moment(at: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()
+}
+
 /// `5m ago` for an RFC 3339 time, or nothing when it cannot be read.
 fn age(at: &str) -> String {
-    let format = &time::format_description::well_known::Rfc3339;
-    let Ok(then) = OffsetDateTime::parse(at, format) else {
+    let Some(then) = moment(at) else {
         return String::new();
     };
     let secs = (OffsetDateTime::now_utc() - then).whole_seconds().max(0);

@@ -15,7 +15,7 @@ use crate::pr_activity::nodes;
 use crate::{Error, Result};
 
 /// The repository a pull request lives in, taken from the web URL the host reported.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RepoId {
     pub host: PrHost,
     /// Host name, with the port when the URL has one.

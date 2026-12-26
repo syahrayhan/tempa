@@ -2,15 +2,15 @@
 //! issue key its identifier (`ENG-123`), and a state one of the team's workflow states.
 
 use perihelion_git::{
-    Assignee, IssueChoices, IssueComment, IssueFilter, IssueReactions, IssueState, ItemRef,
-    NewIssue, Person, Reactable, Reaction, ReactionCount,
+    Assignee, IssueChoices, IssueComment, IssueFacts, IssueFilter, IssueReactions, IssueState,
+    ItemRef, NewIssue, Person, Reactable, Reaction, ReactionCount,
 };
 use serde_json::{Value, json};
 
 use super::http::{Auth, Refused, request, send};
 use super::{
     TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, Who,
-    text,
+    named, text,
 };
 
 const ENDPOINT: &str = "https://api.linear.app/graphql";
@@ -30,7 +30,8 @@ const SHORT_NAMES: [&str; 8] = [
     "+1", "-1", "smile", "tada", "confused", "heart", "rocket", "eyes",
 ];
 const REACTIONS: &str = "reactions { id emoji user { id } }";
-const ISSUE: &str = "identifier title url state { name type } labels { nodes { name } }";
+const ISSUE: &str = "identifier title url createdAt updatedAt state { name type } \
+     labels { nodes { name color } } creator { displayName } assignee { displayName }";
 
 fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": variables });
@@ -197,6 +198,17 @@ fn issue_from(account: &str, value: &Value) -> TrackerIssue {
             .collect(),
         state: text(state, "name"),
         closed: CLOSED.contains(&state["type"].as_str().unwrap_or_default()),
+        facts: IssueFacts {
+            author: text(&value["creator"], "displayName"),
+            assignees: named(&value["assignee"]),
+            // The list does not count them.
+            comments: 0,
+            created_at: text(value, "createdAt"),
+            updated_at: text(value, "updatedAt"),
+            label_colors: nodes(&value["labels"])
+                .map(|label| text(label, "color").trim_start_matches('#').to_owned())
+                .collect(),
+        },
     }
 }
 

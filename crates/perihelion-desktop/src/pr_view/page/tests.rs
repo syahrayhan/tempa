@@ -209,7 +209,7 @@ fn every_project_is_read_once_and_one_that_fails_is_named(cx: &mut TestAppContex
             page.pick(at, window, cx);
             let detail = page.detail.as_ref().unwrap();
             assert_eq!(detail.source.folder.file_name().unwrap(), "other");
-            assert_eq!(page.selected, Some((repo("o/other"), 7)));
+            assert!(page.shows_pr(&repo("o/other"), 7));
             let target = page.target(at).unwrap();
             page.close_prs(vec![target], cx);
         });
@@ -274,6 +274,7 @@ fn another_state_starts_without_the_rows_of_the_last(cx: &mut TestAppContext) {
                 labels: Vec::new(),
                 state: "Todo".into(),
                 closed: false,
+                facts: Default::default(),
             }),
         }];
         page.narrow_issues(cx, |filter| filter.state = PrListState::Closed);
@@ -457,9 +458,116 @@ fn new_issue_on_a_fresh_page_shows_the_form(cx: &mut TestAppContext) {
         cx.notify();
     });
     click("issue-new", window, cx);
+    let view = page.update(cx, |page, _| {
+        assert_eq!((page.tabs.len(), page.panel.get().shown), (1, true));
+        page.detail.as_ref().unwrap().view.clone()
+    });
+    let filed = IssueKey::Repository(repo("o/r"), 4);
+    let shown = |view: &PrView| view.new_issue.as_ref().is_some_and(|form| form.shown);
+    view.update(cx, |view, cx| {
+        assert!(shown(view));
+        cx.emit(PrViewEvent::IssueFiled(filed.clone()));
+    });
+    // The form's tab goes on as the issue's.
+    page.update(cx, |page, _| assert!(page.shows_issue(&filed)));
+    click("issue-new", window, cx);
+    page.update(cx, |page, _| assert_eq!(page.tabs.len(), 2));
+    // Its "Cancel" closes the tab, and the issue is there again.
+    view.update(cx, |_, cx| cx.emit(PrViewEvent::Close));
+    page.update(cx, |page, _| {
+        assert_eq!(page.tabs.len(), 1);
+        assert!(page.shows_issue(&filed));
+    });
+}
+
+#[gpui_kit::test]
+fn what_is_opened_has_a_tab_until_it_is_closed(cx: &mut TestAppContext) {
+    let (page, window, _data) = open(PageKind::PullRequests, cx);
+    let state = |page: &ListPage| {
+        let PanelState {
+            any,
+            shown,
+            maximized,
+        } = page.panel.get();
+        (any, shown, maximized)
+    };
     cx.update_window(window.into(), |_, window, app| {
-        window.render_frame(app);
-        assert!(window.try_find("new-issue-create").is_some());
+        page.update(app, |page, cx| {
+            page.prs = (1..=3).map(|n| entry("o/r", n, "OPEN")).collect();
+            assert_eq!(state(page), (false, false, false));
+            page.show_panel(true, cx);
+            assert_eq!(state(page), (false, false, false), "nothing to show");
+            for at in [0, 1, 2, 1] {
+                page.pick(at, window, cx);
+            }
+            assert_eq!(page.tabs.len(), 3, "one tab each");
+            assert!(page.shows_pr(&repo("o/r"), 2) && !page.shows_pr(&repo("o/r"), 1));
+            // Hidden, the tabs stay and no row is marked.
+            page.show_panel(false, cx);
+            assert_eq!(state(page), (true, false, false));
+            assert!(!page.shows_pr(&repo("o/r"), 2));
+            page.toggle_panel_size(cx);
+            assert_eq!(state(page), (true, true, true));
+            page.close_active_tab(window, cx);
+            assert!(
+                page.shows_pr(&repo("o/r"), 3),
+                "the next one takes its place"
+            );
+            page.close_active_tab(window, cx);
+            assert!(page.shows_pr(&repo("o/r"), 1));
+            page.close_active_tab(window, cx);
+            assert_eq!(state(page), (false, false, false));
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_row_names_the_first_thing_it_waits_on() {
+    use perihelion_git::{ChecksState, ReviewDecision};
+    use rows::{Waits, waits_on};
+    let row = |checks, review| PrRow {
+        checks,
+        review,
+        ..entry("o/r", 1, "OPEN").row
+    };
+    let asked = |checks, review| waits_on(&row(checks, review), true);
+    let waits = |checks, review| waits_on(&row(checks, review), false);
+    let (failing, passing) = (Some(ChecksState::Failing), Some(ChecksState::Passing));
+    let changes = Some(ReviewDecision::ChangesRequested);
+    let approved = Some(ReviewDecision::Approved);
+    assert_eq!(asked(failing, changes), Some(Waits::ChecksFailing));
+    assert_eq!(asked(passing, changes), Some(Waits::ChangesRequested));
+    assert_eq!(asked(passing, None), Some(Waits::YourReview));
+    assert_eq!(waits(passing, approved), Some(Waits::ReadyToMerge));
+    assert_eq!(waits(None, approved), Some(Waits::Approved));
+    assert_eq!(waits(passing, None), Some(Waits::ChecksPassing));
+    assert_eq!(waits(None, None), None);
+    assert_eq!(waits_on(&entry("o/r", 1, "MERGED").row, true), None);
+}
+
+#[gpui_kit::test]
+fn the_header_takes_the_search_once_the_bar_is_scrolled_away(cx: &mut TestAppContext) {
+    let (page, window, _data) = open(PageKind::PullRequests, cx);
+    page.update(cx, |page, cx| {
+        page.prs = (1..=200).map(|n| entry("o/r", n, "OPEN")).collect();
+        cx.notify();
+    });
+    draw(window, cx);
+    page.update(cx, |page, cx| {
+        assert!(!page.condensed);
+        page.list.scroll_to(ListOffset {
+            item_ix: 40,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    });
+    draw(window, cx);
+    draw(window, cx);
+    page.update(cx, |page, _| assert!(page.condensed));
+    // The list has one search field, and it is the header's now.
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.try_find("page-search").is_none());
     })
     .unwrap();
 }
@@ -628,6 +736,7 @@ fn a_tracker_issue_two_projects_read_is_listed_once_and_hides_with_both(cx: &mut
             labels: Vec::new(),
             state: "Todo".into(),
             closed: false,
+            facts: Default::default(),
         };
         // The second project answers first.
         for at in [1, 0] {
