@@ -128,6 +128,18 @@ impl TurnRecorder {
             || self.subagents.above.iter().any(|above| above == session)
     }
 
+    /// Whether the subagent that runs `session` is over.
+    fn has_ended(&self, session: &str) -> bool {
+        match self.subagents.children.get(session) {
+            Some(child) => child.recorder.finished,
+            None => self
+                .subagents
+                .children
+                .values()
+                .any(|child| child.recorder.has_ended(session)),
+        }
+    }
+
     /// Records an event that concerns a subagent. `None` when the event is
     /// this chat's own.
     pub(super) fn subagent_event(&mut self, event: &AgentEvent) -> Option<Vec<ItemChange>> {
@@ -224,6 +236,13 @@ impl TurnRecorder {
         let mut changed = child.recorder.apply(event);
         changed.extend(child.recorder.take_subagent_changes());
         self.subagents.changes.extend(changed);
+        // What one under it asked goes with its end.
+        let asked = self.pending.len();
+        self.pending
+            .retain(|asked| !child.recorder.has_ended(&asked.session_id));
+        if self.pending.len() < asked {
+            self.restore_status();
+        }
         // It goes on, so whatever it waited for is answered.
         if self.subagents.children[id].status == SubagentStatus::Waiting
             && event_session(event) == Some(id)
@@ -532,9 +551,12 @@ impl TurnRecorder {
         });
         changed.extend(child.recorder.take_subagent_changes());
         let row = child.row;
+        // Those under it ended with it, and so did what they asked.
+        self.pending.retain(|asked| {
+            asked.session_id != id && !child.recorder.is_subagent(&asked.session_id)
+        });
         self.subagents.changes.extend(changed);
         self.save_status(id, Some(status), None);
-        self.pending.retain(|asked| asked.session_id != id);
         let ended = match status {
             SubagentStatus::Completed | SubagentStatus::Ended => ItemStatus::Completed,
             _ => ItemStatus::Failed,

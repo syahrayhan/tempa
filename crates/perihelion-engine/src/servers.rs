@@ -13,6 +13,9 @@ pub struct Server {
     pub started: String,
     pub name: String,
     pub port: u16,
+    /// It runs in or below one of the terminals. Chats in one folder share
+    /// those, so it may have been started while another of them was open.
+    pub from_terminal: bool,
 }
 
 /// The processes below `agents`, and those in or below `terminals`. An agent
@@ -74,6 +77,10 @@ pub fn listening_servers(agents: &[u32], terminals: &[u32]) -> Result<Vec<Server
     if mine.is_empty() {
         return Ok(Vec::new());
     }
+    let in_terminals: HashSet<u32> = of_the_chat(&all, &[], terminals)
+        .iter()
+        .map(|p| p.pid)
+        .collect();
     let pids: Vec<String> = mine.iter().map(|p| p.pid.to_string()).collect();
     let lsof = if cfg!(target_os = "macos") {
         "/usr/sbin/lsof"
@@ -97,6 +104,7 @@ pub fn listening_servers(agents: &[u32], terminals: &[u32]) -> Result<Vec<Server
                 started: process.started.clone(),
                 name: process.name.clone(),
                 port,
+                from_terminal: in_terminals.contains(&pid),
             })
         })
         .collect();
@@ -174,6 +182,7 @@ mod tests {
         };
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].port, port);
+        assert!(found[0].from_terminal);
         assert!(stop_process(found[0].pid, "another start time").is_err());
         stop_process(found[0].pid, &found[0].started).unwrap();
         assert!(listening_servers(&[], &[shell.id()]).unwrap().is_empty());

@@ -151,6 +151,16 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
     let open = |cx: &mut TestAppContext| fake.open_thread_id(cx);
     assert_eq!(open(cx), child);
 
+    // The chat of a closed tab is not kept, and so not read at each turn end.
+    fake.act(cx, |ws, window, cx| {
+        ws.open_thread(&fake.thread, window, cx);
+        ws.reload_thread_tabs();
+        assert!(ws.tab_panes.contains_key(&child));
+        ws.close_surface(Surface::Thread(1), window, cx);
+        ws.reload_thread_tabs();
+        assert!(ws.tab_panes.is_empty());
+    });
+
     // With "Main view" chosen a click goes there, and the other way round.
     for (main, other, opens_main) in [
         (true, false, true),

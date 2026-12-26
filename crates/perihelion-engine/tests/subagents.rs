@@ -438,3 +438,19 @@ fn the_end_of_the_turn_closes_every_live_record() {
     assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Ended);
     assert!(s.fx.engine.running_subagents().unwrap().is_empty());
 }
+
+#[test]
+fn what_those_under_an_ended_subagent_ask_goes_with_it() {
+    let done = || Some(SubagentState::Idle(Some("end_turn".into())));
+    for end in [announce(MAIN, "a", done()), announce("a", "a2", done())] {
+        let mut s = setup();
+        s.feed([
+            running("a"),
+            announce("a", "a2", Some(SubagentState::Running)),
+            ask("a2", "one"),
+        ]);
+        s.feed([end]);
+        assert_eq!(s.recorder.permissions().count(), 0);
+        assert_eq!(s.status(), ThreadStatus::Running);
+    }
+}

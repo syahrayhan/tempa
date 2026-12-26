@@ -266,12 +266,7 @@ impl Live {
             .iter()
             .map(|option| (option.id.clone(), option.label.clone().into()))
             .collect();
-        if self
-            .mcp
-            .offer
-            .as_ref()
-            .is_some_and(|(request, _)| *request == pending.request_id)
-        {
+        if self.mcp.offers.contains_key(&pending.request_id) {
             options.push((ALWAYS_ALLOW.into(), "Always allow in this project".into()));
         }
         Some(Permission {
@@ -302,8 +297,9 @@ struct McpSeen {
     replaced: bool,
     calls: HashMap<String, (String, String)>,
     approvals: HashMap<String, Option<(String, String)>>,
-    /// The waiting request that may be kept, and the Perihelion tool it is for.
-    offer: Option<(String, String)>,
+    /// The waiting requests that may be kept, each with the Perihelion tool it
+    /// is for. Subagents ask beside each other, so there can be several.
+    offers: HashMap<String, String>,
 }
 
 /// A permission decision the agent is waiting for.
@@ -584,6 +580,9 @@ pub struct Workspace {
     subagent_list: subagents_panel::SubagentList,
     details_rows: details_rows::DetailsRows,
     thread_groups: Vec<perihelion_engine::ThreadGroup>,
+    /// Where each grouped chat is: its group's place in `thread_groups` and its
+    /// own in the group. The sidebar asks this of every chat it lists.
+    group_places: HashMap<ThreadId, (usize, usize)>,
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
@@ -1366,6 +1365,7 @@ impl Workspace {
             subagent_list: Default::default(),
             details_rows: Default::default(),
             thread_groups: Vec::new(),
+            group_places: HashMap::new(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),

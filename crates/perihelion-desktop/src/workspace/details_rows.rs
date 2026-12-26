@@ -135,6 +135,7 @@ impl Workspace {
                 let (port, pid, started) = (server.port, server.pid, server.started.clone());
                 let url = format!("http://localhost:{port}");
                 let label = format!("{} :{port}", server.name);
+                let (stop_name, stop_hint) = stop_words(server);
                 h_flex()
                     .w_full()
                     .child(
@@ -157,8 +158,8 @@ impl Workspace {
                         )
                         .size(px(32.))
                         .text_color(cx.theme().muted_foreground)
-                        .accessibility_label(format!("Stop the server on port {port}"))
-                        .tooltip("Stop")
+                        .accessibility_label(stop_name)
+                        .tooltip(stop_hint)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.stop_server(pid, started.clone(), cx)
                         })),
@@ -268,6 +269,20 @@ impl Workspace {
     }
 }
 
+/// What the stop button of `server` is called, and its tooltip. A terminal
+/// belongs to its folder, not to one chat, so the button says so.
+fn stop_words(server: &Server) -> (String, &'static str) {
+    let name = format!("Stop the server on port {}", server.port);
+    if server.from_terminal {
+        (
+            format!("{name}, started in this folder's terminal"),
+            "Stop (started in this folder's terminal)",
+        )
+    } else {
+        (name, "Stop")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
@@ -282,7 +297,18 @@ mod tests {
             started: "then".into(),
             name: "node".into(),
             port,
+            from_terminal: false,
         };
+        let mut shared = server(3000);
+        assert_eq!(stop_words(&shared).1, "Stop");
+        shared.from_terminal = true;
+        assert_eq!(
+            stop_words(&shared),
+            (
+                "Stop the server on port 3000, started in this folder's terminal".into(),
+                "Stop (started in this folder's terminal)"
+            )
+        );
         let listed = |port: u16| SharedString::from(format!("server-{port}-{port}"));
         cx.update_window(window, |_, window, app| {
             owner.update(app, |ws, cx| {

@@ -1190,9 +1190,9 @@ impl Workspace {
                     .map(|option| PermissionDecision::Selected(option.id.clone()));
                 let opens_pr = own_tool.as_deref() == Some("pull_request_create")
                     || title.contains("pull_request_create");
-                live.mcp.offer = own_tool
-                    .filter(|_| allow_once.is_some())
-                    .map(|tool| (request_id.clone(), tool));
+                if let Some(tool) = own_tool.filter(|_| allow_once.is_some()) {
+                    live.mcp.offers.insert(request_id.clone(), tool);
+                }
                 let change = live.tool_changes.get(tool_call_id);
                 // These files are asked about whatever the mode and the
                 // allow rules say.
@@ -1384,7 +1384,7 @@ impl Workspace {
             live.tool_changes.clear();
             live.mcp.calls.clear();
             live.mcp.approvals.clear();
-            live.mcp.offer = None;
+            live.mcp.offers.clear();
             live.tool_subjects.clear();
         }
         let permission = live.permission();
@@ -1660,13 +1660,9 @@ impl Workspace {
             return;
         };
         if let Some(live) = self.live.get_mut(key) {
-            let offered = live
-                .mcp
-                .offer
-                .take()
-                .filter(|(request, _)| *request == permission.request_id);
+            let offered = live.mcp.offers.remove(&permission.request_id);
             let option_id = match (option_id, offered) {
-                (Some(id), Some((_, tool))) if id == ALWAYS_ALLOW => {
+                (Some(id), Some(tool)) if id == ALWAYS_ALLOW => {
                     if let Err(error) =
                         self.engine
                             .approve_tool(&live.thread_id, &live.provider, &tool)

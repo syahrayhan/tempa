@@ -70,6 +70,12 @@ impl Workspace {
     }
 
     pub(super) fn reload_thread_tabs(&mut self) {
+        // What has no tab any more is not read again; a new tab reads it anew.
+        let tabs = &self.right.tabs;
+        self.tab_panes.retain(|id, _| {
+            tabs.values()
+                .any(|entry| entry.threads.values().any(|shown| shown == id))
+        });
         for (id, pane) in &mut self.tab_panes {
             if let Ok(view) = self.engine.thread_view(id) {
                 pane.thread = view.thread;

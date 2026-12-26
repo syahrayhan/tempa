@@ -76,6 +76,15 @@ impl Workspace {
             Ok(groups) => self.thread_groups = groups,
             Err(error) => log::warn!("couldn't read the thread groups: {error}"),
         }
+        self.group_places = self
+            .thread_groups
+            .iter()
+            .enumerate()
+            .flat_map(|(at, group)| {
+                let members = group.members.iter().enumerate();
+                members.map(move |(place, id)| (id.clone(), (at, place)))
+            })
+            .collect();
     }
 
     /// The group of `id`, while Thread groups is on.
@@ -83,9 +92,8 @@ impl Workspace {
         if !self.settings.thread_groups_enabled {
             return None;
         }
-        self.thread_groups
-            .iter()
-            .find(|group| group.members.contains(id))
+        let (at, _) = self.group_places.get(id)?;
+        self.thread_groups.get(*at)
     }
 
     /// Takes the chats of `list` that are in a group out of `chats`, and puts
@@ -98,14 +106,15 @@ impl Workspace {
         section: &'static str,
         kind: RowKind,
     ) -> Vec<Listed<'a>> {
-        let (mut grouped, rest): (Vec<_>, Vec<_>) = chats
-            .into_iter()
-            .partition(|(thread, _)| self.group_of(&thread.id).is_some());
-        for group in &self.thread_groups {
-            let (members, others): (Vec<_>, Vec<_>) = grouped
-                .into_iter()
-                .partition(|(thread, _)| group.members.contains(&thread.id));
-            grouped = others;
+        let mut grouped: Vec<Vec<_>> = self.thread_groups.iter().map(|_| Vec::new()).collect();
+        let mut rest = Vec::new();
+        for chat in chats {
+            match self.group_places.get(&chat.0.id) {
+                Some((at, _)) if self.settings.thread_groups_enabled => grouped[*at].push(chat),
+                _ => rest.push(chat),
+            }
+        }
+        for (group, members) in self.thread_groups.iter().zip(grouped) {
             self.push_group(out, group, members, list, section, kind, false);
         }
         rest
@@ -129,13 +138,15 @@ impl Workspace {
                 out.push(Line::Row(chat, section, kind));
                 continue;
             };
+            let in_it = |thread: &Thread| {
+                self.group_of(&thread.id)
+                    .is_some_and(|found| found.id == group.id)
+            };
             let members: Vec<_> = waiting[at..]
                 .iter_mut()
-                .filter_map(|slot| slot.take_if(|(thread, _)| group.members.contains(&thread.id)))
+                .filter_map(|slot| slot.take_if(|(thread, _)| in_it(thread)))
                 .collect();
-            let more = hidden
-                .iter()
-                .any(|(thread, _)| group.members.contains(&thread.id));
+            let more = hidden.iter().any(|(thread, _)| in_it(thread));
             self.push_group(out, group, members, list, section, kind, more);
         }
     }
@@ -155,7 +166,7 @@ impl Workspace {
             return;
         }
         // The first that joined lists first.
-        members.sort_by_key(|(thread, _)| group.members.iter().position(|id| *id == thread.id));
+        members.sort_by_key(|(thread, _)| self.group_places.get(&thread.id).map(|at| at.1));
         let open = self.group_is_open(list, &group.id);
         let count = format!("{}{}", members.len(), if more { "+" } else { "" });
         out.push(Line::Group(GroupHead {
@@ -1038,6 +1049,10 @@ mod tests {
             view.follow_group(&ids[2], &ids[1], cx);
         });
         assert_eq!(groups(cx), [("Ship".into(), ids[..1].to_vec())]);
+        // The places the sidebar looks up went with the chats that left.
+        owner.read_with(cx, |view, _| {
+            assert_eq!(view.group_places, HashMap::from([(ids[0].clone(), (0, 0))]));
+        });
         let group = owner.read_with(cx, |view, _| view.thread_groups[0].id.clone());
         change(cx, window, &owner, |view, window, cx| {
             view.rename_group(&group, "Shipped", window, cx)
