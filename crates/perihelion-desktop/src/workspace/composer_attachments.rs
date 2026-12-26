@@ -1,8 +1,8 @@
 //! One local viewer for composer chips and explicitly selected sent files.
 //! Opening a preview never changes a message, sends a turn or uploads data.
+use super::media_viewer::MediaViewer;
 use super::snapshot_card::{
-    Copied, PictureAt, Shown, card_picture, clean, data_view, details, sent_source, sent_thumbnail,
-    snapshot_card,
+    Copied, PictureAt, card_picture, clean, sent_source, sent_thumbnail, snapshot_card,
 };
 use super::*;
 use crate::attachment_preview::{
@@ -115,7 +115,7 @@ impl AttachmentSelection {
     }
 }
 
-fn safe_label(name: &str) -> String {
+pub(super) fn safe_label(name: &str) -> String {
     let name = clean(name);
     if name.trim().is_empty() {
         "Attachment".to_owned()
@@ -145,6 +145,8 @@ pub(super) struct DraftAttachmentPreviews {
     thumbnails: HashMap<String, PreviewResult<Picture>>,
     thumbnail_load: Option<Task<()>>,
     viewer: Option<ActiveViewer>,
+    /// The picture viewer on screen.
+    media: Option<(DialogId, Entity<MediaViewer>)>,
     /// The sources of the chat's sent captures, each read once: a card is drawn
     /// in every frame.
     sent: RefCell<HashMap<(ItemId, usize), Arc<SnapShotSource>>>,
@@ -156,8 +158,6 @@ pub(super) struct DraftAttachmentPreviews {
 
 struct ViewerState {
     closed: Cell<bool>,
-    /// A captured picture's data is shown in its place.
-    data: Cell<bool>,
     content: RefCell<Option<PreviewResult<SentPreview>>>,
     rich: RefCell<Option<Entity<PreviewView>>>,
 }
@@ -191,7 +191,11 @@ impl ViewerScope {
     }
 }
 
-fn find_sent_item<'a>(open: &'a OpenThread, item: &ItemId, created_at: i64) -> Option<&'a Item> {
+pub(super) fn find_sent_item<'a>(
+    open: &'a OpenThread,
+    item: &ItemId,
+    created_at: i64,
+) -> Option<&'a Item> {
     let first = open
         .items
         .partition_point(|row| row.created_at < created_at);
@@ -233,7 +237,7 @@ struct ActiveViewer {
     _load: Task<()>,
 }
 
-fn file_name(file: &str) -> String {
+pub(super) fn file_name(file: &str) -> String {
     Path::new(file)
         .file_name()
         .and_then(|name| name.to_str())
@@ -249,8 +253,50 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
+impl DraftAttachmentPreviews {
+    /// Asks about a drawing that is not saved, if there is one.
+    pub(super) fn ask_about_drawing(&self, cx: &mut App) -> bool {
+        let Some((_, viewer)) = &self.media else {
+            return false;
+        };
+        viewer.update(cx, |viewer, cx| {
+            let ask = !viewer.closed && viewer.unsaved(cx);
+            if ask {
+                viewer.ask_to_discard(cx);
+            }
+            ask
+        })
+    }
+
+    pub(super) fn has_viewer(&self) -> bool {
+        self.viewer.is_some() || self.media.is_some()
+    }
+
+    pub(super) fn set_media(&mut self, media: (DialogId, Entity<MediaViewer>)) {
+        self.media = Some(media);
+    }
+}
+
 impl Workspace {
+    /// Closes the picture viewer once it is shut or its pictures are gone.
+    fn sync_media_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, viewer)) = &self.attachment_previews.media else {
+            return;
+        };
+        let shown = viewer.read(cx);
+        // A drawing is never taken away by what happens behind it.
+        if !shown.closed && (shown.unsaved(cx) || self.media_is_current(shown)) {
+            return;
+        }
+        let (id, was_open) = (*id, !shown.closed);
+        self.attachment_previews.media = None;
+        if was_open {
+            window.defer(cx, move |window, cx| window.close_dialog_by_id(id, cx));
+        }
+    }
+
     pub(super) fn sync_attachment_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_media_viewer(window, cx);
         let chat = self.open.as_ref().filter(|_| self.page() == Panel::Chat);
         let close_viewer = self
             .attachment_previews
@@ -573,6 +619,9 @@ impl Workspace {
     }
 
     fn open_attachment_preview(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if image_format(Path::new(file)).is_some() {
+            return self.open_draft_pictures(file, window, cx);
+        }
         let Some(open) = &self.open else { return };
         let scope = ViewerScope {
             thread: open.thread.id.clone(),
@@ -586,15 +635,16 @@ impl Workspace {
             self.attachment_origins.get(file).cloned(),
             open.workdir.clone(),
         );
-        let at = PictureAt::Draft(open.workdir.join(file));
-        let snapshot = (self.attachment_origins.get(file))
-            .and_then(|origin| origin.snap.clone())
-            .map(|source| self.snapshot_shown(source, Some(at), cx));
-        self.show_attachment_viewer(scope, file_name(file), load, snapshot, window, cx);
+        self.show_attachment_viewer(scope, file_name(file), load, window, cx);
     }
 
     /// The source of capture `ix` in the sent message `item`, read once.
-    fn sent_capture(&self, item: &ItemId, ix: usize, from: &CapturedFrom) -> Arc<SnapShotSource> {
+    pub(super) fn sent_capture(
+        &self,
+        item: &ItemId,
+        ix: usize,
+        from: &CapturedFrom,
+    ) -> Arc<SnapShotSource> {
         (self.attachment_previews.sent.borrow_mut())
             .entry((item.clone(), ix))
             .or_insert_with(|| Arc::new(sent_source(from)))
@@ -622,6 +672,9 @@ impl Workspace {
             return;
         };
         let Some(locator) = entry.locator else { return };
+        if image_format(Path::new(&locator.relative_path)).is_some() {
+            return self.open_sent_pictures(item, created_at, ix, window, cx);
+        }
         let scope = ViewerScope {
             thread: thread.clone(),
             workdir: open.workdir.clone(),
@@ -630,13 +683,8 @@ impl Workspace {
                 created_at,
             },
         };
-        let snapshot = entry.captured.as_ref().map(|from| {
-            let at = PictureAt::Sent(locator.clone(), scope.workdir.clone());
-            (self.sent_capture(item, ix, from), at)
-        });
         let load = ViewerLoad::Sent(locator, scope.workdir.clone());
-        let snapshot = snapshot.map(|(source, at)| self.snapshot_shown(source, Some(at), cx));
-        self.show_attachment_viewer(scope, safe_label(&entry.name), load, snapshot, window, cx);
+        self.show_attachment_viewer(scope, safe_label(&entry.name), load, window, cx);
     }
 
     fn show_attachment_viewer(
@@ -644,18 +692,16 @@ impl Workspace {
         scope: ViewerScope,
         name: String,
         source: ViewerLoad,
-        snapshot: Option<Shown>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sync_attachment_previews(window, cx);
-        if self.attachment_previews.viewer.is_some() || !scope.is_current(self) {
+        if self.attachment_previews.has_viewer() || !scope.is_current(self) {
             return;
         }
         let sent = matches!(scope.source, ViewerSource::Sent { .. });
         let state = Rc::new(ViewerState {
             closed: Cell::new(false),
-            data: Cell::new(false),
             content: RefCell::new(None),
             rich: RefCell::new(None),
         });
@@ -695,54 +741,11 @@ impl Workspace {
                 None => div().text_sm().child("Loading local preview…").into_any_element(),
             }
             };
-            let (bar, content) = match &snapshot {
-                None => (None, content),
-                Some(shown) => {
-                    let toggle = match details(&shown.source) {
-                        Some((_, json)) => {
-                            let data = view.data.get();
-                            let label = match (data, json) {
-                                (true, _) => "Show screenshot",
-                                (false, true) => "Show accessibility JSON",
-                                (false, false) => "Show extracted text",
-                            };
-                            let view = view.clone();
-                            Button::new("snapshot-view-toggle")
-                                .outline()
-                                .small()
-                                .icon(if data {
-                                    IconName::Image
-                                } else {
-                                    IconName::FileText
-                                })
-                                .label(label)
-                                .on_click(move |_, window, _| {
-                                    view.data.set(!view.data.get());
-                                    window.refresh();
-                                })
-                                .into_any_element()
-                        }
-                        None => shown.contents_button("viewer").into_any_element(),
-                    };
-                    let bar = h_flex()
-                        .gap_2()
-                        .child(toggle)
-                        .children(shown.copy_button("viewer"));
-                    let content = if view.data.get() {
-                        data_view("viewer", &shown.source, height, window, cx)
-                            .h(height)
-                            .into_any_element()
-                    } else {
-                        content
-                    };
-                    (Some(bar), content)
-                }
-            };
             let close = view.clone();
             let dismiss = view.clone();
             form.title(name.clone())
                 .width(width)
-                .child(v_flex().gap_2().children(bar).child(content))
+                .child(content)
                 .on_close(move |_, window, cx| {
                     close.closed.set(true);
                     #[cfg(target_os = "macos")]

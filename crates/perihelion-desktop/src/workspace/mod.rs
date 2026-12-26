@@ -871,6 +871,8 @@ pub(crate) use list_pages::sidebar_order;
 mod markers;
 mod mcp_apps;
 mod mcp_sign_in;
+mod media_viewer;
+pub(crate) use media_viewer::open_diagram;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
 mod app_menu;
