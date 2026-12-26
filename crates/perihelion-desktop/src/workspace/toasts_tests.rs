@@ -600,3 +600,40 @@ fn a_cleanup_that_is_cancelled_or_fails_stops_spinning(cx: &mut TestAppContext) 
         });
     }
 }
+
+#[gpui_kit::test]
+fn work_left_half_done_is_said_until_dismissed(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let chat = t.chats[1].clone();
+    let failed = || perihelion_engine::Error::Invalid("conflicts".into());
+    t.with(cx, |view, window, cx| {
+        let conflicts = perihelion_engine::BaseUpdate::Conflicts {
+            base: "main".into(),
+            files: vec!["a.rs".into()],
+            prompt: String::new(),
+        };
+        view.apply_base_update(&chat, Ok(conflicts), window, cx);
+    });
+    t.draw(cx, |_, _| ());
+    t.with(cx, |view, window, cx| {
+        view.apply_base_update(&chat, Err(failed()), window, cx)
+    });
+    t.draw(cx, |_, _| ());
+    t.with(cx, |view, window, cx| view.merge_back(window, cx));
+    t.draw(cx, |_, _| ());
+    t.with(cx, |view, window, cx| {
+        let stopped = perihelion_engine::ShipStep::Stopped("checks failed".into());
+        view.apply_ship_step(&chat, stopped, None, window, cx);
+    });
+    t.pass(cx, SECOND * 60);
+    assert_eq!(t.mounted(cx), 4);
+    let kinds = t.draw(cx, |_, app| {
+        let view = t.owner.read(app);
+        let kinds = view.toasts.manager.iter().map(|(_, toast, _)| toast.kind);
+        kinds.collect::<Vec<_>>()
+    });
+    assert_eq!(
+        kinds,
+        [Kind::Warning, Kind::Error, Kind::Error, Kind::Error]
+    );
+}

@@ -389,7 +389,7 @@ impl Workspace {
                     .into(),
                 );
             }
-            Err(error) => self.fail("Couldn't merge back", error),
+            Err(error) => self.fail_and_keep("Couldn't merge back", error),
         }
         cx.notify();
     }

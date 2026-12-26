@@ -407,6 +407,19 @@ impl Workspace {
         self.notice = Some(said);
     }
 
+    /// A whole line about work left half done, which stays until dismissed.
+    pub(super) fn keep_line(&mut self, kind: Kind, said: impl Into<SharedString>) {
+        let said = said.into();
+        self.toasts.told = Some(Told {
+            said: said.clone(),
+            kind,
+            parts: None,
+            stays: true,
+            thread: None,
+        });
+        self.notice = Some(said);
+    }
+
     /// A line about a git step that worked.
     pub(super) fn succeed(&mut self, said: impl Into<SharedString>) {
         let said = said.into();

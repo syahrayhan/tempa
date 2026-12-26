@@ -483,7 +483,8 @@ impl Workspace {
                         }
                         this.new_thread(&created.project.id, window, cx);
                         if !created.warnings.is_empty() {
-                            this.notice = Some(created.warnings.join(" ").into());
+                            let said = created.warnings.join(" ");
+                            this.keep_line(super::toasts::Kind::Warning, said);
                         }
                     }
                     Err(error) => this.fail("Couldn't create the project", error),

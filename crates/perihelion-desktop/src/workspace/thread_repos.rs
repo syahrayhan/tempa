@@ -170,7 +170,7 @@ impl Workspace {
             release_git(&busy, &workdir, cx);
             let _ = this.update(cx, |this, cx| {
                 match done {
-                    Ok(Some(warning)) => this.notice = Some(warning.into()),
+                    Ok(Some(warning)) => this.keep_line(super::toasts::Kind::Warning, warning),
                     Ok(None) => {}
                     Err(error) => this.fail("Couldn't change the chat's repositories", error),
                 }

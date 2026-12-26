@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
+use super::toasts::Kind;
+
 const PREPARING: &str = "Preparing worktree…";
 
 impl Workspace {
@@ -130,12 +132,14 @@ impl Workspace {
                                     Some(threads::carried_notice(carried, &made.thread).into());
                             }
                             if let Some(warning) = warning {
-                                this.notice = Some(warning.into());
+                                this.keep_line(Kind::Warning, warning);
                             }
                             if !made.kept.is_empty() {
                                 let kept = kept_notice(&made.kept);
-                                this.notice =
-                                    Some(format!("{kept} This chat has a new worktree.").into());
+                                this.keep_line(
+                                    Kind::Warning,
+                                    format!("{kept} This chat has a new worktree."),
+                                );
                             }
                             after = Some((scripts, workdir, shown));
                         }
@@ -278,9 +282,11 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 release_git(&this.git_busy.clone(), &workdir, cx);
                 match result {
-                    Ok(kept) if !kept.is_empty() => this.notice = Some(kept_notice(&kept).into()),
+                    Ok(kept) if !kept.is_empty() => {
+                        this.keep_line(Kind::Warning, kept_notice(&kept))
+                    }
                     Ok(_) => {}
-                    Err(error) => this.fail(failure, error),
+                    Err(error) => this.fail_and_keep(failure, error),
                 }
                 this.reload_projects();
                 if this
