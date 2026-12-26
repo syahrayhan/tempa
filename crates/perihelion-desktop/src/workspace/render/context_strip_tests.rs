@@ -457,3 +457,29 @@ fn the_previous_worktree_shortcut_takes_the_one_used_last(cx: &mut TestAppContex
     let used = used.unwrap().worktree_path.unwrap();
     assert!(used.ends_with("mine"), "{used}");
 }
+
+#[gpui_kit::test]
+fn a_right_click_on_a_ref_copies_its_name(cx: &mut TestAppContext) {
+    let (view, frame, _, _dirs) = waiting_chat(cx);
+    cx.update_window(frame, |_, window, app| {
+        window.render_frame(app);
+        view.update(app, |ws, cx| {
+            ws.toggle_strip_menu(StripMenu::Branch, window, cx)
+        });
+        window.render_frame(app);
+        window.render_frame(app);
+        window.right_click("strip-row-0", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame, |_, window, app| {
+        window.render_frame(app);
+        window.within("popup-menu").click(0usize, app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("main".into())
+    );
+}

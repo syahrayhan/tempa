@@ -2,7 +2,10 @@
 //! row, and only the rows on screen are drawn.
 
 use super::*;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use crate::menus::{self, Entry as MenuRow};
+use crate::preview_view::{PreviewKind, detect_preview_kind};
+use crate::workspace::open_in;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
     DismissEvent, KeyDownEvent, MouseButton, Role, ScrollStrategy, WeakEntity, anchored, deferred,
     point, uniform_list,
@@ -695,70 +698,110 @@ impl FileExplorerView {
             .into_any_element()
     }
 
-    /// The menu of a row: what T3 Code offers, then what only Perihelion has.
+    /// The rows of a file's or folder's menu: what T3 Code offers, then what only
+    /// Perihelion has.
+    fn row_entries(&self, entry: &Entry, owner: &WeakEntity<Self>) -> Vec<MenuRow> {
+        let item = |label: SharedString,
+                    run: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
+            let (owner, root, rel) = (owner.clone(), self.root.clone(), entry.rel.clone());
+            MenuRow::new(label).run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    // A menu left open over another folder acts on nothing.
+                    if this.root == root {
+                        run(this, &rel, window, cx);
+                    }
+                });
+            })
+        };
+        let file = !entry.is_dir;
+        let mut rows = Vec::new();
+        if file {
+            rows.push(item("Open in new tab".into(), |this, rel, window, cx| {
+                this.pick_file(rel, true, window, cx)
+            }));
+            if detect_preview_kind(Path::new(&entry.rel)) == PreviewKind::Markdown {
+                rows.push(item("Open preview".into(), |this, rel, window, cx| {
+                    this.set_drawn(rel, true, window, cx);
+                    this.pick_file(rel, true, window, cx)
+                }));
+            }
+        }
+        rows.push(
+            item("Open".into(), |this, rel, _, cx| {
+                cx.open_with_system(&this.root.join(rel))
+            })
+            .icon(IconName::Pencil),
+        );
+        rows.push(
+            item(REVEAL_LABEL.into(), |this, rel, _, cx| {
+                this.reveal_path(rel, cx)
+            })
+            .icon(IconName::FolderTree),
+        );
+        let editors: Vec<MenuRow> = open_in::installed()
+            .iter()
+            .map(|(app, location)| {
+                let (owner, root, rel) = (owner.clone(), self.root.clone(), entry.rel.clone());
+                MenuRow::new(app.label).run(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.root == root {
+                            this.open_in_editor(location.clone(), &rel, cx)
+                        }
+                    });
+                })
+            })
+            .collect();
+        if !editors.is_empty() {
+            rows.push(MenuRow::new("Open with").children(editors));
+        }
+        if file {
+            rows.push(item("Download".into(), |this, rel, _, cx| {
+                this.save_copy(rel, cx)
+            }));
+            rows.push(item("Copy file".into(), |this, rel, _, cx| {
+                this.copy_file(rel, cx)
+            }));
+        }
+        rows.push(item("Copy path".into(), |this, rel, _, cx| {
+            let path = this.root.join(rel);
+            cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        }));
+        rows.push(item("Copy mention".into(), |_, rel, _, cx| {
+            cx.emit(FileExplorerEvent::CopyMention(rel.to_string()))
+        }));
+        rows.push(item("Add to chat".into(), |_, rel, _, cx| {
+            cx.emit(FileExplorerEvent::MentionFile(rel.to_string()))
+        }));
+        rows.push(
+            item("New file".into(), |this, rel, window, cx| {
+                this.create_beside(CreateKind::File, rel, window, cx)
+            })
+            .separated(),
+        );
+        rows.push(item("New folder".into(), |this, rel, window, cx| {
+            this.create_beside(CreateKind::Folder, rel, window, cx)
+        }));
+        rows.push(item("Rename".into(), |this, rel, window, cx| {
+            this.open_input(InputMode::Rename(rel.to_string()), window, cx)
+        }));
+        if file {
+            rows.push(
+                item("Delete".into(), |this, rel, window, cx| {
+                    this.confirm_delete(rel.to_string(), window, cx)
+                })
+                .danger(),
+            );
+        }
+        rows
+    }
+
     fn row_menu(
         &self,
         entry: &Entry,
         owner: WeakEntity<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let root = self.root.clone();
-        let rel = entry.rel.clone();
-        let is_dir = entry.is_dir;
-        move |menu, _, _| {
-            let item =
-                |label: &'static str, run: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
-                    let (owner, root, rel) = (owner.clone(), root.clone(), rel.clone());
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |this, cx| {
-                            // A menu left open over another folder acts on nothing.
-                            if this.root == root {
-                                run(this, &rel, window, cx);
-                            }
-                        });
-                    })
-                };
-            let menu = if is_dir {
-                menu
-            } else {
-                let menu = menu.item(item("Open in new tab", |this, rel, window, cx| {
-                    this.pick_file(rel, true, window, cx)
-                }));
-                menu.item(item("Download", |this, rel, _, cx| this.save_copy(rel, cx)))
-                    .item(item("Copy file", |this, rel, _, cx| {
-                        this.copy_file(rel, cx)
-                    }))
-            };
-            let mut menu = menu
-                .item(item(REVEAL_LABEL, |this, rel, _, cx| {
-                    this.reveal_path(rel, cx)
-                }))
-                .item(item("Copy path", |this, rel, _, cx| {
-                    let path = this.root.join(rel);
-                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                }))
-                .item(item("Copy mention", |_, rel, _, cx| {
-                    cx.emit(FileExplorerEvent::CopyMention(rel.to_string()))
-                }))
-                .item(item("Add to chat", |_, rel, _, cx| {
-                    cx.emit(FileExplorerEvent::MentionFile(rel.to_string()))
-                }))
-                .separator()
-                .item(item("New file", |this, rel, window, cx| {
-                    this.create_beside(CreateKind::File, rel, window, cx)
-                }))
-                .item(item("New folder", |this, rel, window, cx| {
-                    this.create_beside(CreateKind::Folder, rel, window, cx)
-                }))
-                .item(item("Rename", |this, rel, window, cx| {
-                    this.open_input(InputMode::Rename(rel.to_string()), window, cx)
-                }));
-            if !is_dir {
-                menu = menu.item(item("Delete", |this, rel, window, cx| {
-                    this.confirm_delete(rel.to_string(), window, cx)
-                }));
-            }
-            menu
-        }
+        let rows = self.row_entries(entry, &owner);
+        move |menu, window, cx| menus::fill(menu, &rows, window, cx)
     }
 
     /// The subheader with the search, then the rows or what stands in their place.
@@ -1231,6 +1274,52 @@ mod tests {
         step(&|window, app| window.press("enter", app));
         view.read_with(cx, |files, _| {
             assert_eq!(files.selected.as_deref(), Some("b.txt"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_files_menu_has_t3_codes_rows_first(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        let dir = folder(&["a.md"]);
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let entry = Entry {
+                name: "a.md".into(),
+                rel: "a.md".into(),
+                is_dir: false,
+                ignored: false,
+            };
+            let mut rows =
+                crate::menus::outline(&view.read(app).row_entries(&entry, &view.downgrade()));
+            // The editors are the ones this computer has.
+            rows.retain(|row| !row.starts_with("Open with"));
+            assert_eq!(
+                rows,
+                [
+                    "Open in new tab",
+                    "Open preview",
+                    "Open",
+                    REVEAL_LABEL,
+                    "Download",
+                    "Copy file",
+                    "Copy path",
+                    "Copy mention",
+                    "Add to chat",
+                    "---",
+                    "New file",
+                    "New folder",
+                    "Rename",
+                    "Delete",
+                ]
+            );
         });
     }
 }

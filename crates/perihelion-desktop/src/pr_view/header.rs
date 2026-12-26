@@ -4,7 +4,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _, h_flex, input::Textarea, popover::Popover, v_flex,
+    button::ButtonVariants as _, h_flex, input::Textarea, menu::ContextMenuExt as _,
+    popover::Popover, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement,
@@ -15,6 +16,7 @@ use perihelion_git::{Mergeability, PrDetail, PrHost, PrState};
 
 use super::summary::avatar;
 use super::{Editor, PrAction, PrLayout, PrView, PrViewEvent, age};
+use crate::menus;
 use crate::motion::Button;
 use crate::theme;
 
@@ -202,7 +204,13 @@ impl PrView {
                     .child(format!("#{number}"))
                     .child(Icon::new(IconName::ExternalLink).size_2p5()),
             )
-            .on_click(move |_, _, cx| super::open_link(&url, cx));
+            .on_click({
+                let url = url.clone();
+                move |_, _, cx| super::open_link(&url, cx)
+            })
+            .context_menu(move |menu, window, cx| {
+                menus::fill(menu, &super::link_entries(&url), window, cx)
+            });
         let crumbs = h_flex()
             .flex_1()
             .min_w_0()

@@ -88,7 +88,7 @@ impl Workspace {
     }
 
     /// Closes the window and shows its chat in the main one.
-    fn return_popout(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn return_popout(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
         self.popouts.remove(thread_id);
         cx.notify();
         let (main, thread_id) = (self.window_handle, thread_id.clone());
@@ -101,43 +101,6 @@ impl Workspace {
                 });
             });
         });
-    }
-
-    pub(super) fn popout_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        cx: &mut App,
-    ) -> PopupMenu {
-        let Some((on, popped)) = owner.upgrade().map(|owner| {
-            let this = owner.read(cx);
-            (
-                this.settings.thread_popout_windows,
-                this.popouts.contains_key(thread_id),
-            )
-        }) else {
-            return menu;
-        };
-        if !on && !popped {
-            return menu;
-        }
-        let (owner, thread_id) = (owner.clone(), thread_id.clone());
-        let label = if popped {
-            "Return to main window"
-        } else {
-            "Pop out into window"
-        };
-        menu.item(
-            render::context_menu::command(label).on_click(move |_, _, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    if popped {
-                        this.return_popout(&thread_id, cx)
-                    } else {
-                        this.pop_out(&thread_id, cx)
-                    }
-                });
-            }),
-        )
     }
 
     fn render_popout(

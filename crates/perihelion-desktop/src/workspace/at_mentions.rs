@@ -199,7 +199,7 @@ mod tests {
             w.render_frame(app);
             let mut menu = w.within("popup-menu");
             assert!(menu.find_by_label("Copy link").visible());
-            menu.click(7usize, app);
+            menu.click(8usize, app);
             let copied = app.read_from_clipboard().and_then(|item| item.text());
             let link = format!("perihelion://thread/{}", ids[1]);
             assert_eq!(copied.as_deref(), Some(link.as_str()));

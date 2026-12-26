@@ -295,8 +295,8 @@ impl Workspace {
                     .flex_none()
                     .text_color(muted),
                 )
-                .context_menu(move |menu, _, _| {
-                    Self::project_menu(menu, &owner, &project, &repos, &meta)
+                .context_menu(move |menu, window, cx| {
+                    Self::project_menu(menu, &owner, &project, &repos, &meta, window, cx)
                 }),
             )
             .child(
