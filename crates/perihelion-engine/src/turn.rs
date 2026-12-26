@@ -230,7 +230,7 @@ impl Engine {
         self.validated_account_launch(choice)?;
         if context.fresh_session && self.merge_back_pending(thread_id)? {
             return Err(crate::error::Error::Invalid(
-                "Send a message without /clear to apply the merged context first.".into(),
+                "This chat has merged context that the agent has not seen. Send it a message before you start a fresh session.".into(),
             ));
         }
         let before = self.thread_of(thread_id)?.status;

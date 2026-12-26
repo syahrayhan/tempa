@@ -34,9 +34,9 @@ pub(super) enum From {
     Start,
     /// The words selected in the reply.
     Selection(String),
-    /// A clicked word, and the paragraph around it.
-    Word(String, String),
 }
+
+const NOT_READ: &str = "This part of the reply is not read aloud.";
 
 struct Reading {
     id: u64,
@@ -129,7 +129,36 @@ impl Workspace {
         }
     }
 
+    /// Goes on from `passage` in the reply being read, or from the `word` in it. Reading stays
+    /// where it is when the passage is not read aloud, such as code. `None` if another reply or
+    /// none is read.
+    fn seek_reading(
+        &mut self,
+        item: &ItemId,
+        passage: &str,
+        word: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let reading = (self.read_aloud.reading.as_ref())
+            .filter(|reading| reading.item.as_ref() == Some(item))?;
+        let Some(at) = spoken_offset(&reading.text, passage, word) else {
+            return Some(false);
+        };
+        let reading = self.read_aloud.reading.take()?;
+        self.read_from(reading.item, reading.thread, reading.text, at, cx);
+        Some(true)
+    }
+
     fn read_reply(&mut self, item: &Item, from: From, cx: &mut Context<Self>) {
+        if let From::Selection(words) = &from
+            && let Some(found) = self.seek_reading(&item.id, words, None, cx)
+        {
+            if !found {
+                self.notice = Some(NOT_READ.into());
+                cx.notify();
+            }
+            return;
+        }
         self.stop_reading(cx);
         let asked = self.read_aloud.count;
         let (id, thread) = (item.id.clone(), item.thread_id.clone());
@@ -142,11 +171,10 @@ impl Workspace {
                 .background_spawn(async move {
                     let text = speakable(&markdown, code);
                     let at = match &from {
-                        From::Start => None,
+                        From::Start => Some(0),
                         From::Selection(words) => spoken_offset(&text, words, None),
-                        From::Word(word, paragraph) => spoken_offset(&text, paragraph, Some(word)),
                     };
-                    (text, at.unwrap_or(0))
+                    (text, at)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -163,6 +191,10 @@ impl Workspace {
                     this.notice = Some("There is nothing to read in this reply.".into());
                     return cx.notify();
                 }
+                let Some(at) = at else {
+                    this.notice = Some(NOT_READ.into());
+                    return cx.notify();
+                };
                 this.read_from(Some(id), Some(thread), text, at, cx);
             });
         })
@@ -363,14 +395,14 @@ impl Workspace {
                     {
                         return;
                     }
-                    let (at, item) = (click.up.position, item.clone());
+                    let (at, item) = (click.up.position, item.id.clone());
                     let this = cx.entity();
                     window.defer(cx, move |window, cx| {
                         let word = selection_of_clicks(at, 2, window, cx);
                         let paragraph = selection_of_clicks(at, 3, window, cx);
                         if !word.trim().is_empty() {
                             this.update(cx, |this, cx| {
-                                this.read_reply(&item, From::Word(word, paragraph), cx);
+                                this.seek_reading(&item, &paragraph, Some(&word), cx);
                             });
                         }
                     });
@@ -703,6 +735,23 @@ mod tests {
             "{last}"
         );
         assert!(reply.text.contains(&last), "{last}");
+        // Code is not read: a click on it, or "Read from here", leaves the voice where it is.
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                let seek = |view: &mut Workspace, passage, word, cx: &mut Context<Workspace>| {
+                    view.seek_reading(&reply.id, passage, word, cx)
+                };
+                assert_eq!(
+                    seek(view, "bravo --all --now", Some("bravo"), cx),
+                    Some(false)
+                );
+                let words = "bravo --all --now".to_owned();
+                view.read_reply(&reply, From::Selection(words), cx);
+                assert!(view.read_aloud.reading.is_some());
+                assert_eq!(view.notice.take().as_deref(), Some(NOT_READ));
+            });
+        });
+        assert_eq!(spoken().len(), 2, "{:?}", spoken());
         // Selected text offers reading from there.
         step(cx, &|w, app| {
             let actions = w

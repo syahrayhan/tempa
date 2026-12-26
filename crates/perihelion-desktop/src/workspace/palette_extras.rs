@@ -182,9 +182,11 @@ impl Workspace {
     }
 
     pub(super) fn toggle_thread_grouping(&mut self, cx: &mut Context<Self>) {
-        self.settings.project_folders = !self.settings.project_folders;
-        if let Err(error) = self.engine.save_settings(&self.settings) {
-            self.fail("Couldn't save the setting", error);
+        let grouped = !self.settings.project_folders;
+        // Only this one: Settings may have saved others since `self.settings` was read.
+        match (self.engine).update_settings(|settings| settings.project_folders = grouped) {
+            Ok(_) => self.settings.project_folders = grouped,
+            Err(error) => self.fail("Couldn't save the setting", error),
         }
         cx.notify();
     }
@@ -236,9 +238,15 @@ mod tests {
                 );
 
                 let grouped = this.settings.project_folders;
+                // A page of Settings saved this behind the window's back.
+                this.engine
+                    .update_settings(|settings| settings.voice.read_speed = 125)
+                    .unwrap();
                 this.toggle_thread_grouping(cx);
                 assert_eq!(this.settings.project_folders, !grouped);
-                assert_eq!(this.engine.settings().unwrap().project_folders, !grouped);
+                let saved = this.engine.settings().unwrap();
+                assert_eq!(saved.project_folders, !grouped);
+                assert_eq!(saved.voice.read_speed, 125);
 
                 this.toggle_theme_editor(&ToggleThemeEditor, window, cx);
                 assert!(this.panel == Panel::Settings);

@@ -59,22 +59,31 @@ fn place_of(text: &[(usize, &str)], passage: &[(usize, &str)]) -> Option<usize> 
         .map(|(_, at)| at.0)
 }
 
+/// Words that show that a passage is in the read text, and not only a word of it: skipped code
+/// often has one that the prose has too.
+const SURE_WORDS: usize = 3;
+
 /// Where in the read `text` to go on from, in bytes: the start of `passage` as the screen shows
-/// it, or with a `word` the first such word in that passage.
+/// it, or with a `word` the first such word in that passage. None if the passage is not read.
 // shortcut: of two same words in one paragraph the first is read; hit-test the text once the
 // kit tells where a click landed.
 pub fn spoken_offset(text: &str, passage: &str, word: Option<&str>) -> Option<usize> {
     let all = words(text);
-    let at = place_of(&all, &words(passage));
-    let Some(word) = word else {
-        return at.map(|at| all[at].0);
-    };
-    let word = words(word).first()?.1;
-    let from = at.unwrap_or(0);
-    all[from..]
+    let passage = words(passage);
+    let at = place_of(&all, &passage)?;
+    let agreeing = all[at..]
         .iter()
-        .chain(&all[..from])
-        .find(|(_, other)| *other == word)
+        .zip(&passage)
+        .take_while(|(a, b)| a.1 == b.1);
+    if agreeing.count() < passage.len().min(SURE_WORDS) {
+        return None;
+    }
+    let word = word.and_then(|word| Some(words(word).first()?.1));
+    all[at..]
+        .iter()
+        .take(passage.len())
+        .find(|(_, other)| Some(*other) == word)
+        .or(all.get(at))
         .map(|(start, _)| *start)
 }
 

@@ -1,6 +1,9 @@
 //! `/clear`: the next message of a chat starts a fresh agent session. The chat keeps what was
 //! said above a "New session" divider; the agent is told none of it.
 
+use std::collections::HashMap;
+use std::sync::{MutexGuard, PoisonError};
+
 use perihelion_core::{
     Item, ItemId, ItemKind, ItemStatus, ProviderSessionId, Run, RunStatus, ThreadId,
 };
@@ -39,17 +42,34 @@ impl Engine {
         if !has_message(&self.store().list_items(thread_id)?) {
             return Ok(false);
         }
-        self.store().set_setting(&armed_key(thread_id), "1")?;
+        self.set_fresh_armed(thread_id, true)?;
         Ok(true)
+    }
+
+    fn fresh_armed(&self) -> MutexGuard<'_, HashMap<ThreadId, bool>> {
+        (self.inner.fresh_armed.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_fresh_armed(&self, thread_id: &ThreadId, armed: bool) -> Result<()> {
+        // Held over the write, so that memory and store agree.
+        let mut known = self.fresh_armed();
+        let value = if armed { "1" } else { "" };
+        self.store().set_setting(&armed_key(thread_id), value)?;
+        known.insert(thread_id.clone(), armed);
+        Ok(())
     }
 
     /// Keeps the current session after all.
     pub fn disarm_fresh_session(&self, thread_id: &ThreadId) -> Result<()> {
-        Ok(self.store().set_setting(&armed_key(thread_id), "")?)
+        self.set_fresh_armed(thread_id, false)
     }
 
     pub fn fresh_session_armed(&self, thread_id: &ThreadId) -> bool {
-        matches!(self.store().get_setting(&armed_key(thread_id)), Ok(Some(armed)) if armed == "1")
+        *self.fresh_armed()
+            .entry(thread_id.clone())
+            .or_insert_with(|| {
+                matches!(self.store().get_setting(&armed_key(thread_id)), Ok(Some(armed)) if armed == "1")
+            })
     }
 
     /// Makes every session of `thread_id` forget its native session, so none is resumed.

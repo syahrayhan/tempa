@@ -399,5 +399,8 @@ fn the_screen_s_words_find_their_place_in_what_is_read() {
         Some("fix.\nThen rest, and ship the docs.")
     );
     assert_eq!(from("nothing here", None), None);
-    assert_eq!(from("Then rest", Some("absent")), None);
+    assert_eq!(from("Ship the fix.", Some("absent")), Some(text));
+    // Code that is not read, though the prose has a word of it.
+    assert_eq!(from("ship --all --now", Some("ship")), None);
+    assert_eq!(from("ship --all --now", None), None);
 }
