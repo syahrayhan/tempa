@@ -634,6 +634,8 @@ pub struct AppSettings {
     pub render_math: bool,
     /// Dictation and reading replies aloud.
     pub voice: crate::voice::VoiceSettings,
+    /// Pictures of other windows, taken by a shortcut. Off by default.
+    pub snap_shot: crate::snapshots::SnapShotSettings,
     /// File name, in the data folder, of the image behind the conversation.
     pub background_image: Option<String>,
     pub font_size: u16,
@@ -916,6 +918,7 @@ impl Default for AppSettings {
             word_wrap: true,
             render_math: false,
             voice: Default::default(),
+            snap_shot: Default::default(),
             background_image: None,
             font_size: 16,
             mono_font_size: 13,

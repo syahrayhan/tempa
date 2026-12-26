@@ -130,6 +130,7 @@ mod ship;
 mod side_chat;
 mod sidebar;
 mod skills;
+pub mod snapshots;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -286,6 +287,7 @@ pub use multitask::{
 };
 pub use perihelion_acp::processes::{Process, child_processes, stop_process};
 pub use perihelion_store::{SavedComposerDraft, SavedFile, SearchHit};
+pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use permission_modes::{
     ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
 };

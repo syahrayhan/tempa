@@ -27,6 +27,7 @@ pub mod preview_view;
 mod review_comment;
 pub mod review_view;
 pub mod settings_view;
+pub mod snapshot;
 pub mod terminal_view;
 pub mod theme;
 pub mod updates;

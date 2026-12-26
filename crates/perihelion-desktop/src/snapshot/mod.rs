@@ -1,0 +1,227 @@
+//! SnapShots: every call to the system stands behind [`System`]. Only the app
+//! installs the real one, so tests and examples never touch this computer's
+//! screen, keys or permissions.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::{App, Global};
+use perihelion_core::ItemId;
+use perihelion_engine::snapshots::{
+    Bounds, CaptureError, FrontApp, MAX_HEIGHT, MAX_WIDTH, captured_window, front_window,
+};
+
+#[cfg(test)]
+pub(crate) mod fake;
+#[cfg(target_os = "macos")]
+mod mac;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    ScreenRecording,
+    Accessibility,
+}
+
+impl Permission {
+    /// Its page in System Settings.
+    pub(crate) fn settings_url(self) -> &'static str {
+        match self {
+            Self::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            Self::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+        }
+    }
+}
+
+pub trait System: Send + Sync {
+    fn supported(&self) -> bool;
+    fn front_app(&self) -> Option<FrontApp>;
+    /// Pixels per point on the screen that shows `bounds`.
+    fn scale_factor(&self, bounds: &Bounds) -> f64;
+    /// The PNG of the window `id`.
+    fn screenshot(&self, window: u32) -> Result<Vec<u8>, CaptureError>;
+    /// Looks only: never prompts.
+    fn allowed(&self, permission: Permission) -> bool;
+    /// Has macOS ask for it. Only the setup's buttons call this.
+    fn ask(&self, permission: Permission);
+}
+
+struct Unsupported;
+
+impl System for Unsupported {
+    fn supported(&self) -> bool {
+        false
+    }
+    fn front_app(&self) -> Option<FrontApp> {
+        None
+    }
+    fn scale_factor(&self, _: &Bounds) -> f64 {
+        1.
+    }
+    fn screenshot(&self, _: u32) -> Result<Vec<u8>, CaptureError> {
+        Err(CaptureError::Failed)
+    }
+    fn allowed(&self, _: Permission) -> bool {
+        false
+    }
+    fn ask(&self, _: Permission) {}
+}
+
+struct Installed(Arc<dyn System>);
+
+impl Global for Installed {}
+
+/// Uses `system` for SnapShots from here on.
+pub fn install(system: Arc<dyn System>, cx: &mut App) {
+    cx.set_global(Installed(system));
+}
+
+/// Uses this computer's screen and keys. Only the app calls this.
+pub fn install_system(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    install(Arc::new(mac::Mac), cx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
+pub(crate) fn system(cx: &App) -> Arc<dyn System> {
+    cx.try_global::<Installed>().map_or_else(
+        || Arc::new(Unsupported) as _,
+        |installed| installed.0.clone(),
+    )
+}
+
+/// A picture taken, in the folder pastes go to.
+#[derive(Clone, Debug)]
+pub(crate) struct Taken {
+    pub(crate) path: PathBuf,
+    pub(crate) app: String,
+    pub(crate) title: String,
+    pub(crate) bundle_id: Option<String>,
+    pub(crate) pid: i32,
+    /// Where the window is on the screen, in points.
+    pub(crate) bounds: Bounds,
+    /// The picture's size in pixels.
+    pub(crate) size: (u32, u32),
+}
+
+/// `text`, trimmed, without NULs, of at most `max` characters.
+fn bounded(text: &str, max: usize) -> String {
+    let text = text.replace('\0', "");
+    let text: String = text.trim().chars().take(max).collect();
+    text.trim_end().to_owned()
+}
+
+/// Takes the window in front. Blocks: call off the UI thread.
+pub(crate) fn take(system: &dyn System) -> Result<Taken, CaptureError> {
+    if !system.allowed(Permission::ScreenRecording) {
+        return Err(CaptureError::NotAllowed);
+    }
+    let app = system.front_app().ok_or(CaptureError::NoWindow)?;
+    let front = front_window(&app.windows).ok_or(CaptureError::NoWindow)?;
+    let png = system.screenshot(app.windows[front].id)?;
+    let picture = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .map_err(|_| CaptureError::Failed)?;
+    let size = (picture.width(), picture.height());
+    let window = captured_window(&app.windows, front, size, |b| system.scale_factor(b));
+    // At most one pixel per point, and no larger than T3 Code's limits.
+    let scale = (1. / system.scale_factor(&window.bounds).max(1.))
+        .min(f64::from(MAX_WIDTH) / f64::from(size.0))
+        .min(f64::from(MAX_HEIGHT) / f64::from(size.1))
+        .min(1.);
+    let side = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    let (bytes, size) = if scale < 1. {
+        let size = (side(size.0), side(size.1));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture
+            .resize_exact(size.0, size.1, image::imageops::FilterType::Lanczos3)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .map_err(|_| CaptureError::Failed)?;
+        (bytes.into_inner(), size)
+    } else {
+        (png, size)
+    };
+    let path = store(&bytes).map_err(|_| CaptureError::Failed)?;
+    let name = bounded(&app.name, 255);
+    let name = if name.is_empty() {
+        "Window".to_owned()
+    } else {
+        name
+    };
+    let title = bounded(&window.title, 1000);
+    Ok(Taken {
+        path,
+        title: if title.is_empty() {
+            name.clone()
+        } else {
+            title
+        },
+        app: name,
+        bundle_id: app.bundle_id.map(|id| bounded(&id, 255)),
+        pid: app.pid,
+        bounds: window.bounds,
+        size,
+    })
+}
+
+/// Writes the picture in a folder of its own that only this user can read.
+fn store(png: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    let dir = crate::attachment_preview::pasted_root().join(ItemId::generate().to_string());
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        builder.mode(0o700);
+        options.mode(0o600);
+    }
+    builder.create(&dir)?;
+    let path = dir.join(format!("window-{}.png", perihelion_core::now_ms()));
+    options.open(&path)?.write_all(png)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::{Fake, window};
+    use super::*;
+
+    #[test]
+    fn a_window_is_taken_scaled_to_points_and_kept_private() {
+        let fake = Fake::new(vec![window(7, "  Notes\0 ", 800., 600.)], (1600, 1200));
+        fake.lock().scale = 2.;
+        let taken = take(&*fake).unwrap();
+        assert_eq!(fake.lock().captured, [7]);
+        assert_eq!((taken.app.as_str(), taken.title.as_str()), ("Editor", "Notes"));
+        assert_eq!(taken.size, (800, 600));
+        assert_eq!(image::image_dimensions(&taken.path).unwrap(), (800, 600));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode();
+            assert_eq!(mode(&taken.path) & 0o777, 0o600);
+            assert_eq!(mode(taken.path.parent().unwrap()) & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn a_huge_window_stays_within_the_limits_and_no_window_is_an_error() {
+        let fake = Fake::new(vec![window(1, "", 4000., 1000.)], (4000, 1000));
+        let taken = take(&*fake).unwrap();
+        assert_eq!(taken.size, (2560, 640));
+        assert_eq!(taken.title, "Editor");
+        let none = Fake::new(Vec::new(), (1, 1));
+        assert_eq!(take(&*none).unwrap_err(), CaptureError::NoWindow);
+        assert!(none.lock().captured.is_empty());
+        let refused = Fake::new(vec![window(1, "Notes", 10., 10.)], (10, 10));
+        refused.lock().screen_recording = false;
+        assert_eq!(take(&*refused).unwrap_err(), CaptureError::NotAllowed);
+        assert!(refused.lock().captured.is_empty() && refused.lock().asked.is_empty());
+    }
+}
