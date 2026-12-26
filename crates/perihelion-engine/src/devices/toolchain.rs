@@ -11,6 +11,8 @@ use super::process;
 /// The device hub package and the version Perihelion was built for.
 pub const DEVICE_HUB_PACKAGE: &str = "expo-device-hub";
 pub const DEVICE_HUB_VERSION: &str = "0.26.1";
+/// The `agent-device` agents drive devices with, and a pool is leased through.
+pub const AGENT_DEVICE_VERSION: &str = "0.22.0";
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// The oldest Node the hub runs on.
@@ -190,7 +192,8 @@ pub(super) fn ensure(
     ensure_package(root, &hub, npm, path, started)
 }
 
-/// Installs the CLI that leases from a device pool, at T3 Code's pin.
+/// Installs the CLI agents drive devices with and pools lease through, at T3
+/// Code's pin.
 pub(super) fn ensure_agent_device(
     root: &Path,
     npm: Option<PathBuf>,
@@ -199,7 +202,7 @@ pub(super) fn ensure_agent_device(
 ) -> Result<PathBuf, String> {
     let cli = Package {
         name: "agent-device",
-        version: "0.22.0",
+        version: AGENT_DEVICE_VERSION,
         entry: "bin/agent-device.mjs",
     };
     ensure_package(root, &cli, npm, path, started)

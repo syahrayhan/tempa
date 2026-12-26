@@ -269,8 +269,8 @@ pub use composer_text::{
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
-    AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
-    Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
+    AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
+    Decision as PermissionDecision, Device, DeviceAction, DeviceContext, DeviceDetail, DeviceEventLine, DeviceOutcome,
     DeviceSettings, DeviceSource, DeviceSourceKind, Devices, Env as DeviceEnv, Fold as DeviceFold,
     HostReport, HubAccess, LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing,
     MachineGateway as DeviceMachineGateway, Orientation as DeviceOrientation,

@@ -18,6 +18,16 @@ pub(super) fn signal_group(pid: u32, signal: &str) {
         .status();
 }
 
+/// Signals the one process `pid`, whatever its group.
+pub(super) fn signal(pid: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .args([format!("-{signal}"), "--".into(), pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 /// Makes the child lead its own process group, so [`signal_group`] reaches its
 /// helpers and nothing else.
 pub(super) fn own_group(command: &mut Command) {

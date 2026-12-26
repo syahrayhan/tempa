@@ -1,0 +1,369 @@
+//! A fake hub, a fake daemon, a fake npm and a fake node: nothing is
+//! downloaded and no device is touched.
+
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::devices::tests::{HUB_LIST, env, fake_hub, script};
+use crate::Isolation;
+use perihelion_core::ProjectId;
+
+const NPM: &str = r#"echo "$@" >> "$(dirname "$0")/npm.log"
+mkdir -p "$3/node_modules/agent-device/bin"
+echo entry > "$3/node_modules/agent-device/bin/agent-device.mjs""#;
+
+/// A PNG header of 8 by 16, which is all the tool reads.
+const XCRUN: &str = r#"for last; do :; done
+case "$*" in *screenshot*) printf '\211PNG\r\n\032\n\000\000\000\015IHDR\000\000\000\010\000\000\000\020' > "$last";; esac"#;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    engine: Engine,
+    project: ProjectId,
+    /// What the fake daemon was asked.
+    daemon: Arc<Mutex<Vec<String>>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _) = fake_hub(|request| match request.ends_with("/api/devices") {
+            true => (200, HUB_LIST.to_owned()),
+            false => (200, r#"{"ok":true}"#.to_owned()),
+        });
+        let (port, daemon) = fake_hub(|_| (200, "{}".to_owned()));
+        let bin = dir.path().join("bin");
+        script(&bin.join("npm"), NPM);
+        script(&bin.join("xcrun"), XCRUN);
+        script(
+            &bin.join("node"),
+            &format!(
+                r#"case "$1" in --version) echo v22.12.0;; *)
+echo "$2 $AGENT_DEVICE_DAEMON_SERVER_MODE" >> "$(dirname "$0")/node.log"
+printf '{{"httpPort":{port},"token":"secret-daemon","version":"0.22.0","pid":999999999}}' > "$AGENT_DEVICE_STATE_DIR/daemon.json";;
+esac"#
+            ),
+        );
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        engine.devices().use_env(env(dir.path()));
+        engine.devices().attach(hub, "secret");
+        engine
+            .update_settings(|s| {
+                s.use_devices = true;
+                s.devices_set_up = true;
+                s.agent_device_access = true;
+            })
+            .unwrap();
+        let folder = dir.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = engine.add_project(&folder).unwrap().id;
+        Self {
+            dir,
+            engine,
+            project,
+            daemon,
+        }
+    }
+
+    fn chat(&self, title: &str) -> ThreadId {
+        self.engine
+            .create_thread(&self.project, title, Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    }
+
+    fn ask(&self, chat: &ThreadId, tool: &str, args: Value) -> Result<DeviceOutcome, String> {
+        self.engine
+            .device_request(chat, tool, &args, &DeviceContext::default())
+    }
+
+    /// The sessions the daemon was told to close.
+    fn released(&self) -> usize {
+        let asked = self.daemon.lock().unwrap();
+        asked
+            .iter()
+            .filter(|r| r.starts_with("POST /rpc") && r.contains(r#""command":"close""#))
+            .inspect(|r| assert!(r.ends_with("|auth"), "{r}"))
+            .count()
+    }
+}
+
+fn read(outcome: &DeviceOutcome) -> Value {
+    serde_json::from_str(outcome.content[0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn an_agent_opens_looks_at_and_closes_a_device_of_its_chat() {
+    let fixture = Fixture::new();
+    let (one, two) = (fixture.chat("One"), fixture.chat("Two"));
+
+    let listed = read(&fixture.ask(&one, "device_list", json!({})).unwrap());
+    assert_eq!(listed["hosts"][0]["id"], "local");
+    assert_eq!(listed["devices"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["open"], json!([]));
+    // Looking installs nothing.
+    assert!(!fixture.dir.path().join("bin/npm.log").exists());
+
+    let opened = fixture
+        .ask(&one, "device_open", json!({"deviceId": "AAA"}))
+        .unwrap();
+    assert!(opened.opened.as_ref().unwrap().booted);
+    let answered = read(&opened);
+    let text = answered.to_string();
+    assert!(!text.contains("secret"), "no token in the answer: {text}");
+    let command = PathBuf::from(answered["agentDevice"]["command"].as_str().unwrap());
+    assert!(command.starts_with(fixture.dir.path()) && command.is_file());
+    let launcher =
+        std::fs::read_to_string(command.with_file_name("agent-device-launcher.mjs")).unwrap();
+    assert!(launcher.contains(r#""bound":["--platform","ios","--udid","AAA","--config""#));
+    assert!(!launcher.contains("secret"));
+    let config = fixture.dir.path().join("data/devices/agent/host.json");
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(
+        std::fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(std::fs::read_to_string(&config).unwrap().contains("secret-daemon"));
+    let log = std::fs::read_to_string(fixture.dir.path().join("bin/npm.log")).unwrap();
+    assert!(log.trim_end().ends_with("agent-device@0.22.0"), "{log}");
+    let started = std::fs::read_to_string(fixture.dir.path().join("bin/node.log")).unwrap();
+    assert_eq!(started.trim(), "devices http");
+
+    // The other chat holds nothing.
+    let other = fixture.ask(&two, "device_screenshot", json!({"deviceId": "AAA"}));
+    assert!(other.unwrap_err().contains("not open in this chat"));
+    let none = fixture.ask(&two, "device_screenshot", json!({}));
+    assert!(none.unwrap_err().contains("No device is open"));
+    let shot = fixture.ask(&one, "device_screenshot", json!({})).unwrap();
+    assert_eq!(read(&shot)["screenshot"]["width"], 8);
+    assert_eq!(read(&shot)["screenshot"]["height"], 16);
+    assert_eq!(shot.content[1]["mimeType"], "image/png");
+
+    // While the first chat runs, the second is warned; once idle it takes over.
+    let running = DeviceContext {
+        running: vec![one.clone()],
+        ..DeviceContext::default()
+    };
+    let shared = fixture
+        .engine
+        .device_request(&two, "device_open", &json!({"deviceId": "AAA"}), &running)
+        .unwrap();
+    let start = read(&shared)["quickStart"].as_str().unwrap().to_owned();
+    assert!(start.starts_with("Chat 'One' ("), "{start}");
+    assert_eq!(fixture.released(), 0);
+    let taken = fixture
+        .ask(&two, "device_open", json!({"deviceId": "AAA"}))
+        .unwrap();
+    assert!(!read(&taken)["quickStart"].as_str().unwrap().contains("'One'"));
+    assert_eq!(fixture.released(), 1);
+    assert!(!command.exists(), "the released launcher is gone");
+
+    let closed = fixture.ask(&two, "device_close", json!({})).unwrap();
+    assert_eq!(closed.closed.len(), 1);
+    assert_eq!(fixture.released(), 2);
+    let listed = read(&fixture.ask(&two, "device_list", json!({})).unwrap());
+    assert_eq!(listed["open"], json!([]));
+}
+
+#[test]
+fn turning_access_off_ends_what_agents_hold_and_a_planning_chat_only_looks() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    let opened = fixture
+        .ask(&chat, "device_open", json!({"deviceId": "BBB"}))
+        .unwrap();
+    let command = PathBuf::from(read(&opened)["agentDevice"]["command"].as_str().unwrap());
+
+    fixture
+        .engine
+        .store()
+        .set_setting(&format!("chat_interaction:{chat}"), "plan")
+        .unwrap();
+    for (tool, args) in [
+        ("device_open", json!({"deviceId": "BBB"})),
+        ("device_close", json!({})),
+    ] {
+        let planning = fixture.ask(&chat, tool, args);
+        assert!(planning.unwrap_err().contains("planning"), "{tool}");
+    }
+    assert!(fixture.ask(&chat, "device_list", json!({})).is_ok());
+    assert!(fixture.ask(&chat, "device_screenshot", json!({})).is_ok());
+
+    fixture
+        .engine
+        .update_settings(|s| s.agent_device_access = false)
+        .unwrap();
+    let off = fixture.ask(&chat, "device_list", json!({}));
+    assert!(off.unwrap_err().contains("Agents can use devices"));
+    fixture.engine.devices().end_agents();
+    assert_eq!(fixture.released(), 1);
+    assert!(!command.exists());
+    assert!(!fixture.dir.path().join("data/devices/agent/host.json").exists());
+}
+
+#[test]
+fn a_closed_tab_releases_and_other_machines_are_refused() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    fixture
+        .ask(&chat, "device_open", json!({"deviceId": "BBB"}))
+        .unwrap();
+    fixture.engine.devices().release_agent_device(&chat, "BBB");
+    assert_eq!(fixture.released(), 1);
+
+    let unknown = fixture.ask(&chat, "device_open", json!({"hostId": "mini"}));
+    assert!(unknown.unwrap_err().contains("No device host mini"));
+    let pooled = Device {
+        id: "P1".into(),
+        name: "Pixel".into(),
+        version: "Android 16".into(),
+        platform: Platform::Android,
+        booted: true,
+        physical: false,
+        source: "pool".into(),
+    };
+    let context = DeviceContext {
+        open: vec![pooled],
+        ..DeviceContext::default()
+    };
+    let shot = fixture.engine.device_request(
+        &chat,
+        "device_screenshot",
+        &json!({}),
+        &context,
+    );
+    assert!(shot.is_err());
+
+    let stopped = DeviceContext::default();
+    stopped.stopped.store(true, Ordering::SeqCst);
+    let late = fixture
+        .engine
+        .device_request(&chat, "device_open", &json!({"deviceId": "BBB"}), &stopped);
+    assert!(late.is_err());
+    assert!(fixture.engine.devices().held(&chat, &[], None).is_empty());
+}
+
+#[test]
+fn a_device_is_picked_as_t3_code_picks_it_and_bad_arguments_stay_out() {
+    let device = |id: &str, platform, booted, name: &str| Device {
+        id: id.into(),
+        name: name.into(),
+        version: String::new(),
+        platform,
+        booted,
+        physical: false,
+        source: String::new(),
+    };
+    let devices = [
+        device("A", Platform::Ios, false, "iPhone"),
+        device("B", Platform::Ios, true, "Air"),
+        device("emulator-5554", Platform::Android, true, "Pixel_9"),
+    ];
+    let found = |id, platform| pick(&devices, id, platform).map(|d| d.id);
+    assert_eq!(found(None, Some(Platform::Ios)).unwrap(), "B");
+    assert_eq!(found(Some("Pixel_9"), None).unwrap(), "emulator-5554");
+    assert!(found(None, None).unwrap_err().contains("pass platform"));
+    assert!(found(Some("Z"), None).unwrap_err().contains("No device Z"));
+    assert!(pick(&[], None, None).unwrap_err().contains("No simulators"));
+
+    for (tool, args) in [
+        ("device_open", json!({"deviceId": ""})),
+        ("device_open", json!({"deviceId": "x".repeat(257)})),
+        ("device_open", json!({"platform": "windows"})),
+        ("device_close", json!({"shutdown": "yes"})),
+        ("device_erase", json!({})),
+    ] {
+        assert!(Request::parse(tool, &args).is_err(), "{tool} {args}");
+    }
+    assert_eq!(shell_word("/a b/it's"), r#"'/a b/it'"'"'s'"#);
+}
+
+/// The launcher itself, with a real `node` when this machine has one.
+#[test]
+fn the_launcher_adds_its_device_and_refuses_to_change_the_connection() {
+    let found = Command::new("node").arg("--version").output();
+    if !found.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: no node on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Devices::new(&dir.path().join("data with space"));
+    let entry = dir.path().join("entry.mjs");
+    std::fs::write(&entry, "console.log(process.argv.slice(2).join(' '))").unwrap();
+    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("node"))
+        .find(|node| node.is_file())
+        .unwrap();
+    let (port, _) = fake_hub(|_| (200, "{}".to_owned()));
+    let daemon = Daemon {
+        port,
+        token: "secret-daemon".into(),
+        pid: None,
+    };
+    let device = Device {
+        id: "AAA".into(),
+        name: "iPhone".into(),
+        version: String::new(),
+        platform: Platform::Ios,
+        booted: true,
+        physical: false,
+        source: String::new(),
+    };
+    let command = devices
+        .write_launcher("s1", &node, &entry, &device, &daemon)
+        .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(&command).args(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned(),
+        )
+    };
+    let (ok, said) = run(&["snapshot", "-i"]);
+    assert!(ok, "{said}");
+    assert!(said.starts_with("snapshot -i --platform ios --udid AAA --config "), "{said}");
+    assert!(said.trim_end().ends_with("--session s1"), "{said}");
+    assert!(!said.contains("secret-daemon"));
+    for args in [&["daemon", "stop"][..], &["connect"], &["device", "status"]] {
+        let (ok, said) = run(args);
+        assert!(!ok, "{args:?}: {said}");
+    }
+}
+
+#[test]
+fn a_session_is_given_devices_only_while_the_switch_is_on() {
+    let fixture = Fixture::new();
+    let engine = &fixture.engine;
+    engine.set_builtin_mcp(Some(perihelion_acp::McpServerSpec {
+        name: "perihelion".into(),
+        command: "/bin/true".into(),
+        args: vec![],
+        env: vec![],
+        url: String::new(),
+        sse: false,
+        headers: vec![],
+    }));
+    let _calls = engine.start_bridge().unwrap();
+    let chat = fixture.chat("One");
+    let tools = |launch: &crate::McpLaunch| {
+        launch.servers.first().and_then(|server| {
+            server
+                .env
+                .iter()
+                .find(|(name, _)| name == "PERIHELION_BRIDGE_TOOLS")
+                .map(|(_, value)| value.clone())
+        })
+    };
+    let mut launch = crate::McpLaunch::default();
+    engine.offer_browser_tools(&mut launch, &chat);
+    engine.offer_device_tools(&mut launch, &chat);
+    assert_eq!(tools(&launch).as_deref(), Some("devices,browser"));
+    assert_eq!(launch.servers.len(), 1);
+
+    engine
+        .update_settings(|s| s.agent_device_access = false)
+        .unwrap();
+    let mut launch = crate::McpLaunch::default();
+    engine.offer_device_tools(&mut launch, &chat);
+    assert!(launch.servers.is_empty() && launch.bridge.is_none());
+}
