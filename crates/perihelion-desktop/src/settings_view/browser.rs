@@ -60,6 +60,14 @@ impl SettingsView {
             |s, v| s.browser_search_engine = v,
             cx,
         );
+        let frame_rate = self.choice(
+            "browser-recording-frame-rate",
+            "Browser recording frame rate",
+            vec![("30 fps".into(), 30), ("60 fps".into(), 60)],
+            s.browser_recording_frame_rate,
+            |s, v| s.browser_recording_frame_rate = v,
+            cx,
+        );
         // "Responsive" keeps the size on screen; a preset is listed once chosen.
         let (width, height) = s.browser_viewport.size().unwrap_or(RESPONSIVE_VIEWPORT);
         let responsive = s
@@ -192,6 +200,33 @@ impl SettingsView {
                 ),
                 engine,
             ),
+            setting_row(
+                &look,
+                "Browser recording frame rate",
+                Some(
+                    "Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother."
+                        .into(),
+                ),
+                frame_rate,
+            ),
+            self.switch_row(
+                &look,
+                "browser-recording-keys",
+                "Show key presses in recordings",
+                "Show pressed keys and shortcuts in new recordings. None is drawn while a password or card field, a frame or a custom component has the focus. Card and code fields inside another site's frame or a closed component can still be seen in the picture.",
+                s.browser_recording_show_keys,
+                |s, v| s.browser_recording_show_keys = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
+                "browser-recording-mouse",
+                "Show mouse presses in recordings",
+                "Highlight mouse presses and held buttons in new recordings.",
+                s.browser_recording_show_mouse,
+                |s, v| s.browser_recording_show_mouse = v,
+                cx,
+            ),
         ];
         if s.browser_search_engine == BrowserSearchEngine::Custom {
             let note = if is_search_template(s.browser_search_url.trim()) {
@@ -211,6 +246,7 @@ impl SettingsView {
                 url,
             ));
         }
+        rows.splice(0..0, self.browser_profile_rows(&look, cx));
         vec![(
             Group::Browser,
             section_with_action(&look, Group::Browser.title(), None, card(&look, rows)),

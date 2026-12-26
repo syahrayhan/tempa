@@ -159,6 +159,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     toasts::init(cx);
     crate::review_view::init(cx);
     app_menu::init(cx);
+    #[cfg(target_os = "macos")]
+    crate::browser_view::finish_recordings_on_quit(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -799,6 +801,10 @@ mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
+#[cfg(target_os = "macos")]
+mod browser_cleanup;
+#[cfg(target_os = "macos")]
+mod browser_recording;
 mod checks;
 mod ci;
 mod clone_jobs;
@@ -1331,6 +1337,9 @@ impl Workspace {
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
+            #[cfg(target_os = "macos")]
+            notice: browser_recording::left_notice(cx).or(startup_notice),
+            #[cfg(not(target_os = "macos"))]
             notice: startup_notice,
             toasts: toasts::Toasts::new(cx),
             link_menu: None,
@@ -1446,6 +1455,8 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        #[cfg(target_os = "macos")]
+        this.remove_left_stores(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();
