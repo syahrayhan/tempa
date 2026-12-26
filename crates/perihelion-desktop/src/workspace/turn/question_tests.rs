@@ -289,10 +289,18 @@ fn no_answer_at_the_first_enter(cx: &mut TestAppContext, kind: &str, keys: &[&st
         r#"{{"type":"object","properties":{{"n":{{"type":"{kind}","title":"How many to delete?"}}}},"required":["n"]}}"#
     );
     let fake = asked_by(cx, &asks(&schema));
+    let note = |cx: &mut TestAppContext| {
+        let mut note = None;
+        fake.act(cx, |ws, _, cx| note = ws.cards[0].view.read(cx).note());
+        note
+    };
+    press(&fake, cx, "enter");
+    assert_eq!(note(cx), None, "nothing to send yet");
     for key in keys {
         press(&fake, cx, key);
     }
     press(&fake, cx, "enter");
+    assert!(note(cx).is_some());
     assert!(fake.answers().is_empty(), "{:?}", fake.answers());
     // The card says what the next Enter does, and nothing typed is lost.
     press(&fake, cx, "enter");

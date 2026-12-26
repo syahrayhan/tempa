@@ -271,6 +271,7 @@ impl QuestionCard {
         if to < self.questions().len() {
             self.current = to;
             self.advance = None;
+            self.note = None;
             cx.notify();
         }
     }
@@ -288,7 +289,6 @@ impl QuestionCard {
         if self.sent || self.adding > 0 || !self.complete(self.current) {
             return;
         }
-        self.note = None;
         if self.current + 1 < self.questions().len() {
             return self.go(self.current + 1, cx);
         }
@@ -641,7 +641,7 @@ impl QuestionCard {
                 // next one; look at `is_held` if that ever sends an answer.
                 if self.acted {
                     self.forward(window, cx)
-                } else {
+                } else if self.complete(ix) {
                     self.acted = true;
                     self.note = Some(AGAIN);
                     cx.notify();
