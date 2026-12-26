@@ -452,6 +452,12 @@ mod tests {
     fn committing_one_row_keeps_the_field_typed_in_next(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(data.path()).unwrap();
+        // No time of day: where such a row is sorted depends on the clock.
+        let mut settings = engine.settings().unwrap();
+        settings
+            .snooze_presets
+            .retain(|preset| matches!(preset, SnoozePresetSetting::After { .. }));
+        engine.save_settings(&settings).unwrap();
         cx.update(gpui_kit::init);
         let mut view = None;
         let window = cx.open_window(size(px(1000.), px(1400.)), |window, app| {
