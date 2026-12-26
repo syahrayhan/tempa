@@ -605,7 +605,7 @@ impl Workspace {
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
             .on_drop(cx.listener(|this, dragged: &DraggedThread, _, cx| {
-                this.reference_chat(&dragged.id, cx);
+                this.reference_dragged(&dragged.id, cx);
             }))
             .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
                 if typing(this, window, cx)
