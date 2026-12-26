@@ -438,3 +438,17 @@ fn a_drawn_snapshot_is_copied_with_the_drawing(cx: &mut TestAppContext) {
     assert_eq!(copied, std::fs::read(&drawn).unwrap());
     std::fs::remove_dir_all(drawn.parent().unwrap()).unwrap();
 }
+
+#[gpui_kit::test]
+fn enter_at_the_discard_question_saves_nothing(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw", app));
+    frame(cx, &fixture, stroke);
+    frame(cx, &fixture, |w, app| w.press("escape", app));
+    frame(cx, &fixture, |w, app| w.press("enter", app));
+    frame(cx, &fixture, |w, _| {
+        assert!(w.find("media-draw-question").visible());
+    });
+    assert_eq!(files(cx, &fixture)[0], "red.png");
+}

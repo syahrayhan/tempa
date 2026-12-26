@@ -469,7 +469,12 @@ impl MediaViewer {
         } else {
             match key {
                 // Enter on a focused button presses that button instead.
-                "enter" if self.focus.is_focused(window) => self.done(window, cx),
+                "enter" if self.focus.is_focused(window) => {
+                    // At the discard question, only its buttons answer.
+                    if self.edit.as_ref().is_some_and(|edit| !edit.asking) {
+                        self.done(window, cx)
+                    }
+                }
                 "left" | "right" if !self.unsaved(cx) => {
                     self.navigate(if key == "left" { -1 } else { 1 }, window, cx)
                 }
