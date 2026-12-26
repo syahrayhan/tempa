@@ -868,6 +868,8 @@ pub struct AppSettings {
     pub fast_worktree_checkout: bool,
     /// The warning at the top of Settings, Labs was dismissed.
     pub labs_warning_accepted: bool,
+    /// Threads in project folders take a second line.
+    pub two_line_folder_rows: bool,
     pub confirm_archive: bool,
     /// "Unpin confirmation".
     pub confirm_unpin: bool,
@@ -1124,6 +1126,7 @@ impl Default for AppSettings {
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
             labs_warning_accepted: false,
+            two_line_folder_rows: false,
             confirm_archive: false,
             confirm_unpin: false,
             confirm_delete: true,

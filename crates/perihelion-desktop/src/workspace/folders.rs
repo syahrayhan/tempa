@@ -411,6 +411,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_folder_row_takes_a_second_line_only_when_asked_to(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["1", "2"]);
+        let key = super::super::sidebar::thread_key("thread", &ids[1]);
+        // The branch is hidden until the layout places it.
+        let mut layout = perihelion_engine::RowLayout::default();
+        let hidden = perihelion_engine::RowLine::Hidden;
+        layout.move_item((hidden, 0), (perihelion_engine::RowLine::Bottom, 0));
+        let mut height = |two_lines: bool| {
+            cx.update(|app| {
+                owner.update(app, |this, cx| {
+                    this.settings.project_folders = true;
+                    this.settings.two_line_folder_rows = two_lines;
+                    this.settings.sidebar_row_layout = layout.stored();
+                    for thread in &mut this.projects[0].threads {
+                        thread.branch = Some("topic".into());
+                    }
+                    cx.notify();
+                })
+            });
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.find(key.clone()).bounds().size.height
+            })
+            .unwrap()
+        };
+        let one = height(false);
+        assert!(height(true) > one, "the branch takes a second line");
+    }
+
+    #[gpui_kit::test]
     fn the_dot_tells_the_most_pressing_thing_out_of_sight(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
 

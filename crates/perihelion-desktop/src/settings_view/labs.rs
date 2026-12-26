@@ -27,6 +27,26 @@ impl SettingsView {
             |s, v| s.project_folders = v,
             cx,
         )];
+        if s.project_folders {
+            let row = self.switch_row(
+                &look,
+                "two-line-folder-rows",
+                "Two-line folder rows",
+                "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.",
+                s.two_line_folder_rows,
+                |s, v| s.two_line_folder_rows = v,
+                cx,
+            );
+            // Indented under the switch it belongs to.
+            rows.push(
+                div()
+                    .ml_4()
+                    .border_l_2()
+                    .border_color(look.border)
+                    .child(row)
+                    .into_any_element(),
+            );
+        }
         rows.push(self.switch_row(
             &look,
             "thread-popout-windows",
