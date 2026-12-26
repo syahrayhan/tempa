@@ -1201,6 +1201,15 @@ impl Workspace {
         let label = [Some(row.title.clone()), status, Some(row.project.clone())];
         let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
         let selected = row.selected;
+        let picked = kind != RowKind::Draft && self.selection.contains(&thread.id);
+        // Between the open row and a hovered one; in a light theme white with a line.
+        let picked_fill = match cx.theme().is_dark() {
+            true => palette.row_active.opacity(0.65),
+            false => palette.row_active,
+        };
+        if picked {
+            row.recedes = false;
+        }
         let draft = (row.draft && !selected).then(|| {
             palette
                 .warning
@@ -1232,7 +1241,7 @@ impl Workspace {
                     .role(gpui_kit::Role::Button)
                     .aria_label(label)
                     .border_1()
-                    .border_color(if selected && !cx.theme().is_dark() {
+                    .border_color(if (selected || picked) && !cx.theme().is_dark() {
                         cx.theme().sidebar_border.opacity(0.7)
                     } else {
                         gpui_kit::transparent_black()
@@ -1245,14 +1254,17 @@ impl Workspace {
                     .rounded(cx.theme().radius)
                     .map(|this| match (selected, draft) {
                         (true, _) => this.bg(palette.row_active),
+                        _ if picked => this.bg(picked_fill),
                         (false, Some(color)) => this.bg(color),
                         (false, None) => this.hover(|style| style.bg(palette.row_hover)),
                     })
                     .when(swept, |this| this.bg(cx.theme().primary.opacity(0.12)))
                     .when(steps_back, |this| this.opacity(0.7))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_thread(&thread_id, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                            this.click_row(&thread_id, kind, event.modifiers(), window, cx)
+                        }),
+                    )
                     // Hover is tracked in state, not toggled with `group_hover` on
                     // `display`: a child that is hidden in prepaint but shown in paint
                     // was never prepainted, and gpui aborts with "must call prepaint

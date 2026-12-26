@@ -683,6 +683,7 @@ pub struct Workspace {
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     /// A drag from a row's "Settle", "Bring back" or "Wake", while it lasts.
     sweep: Option<WeakEntity<settle_sweep::Sweep>>,
+    selection: selection::Selection,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -924,6 +925,7 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 mod scroll;
+mod selection;
 mod send_keys;
 use send_keys::SendKey;
 #[cfg(test)]
@@ -1378,6 +1380,7 @@ impl Workspace {
             voice: Default::default(),
             dragged_row: None,
             sweep: None,
+            selection: Default::default(),
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
@@ -1537,6 +1540,11 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
+                let projects = &self.projects;
+                self.selection.retain(|id| {
+                    let mut threads = projects.iter().flat_map(|entry| &entry.threads);
+                    threads.any(|thread| thread.id == *id)
+                });
                 self.reload_thread_repos();
                 self.refresh_sidebar_search();
                 if self.page() == Panel::Board {
