@@ -559,7 +559,7 @@ mod tests {
         let refused = engine
             .start_with_options(&with("sandbox", "off"), &catalog)
             .unwrap_err();
-        assert!(refused.contains("It takes: effort, agent."), "{refused}");
+        assert!(refused.contains("policy allows no more"), "{refused}");
         engine
             .start_with_options(&with("effort", "high"), &catalog)
             .unwrap();
