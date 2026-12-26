@@ -1209,6 +1209,24 @@ fn a_box_opened_on_one_commit_never_goes_into_the_review(cx: &mut TestAppContext
     });
 }
 
+#[gpui_kit::test]
+fn a_viewed_file_reads_as_changed_once_its_diff_moves(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            show_diff(view, false, cx);
+            view.toggle_viewed("src/a.rs", cx);
+            assert!(!view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+            // A push rewrites the file.
+            let pushed = PATCH.replace("+b", "+c");
+            let prepared = code::prepare(&pushed, false, false, &HashSet::new());
+            view.install_diff(prepared, cx);
+            assert!(view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+        });
+    });
+}
+
 /// After new commits, what still has its line moves to the new head; the rest stays behind, and
 /// an approval goes with the head on screen.
 #[gpui_kit::test]
