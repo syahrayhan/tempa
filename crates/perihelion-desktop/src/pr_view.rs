@@ -710,6 +710,14 @@ impl PrView {
         cx.notify();
     }
 
+    /// The number and address of the pull request on show.
+    pub(crate) fn shown_link(&self) -> Option<(u64, String)> {
+        match &self.detail {
+            Load::Ready(detail) => Some((detail.info.number, detail.info.url.clone())),
+            _ => None,
+        }
+    }
+
     fn shown_number(&self) -> Option<u64> {
         match &self.detail {
             Load::Ready(detail) => Some(detail.info.number),
