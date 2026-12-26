@@ -732,6 +732,8 @@ impl Workspace {
     /// Takes `settings` live: the composer, the chat column and the sidebar
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.note_removed_profiles(&settings, cx);
         self.apply_device_settings(&settings, cx);
         if !settings.desktop_notifications {
             crate::dock_badge::clear(cx);

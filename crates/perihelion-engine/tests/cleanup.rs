@@ -142,6 +142,7 @@ fn old_captures_and_rotated_logs_go_and_current_ones_stay() {
     let screenshots = fx.engine.data_dir().join("screenshots");
     std::fs::create_dir_all(&screenshots).unwrap();
     std::fs::write(screenshots.join("device-1.png"), "png").unwrap();
+    std::fs::write(screenshots.join("browser-recording-1.mp4"), "mp4").unwrap();
     std::fs::write(fx.engine.data_dir().join("perihelion.log"), "now").unwrap();
     std::fs::write(fx.engine.data_dir().join("perihelion.log.1"), "old").unwrap();
     rules(
@@ -157,9 +158,10 @@ fn old_captures_and_rotated_logs_go_and_current_ones_stay() {
         .engine
         .storage_cleanup(&[], now_ms() + 8 * 86_400_000)
         .unwrap();
-    assert_eq!(report.removed, 2);
+    assert_eq!(report.removed, 3);
     assert!(fx.engine.data_dir().join("perihelion.log").exists());
     assert!(!screenshots.join("device-1.png").exists());
+    assert!(!screenshots.join("browser-recording-1.mp4").exists());
 }
 
 #[test]

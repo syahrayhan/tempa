@@ -25,6 +25,8 @@ pub(crate) struct Inner {
     /// Whether `data_dir` is outside any repository, asked of git once.
     pub(crate) scratch_available: OnceLock<bool>,
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
+    /// What the processes used lately; in memory only.
+    pub(crate) resources: Mutex<crate::resource_history::ResourceLog>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
@@ -361,6 +363,7 @@ impl Engine {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
+                resources: Default::default(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),

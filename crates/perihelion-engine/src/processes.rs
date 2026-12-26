@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use perihelion_acp::processes::{Process, child_processes};
-use perihelion_core::ThreadId;
+use perihelion_acp::processes::{Process, disk_io, processes_with_self};
+use perihelion_core::{ThreadId, now_ms};
 
 use crate::Engine;
 
@@ -39,7 +39,7 @@ impl Engine {
     ///
     /// Blocking.
     pub fn processes(&self, roots: &[(u32, ProcessOwner)]) -> Result<Vec<Process>, String> {
-        let mut processes = child_processes()?;
+        let mut processes = processes_with_self()?;
         let roots = roots
             .iter()
             .map(|(pid, owner)| {
@@ -53,6 +53,8 @@ impl Engine {
             })
             .collect();
         assign_owners(&mut processes, &roots);
+        self.resource_log().record(now_ms(), &processes, disk_io);
+        processes.retain(|p| p.pid != std::process::id());
         processes.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
         Ok(processes)
     }
@@ -71,6 +73,7 @@ mod tests {
             cpu: 0.0,
             memory_bytes: 0,
             age_secs: 0,
+            cpu_secs: 0.0,
             started: String::new(),
             owner: None,
         };
