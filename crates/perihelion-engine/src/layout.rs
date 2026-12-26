@@ -62,11 +62,32 @@ pub(crate) fn layout_root(dir: &Path) -> Option<&Path> {
 }
 
 /// The git directory all worktrees of the repository `dir` is in share.
-fn common_dir(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn common_dir(dir: &Path) -> Option<PathBuf> {
     let own = perihelion_git::git_dir(dir).ok()?;
     match std::fs::read_to_string(own.join("commondir")) {
         Ok(common) => own.join(common.trim()).canonicalize().ok(),
         Err(_) => own.canonicalize().ok(),
+    }
+}
+
+/// What the command gets to know `base` by. A linked repository may have no
+/// remote: then the branch goes by its plain name, which all of them can have,
+/// unless the project, the first of `checkouts`, lacks it itself.
+fn base_name<'a>(base: &'a str, checkouts: &[(PathBuf, PathBuf)]) -> &'a str {
+    let Some(remote) = base.strip_prefix("refs/remotes/") else {
+        return base.strip_prefix("refs/heads/").unwrap_or(base);
+    };
+    let known = |(source, _): &(PathBuf, PathBuf)| {
+        perihelion_git::remote_branch_exists(source, remote).is_ok_and(|there| there)
+    };
+    let own = |plain: &str| {
+        checkouts.first().is_some_and(|(project, _)| {
+            perihelion_git::branch_exists(project, plain).is_ok_and(|there| there)
+        })
+    };
+    match remote.split_once('/') {
+        Some((_, plain)) if !checkouts.iter().all(known) && own(plain) => plain,
+        _ => remote,
     }
 }
 
@@ -337,11 +358,7 @@ impl Engine {
             .collect();
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
-        let base = base.map_or("", |base| {
-            base.strip_prefix("refs/heads/")
-                .or_else(|| base.strip_prefix("refs/remotes/"))
-                .unwrap_or(base)
-        });
+        let base = base.map_or("", |base| base_name(base, &checkouts));
         let sources: Vec<String> = checkouts[1..].iter().map(|(s, _)| text(s)).collect();
         let env: Vec<(String, String)> = [
             ("PROJECT_ROOT", project.root_path.clone()),
