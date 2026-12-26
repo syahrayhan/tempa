@@ -151,6 +151,15 @@ fn banked(reading: &ProviderUsage) -> Option<&perihelion_engine::ResetCredits> {
     }
 }
 
+/// `A, B and C`.
+fn names(providers: &[UsageProvider]) -> String {
+    let labels: Vec<&str> = providers.iter().map(|p| p.label()).collect();
+    match labels.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => labels.concat(),
+    }
+}
+
 fn codex_scope(account: &Option<String>) -> String {
     perihelion_core::provider_scope("codex", account.as_deref())
 }
@@ -605,7 +614,7 @@ impl Workspace {
     /// Whether the user lets this agent's sign-in be used to read limits. An
     /// agent without a usage access question is not held back.
     pub(super) fn quota_allowed(&self, scope: &str) -> bool {
-        self.settings.reads_usage(scope)
+        self.settings.shows_limits(scope)
     }
 
     /// Whether there is a sign-in to read limits of. Claude Code's terminal
@@ -631,7 +640,7 @@ impl Workspace {
             .retain(|account, _| settings.reads_usage(&codex_scope(account)));
         for live in self.live.values_mut() {
             let scope = live.quota.as_ref().map(|q| q.scope());
-            if scope.is_some_and(|scope| !settings.reads_usage(&scope)) {
+            if scope.is_some_and(|scope| !settings.shows_limits(&scope)) {
                 live.connection.forget_account_quota();
             }
         }
@@ -803,6 +812,7 @@ impl Workspace {
             .filter(|choice| {
                 UsageProvider::from_id(&choice.provider).is_some_and(|provider| {
                     provider != UsageProvider::Codex
+                        && provider.has_limits()
                         && settings.usage.allowed(provider)
                         && settings.reads_usage(&choice.provider_scope())
                 })
@@ -900,9 +910,15 @@ impl Workspace {
         rows.extend(self.source_rows(None, now));
         let busy = self.limits_busy();
         let can_refresh = self.limits_can_refresh(&verified);
-        let denied = UsageProvider::ALL
+        let limited: Vec<UsageProvider> = UsageProvider::ALL
             .into_iter()
-            .any(|p| !self.settings.usage.allowed(p));
+            .filter(|p| p.has_limits() && p.offered(&self.agents))
+            .collect();
+        let denied = limited.iter().any(|p| !self.settings.usage.allowed(*p));
+        let needs_access = format!(
+            "Limits for {} need usage access in Settings → Providers.",
+            names(&limited)
+        );
         let muted = cx.theme().muted_foreground;
         let owner = cx.entity().downgrade();
         v_flex()
@@ -934,10 +950,7 @@ impl Workspace {
                     ),
             )
             .when(denied, |view| {
-                view.child(div().text_xs().text_color(muted).child(
-                    "Limits for Claude Code, Codex, OpenCode and Antigravity need usage access \
-                     in Settings → Providers.",
-                ))
+                view.child(div().text_xs().text_color(muted).child(needs_access))
             })
             .when(rows.is_empty(), |view| {
                 view.child(div().id("usage-overview-empty").test_support().child(
@@ -971,7 +984,7 @@ impl Workspace {
             let mut verified = self.verified_codex(cx);
             verified.retain(|source| source.account_id.as_deref() == choice.account_id());
             self.refresh_codex(verified, cx);
-        } else if UsageProvider::from_id(&choice.provider).is_some() {
+        } else if UsageProvider::from_id(&choice.provider).is_some_and(UsageProvider::has_limits) {
             self.read_limits(
                 (
                     choice.provider.clone(),

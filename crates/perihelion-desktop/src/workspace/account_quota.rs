@@ -262,7 +262,7 @@ impl Workspace {
         let Some(binding) = live.quota.as_mut() else {
             return;
         };
-        let allowed = self.settings.reads_usage(&binding.scope());
+        let allowed = self.settings.shows_limits(&binding.scope());
         if !allowed
             || !self.agents.iter().any(|choice| binding.current(choice))
             || binding.loading
