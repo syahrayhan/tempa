@@ -345,7 +345,7 @@ fn rewrite(entry: &mut Value, rule: Value) {
 mod tests {
     use super::*;
     use crate::keybindings::effective;
-    use gpui_kit::{KeyContext, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     fn engine() -> (tempfile::TempDir, Engine) {
         let dir = tempfile::tempdir().unwrap();
@@ -367,18 +367,7 @@ mod tests {
 
     /// The command `key` runs with the focus on the innermost of `contexts`.
     fn runs(key: &str, contexts: &[&str], cx: &App) -> Option<&'static str> {
-        let contexts: Vec<_> = contexts
-            .iter()
-            .map(|context| KeyContext::parse(context).unwrap())
-            .collect();
-        let key = keybindings::keystroke(key, cx)?;
-        let keymap = cx.key_bindings();
-        let keymap = keymap.borrow();
-        let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&key), &contexts);
-        let name = bindings.first()?.action().name();
-        (keybindings::SHORTCUTS.iter())
-            .find(|item| item.action.name() == name)
-            .map(|item| item.id)
+        keybindings::action_for(key, contexts, cx)
     }
 
     #[gpui_kit::test]

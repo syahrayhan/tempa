@@ -83,6 +83,10 @@ impl Workspace {
         };
         let mut context = KeyContext::default();
         context.add(KEY_CONTEXT);
+        // The list takes every key itself.
+        if self.recent.is_open() {
+            context.add(crate::keybindings::KEYS_HELD);
+        }
         for name in STATE_NAMES.iter().filter(|name| holds(name)) {
             context.add(*name);
         }

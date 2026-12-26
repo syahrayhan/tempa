@@ -254,17 +254,20 @@ impl Render for ShortcutRecorder {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().track_focus(&self.focus).child(
-                            Button::new("snapshot-shortcut")
-                                .outline()
-                                .small()
-                                .min_w(px(160.))
-                                .accessibility_label(format!("Capture shortcut: {shown}"))
-                                .label(shown)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.start(window, cx)),
-                                ),
-                        ),
+                        div()
+                            .track_focus(&self.focus)
+                            .when(self.recording, |d| d.key_context(keybindings::KEYS_HELD))
+                            .child(
+                                Button::new("snapshot-shortcut")
+                                    .outline()
+                                    .small()
+                                    .min_w(px(160.))
+                                    .accessibility_label(format!("Capture shortcut: {shown}"))
+                                    .label(shown)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.start(window, cx)),
+                                    ),
+                            ),
                     )
                     .when(changed, |row| {
                         row.child(

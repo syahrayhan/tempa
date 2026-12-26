@@ -596,6 +596,7 @@ impl SettingsView {
             .child(
                 div()
                     .id("shortcut-recording-control")
+                    .key_context(keybindings::KEYS_HELD)
                     .track_focus(&self.keyboard.focus)
                     .tab_index(0)
                     .role(Role::Group)
