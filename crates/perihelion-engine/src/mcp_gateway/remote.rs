@@ -21,8 +21,9 @@ use crate::mcp_oauth::{curl, curl_config, destination, read_head};
 
 /// The longest one call may take.
 const CALL_LIMIT: Duration = Duration::from_secs(600);
-/// Calls one agent may have open at once; more are refused.
-const MAX_OPEN: usize = 8;
+/// Requests one agent may have open at once, each on a thread of its own; more
+/// are refused. A call counts until the page of its answer is read.
+const MAX_OPEN: usize = 64;
 
 struct Remote {
     engine: Engine,

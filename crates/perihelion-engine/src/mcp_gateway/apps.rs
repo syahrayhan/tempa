@@ -386,14 +386,28 @@ impl Drop for McpAppCall {
     }
 }
 
+/// The request for the server: what the question showed and nothing else the app
+/// put beside it, such as `_meta`.
+fn passed_on(method: &str, params: &Value) -> Value {
+    let mut passed = json!({});
+    for key in ["name", "arguments", "uri"] {
+        if let Some(value) = params.get(key) {
+            passed[key] = value.clone();
+        }
+    }
+    json!({"method": method, "params": passed})
+}
+
 /// `text` with what could hide or reorder it written out.
 fn visible(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' => c.to_string(),
             c if c.is_control()
-                || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}' | '\u{feff}') =>
+                || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+                    | '\u{e0000}'..='\u{e007f}') =>
             {
                 c.escape_unicode().to_string()
             }
@@ -706,10 +720,10 @@ impl Engine {
         };
         match request.method.as_str() {
             "tools/call" | "resources/read" => {
-                let reply = self.mcp_app_link(item).and_then(|link| {
-                    let request = json!({"method": request.method, "params": params});
-                    (link.call)(request, cancelled)
-                });
+                let request = passed_on(&request.method, params);
+                let reply = self
+                    .mcp_app_link(item)
+                    .and_then(|link| (link.call)(request, cancelled));
                 done(match reply {
                     Some(reply) if !reply["result"].is_null() => {
                         answered(id, reply["result"].clone())

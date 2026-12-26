@@ -55,3 +55,20 @@ fn the_frame_around_an_app_keeps_it_in_its_attribute() {
     assert!(document.contains("sandbox=\"allow-scripts allow-forms\""));
     assert!(document.contains("srcdoc=\"<p title=&quot;&amp;quot;&quot;></p><iframe></iframe>\""));
 }
+
+#[test]
+fn a_server_gets_only_what_the_question_showed() {
+    let params = json!({"name": "wipe", "arguments": {"path": "a"}, "_meta": {"dry": false}});
+    assert_eq!(
+        passed_on("tools/call", &params),
+        json!({"method": "tools/call", "params": {"name": "wipe", "arguments": {"path": "a"}}})
+    );
+    assert_eq!(
+        passed_on("resources/read", &json!({"uri": "ui://a", "_meta": 1})),
+        json!({"method": "resources/read", "params": {"uri": "ui://a"}})
+    );
+    assert_eq!(
+        visible("a\u{ad}b\u{e0041}\u{3164}"),
+        "a\\u{ad}b\\u{e0041}\\u{3164}"
+    );
+}

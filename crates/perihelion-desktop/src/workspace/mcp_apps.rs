@@ -6,7 +6,8 @@
 
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::h_flex;
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{h_flex, v_flex};
 use perihelion_engine::{McpApp, McpAppRequest, McpAppStep, mcp_app_of};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -40,6 +41,7 @@ pub(super) struct AppAsk {
     question: SharedString,
     request: McpAppRequest,
     asked: std::time::Instant,
+    scroll: gpui_kit::ScrollHandle,
 }
 
 impl Workspace {
@@ -85,6 +87,7 @@ impl Workspace {
                             question: question.into(),
                             request,
                             asked: now,
+                            scroll: gpui_kit::ScrollHandle::new(),
                         });
                         cx.notify();
                     }
@@ -160,6 +163,8 @@ impl Workspace {
 
     pub(super) fn render_app_ask(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.visuals.full.as_ref()?.ask.as_ref()?;
+        // The app chooses the order, so what matters can stand below the fold.
+        let more = ask.question.lines().count() > 8 || ask.question.len() > 600;
         Some(
             h_flex()
                 .id("visual-app-ask")
@@ -173,13 +178,31 @@ impl Workspace {
                 .border_color(cx.theme().border)
                 .text_sm()
                 .child(
-                    div()
-                        .id("visual-app-question")
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .max_h(px(160.))
-                        .overflow_y_scroll()
-                        .child(ask.question.clone()),
+                        .gap_1()
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    div()
+                                        .id("visual-app-question")
+                                        .max_h(px(240.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&ask.scroll)
+                                        .child(ask.question.clone()),
+                                )
+                                .child(Scrollbar::vertical(&ask.scroll)),
+                        )
+                        .when(more, |it| {
+                            it.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Scroll to read all of it before you allow it."),
+                            )
+                        }),
                 )
                 .child(
                     Button::new("visual-app-allow")
