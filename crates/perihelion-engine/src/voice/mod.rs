@@ -22,7 +22,7 @@ pub use cloud::base64_encode;
 pub use read::{
     READ_CLOUDS, Sender as SpeechSender, Speech, SpeechCatalog, SpeechModel, SpeechReply,
     SpeechRequest, SpokenWord, Voice as SpeechVoice, estimated_words, read_company, read_label,
-    sentence_start, speech_pieces, word_at,
+    sentence_start, speech_pieces, spoken_word_start, word_at,
 };
 pub use speakable::{speakable, spoken_offset};
 pub use text::{CustomWord, MAX_WORDS, apply_words, merge_words, remove_fillers, spaced};

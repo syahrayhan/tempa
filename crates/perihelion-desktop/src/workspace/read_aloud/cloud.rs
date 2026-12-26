@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use perihelion_engine::{
     CloudKind, Speech, SpeechRequest, SpeechVoice, SpokenWord, estimated_words, sentence_start,
-    speech_pieces, word_at,
+    speech_pieces, spoken_word_start, word_at,
 };
 
 use super::*;
@@ -72,8 +72,15 @@ impl Cloud {
         self.stop.clone()
     }
 
+    /// Whether the piece whose turn it is has not come yet.
     pub(super) fn loading(&self) -> bool {
-        self.playing.is_none()
+        self.playing.is_none() && self.next.is_none()
+    }
+
+    /// Whether a request is under way.
+    pub(super) fn busy(&self) -> bool {
+        self.asked
+            > self.at + usize::from(self.playing.is_some()) + usize::from(self.next.is_some())
     }
 
     pub(super) fn set_paused(&self, paused: bool) {
@@ -90,15 +97,20 @@ impl Cloud {
         }
     }
 
-    /// Goes to the byte `at` of the text within what plays, if its time is known.
-    pub(super) fn seek(&self, at: usize) -> bool {
+    /// Goes to the byte `at` of `text` within what plays, if its time is known.
+    pub(super) fn seek(&self, text: &str, at: usize) -> bool {
         let (Some(playing), Some(piece)) = (&self.playing, self.pieces.get(self.at)) else {
             return false;
         };
         if !playing.exact || !piece.contains(&at) {
             return false;
         }
-        let word = playing.words.iter().find(|w| w.end > at - piece.start);
+        // Timed words part only at spaces, so one can span sentences that no space separates;
+        // its time is an earlier sentence's.
+        let spoken = spoken_word_start(text, at);
+        let word = (playing.words.iter())
+            .find(|w| w.end > at - piece.start)
+            .filter(|w| piece.start + w.start >= spoken);
         if let Some(word) = word {
             playing.sound.seek(word.from);
         }
@@ -167,8 +179,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Plays the piece whose turn it is, once it came.
-    fn play_next_piece(&mut self, cx: &mut Context<Self>) {
+    /// Plays the piece whose turn it is, once it came. One that came while the reading is
+    /// held starts when it is resumed.
+    pub(super) fn play_next_piece(&mut self, cx: &mut Context<Self>) {
         let devices = voice::devices(cx);
         let speed = self.settings.voice.read_speed;
         let Some((reading, _)) = self.cloud_reading() else {
@@ -178,8 +191,8 @@ impl Workspace {
             return;
         };
         // What came is the piece after the one that plays.
-        if cloud.playing.is_some() {
-            return;
+        if cloud.playing.is_some() || reading.paused && matches!(cloud.next, Some(Ok(_))) {
+            return cx.notify();
         }
         let Some(got) = cloud.next.take() else {
             return;
@@ -211,10 +224,7 @@ impl Workspace {
             speed: speech.speed.max(1),
         });
         cloud.set_speed(speed);
-        cloud.seek(reading.from);
-        if reading.paused {
-            cloud.set_paused(true);
-        }
+        cloud.seek(&reading.text, reading.from);
         self.ask_for_speech(cx);
         cx.notify();
     }

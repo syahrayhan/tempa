@@ -264,7 +264,7 @@ pub use voice::{
     SpeechModel, SpeechReply, SpeechRequest, SpeechSender, SpeechService, SpeechVoice, SpokenWord,
     VoiceHost, VoiceSettings, apply_words, base64_encode, estimated_words, merge_words,
     pick_microphone, read_company, read_label, remove_fillers, sentence_start, spaced, speakable,
-    speech_only, speech_pieces, spoken_offset, wav, word_at,
+    speech_only, speech_pieces, spoken_offset, spoken_word_start, wav, word_at,
 };
 
 pub use accounts::{

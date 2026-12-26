@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
-    button::ButtonVariants as _,
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     v_flex,
@@ -17,8 +17,8 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use perihelion_engine::{
-    Access, Capture, CloudKind, CustomWord, Destination, MAX_WORDS, Microphone, SAMPLE_RATE,
-    ShortcutMode, pick_microphone, wav,
+    Access, Capture, CloudKind, CustomWord, Destination, MAX_WORDS, Microphone, READ_CLOUDS,
+    SAMPLE_RATE, ShortcutMode, pick_microphone, read_company, wav,
 };
 
 use super::managed_note;
@@ -229,8 +229,38 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Removes a key once that is confirmed: dictation and read aloud share it.
+    fn ask_remove_key(&mut self, kind: CloudKind, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        let company = read_company(kind);
+        let uses = if READ_CLOUDS.contains(&kind) {
+            "dictation or read aloud"
+        } else {
+            "dictation"
+        };
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            let view = view.clone();
+            alert
+                .title(format!("Remove the {company} key?"))
+                .description(format!("{company} can no longer be used for {uses}."))
+                .confirm()
+                .ok_text("Remove key")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.change_service(kind, true, window, cx));
+                    true
+                })
+        });
+    }
+
     /// Saves or removes a service off the UI thread: keys are in the Keychain.
-    fn change_service(&mut self, kind: CloudKind, remove: bool, cx: &mut Context<Self>) {
+    fn change_service(
+        &mut self,
+        kind: CloudKind,
+        remove: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.voice.saving {
             return;
         }
@@ -240,7 +270,7 @@ impl SettingsView {
         let model = read_text(&self.voice.model, cx);
         let base_url = read_text(&self.voice.base_url, cx);
         let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let saved = cx
                 .background_spawn(async move {
                     if remove {
@@ -250,7 +280,7 @@ impl SettingsView {
                     }
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.voice.saving = false;
                 let done = saved.is_ok();
                 match saved {
@@ -259,7 +289,7 @@ impl SettingsView {
                 }
                 this.voice_changed(cx);
                 if done {
-                    this.reader_key_saved(kind, remove, cx);
+                    this.reader_key_saved(kind, remove, window, cx);
                 }
             });
         })
@@ -444,31 +474,32 @@ impl SettingsView {
         if let Some(error) = &panel.error {
             fields = fields.child(div().text_xs().child(error.clone()));
         }
-        let buttons = h_flex()
-            .justify_end()
-            .gap_2()
-            .children(saved.then(|| {
-                Button::new("voice-service-remove")
-                    .ghost()
-                    .small()
-                    .label("Remove key")
-                    .icon(IconName::Trash)
-                    .disabled(panel.saving)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_service(kind, true, cx)),
-                    )
-            }))
-            .child(
-                Button::new("voice-service-save")
-                    .primary()
-                    .small()
-                    .min_w(px(80.))
-                    .label("Save")
-                    .disabled(panel.saving)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_service(kind, false, cx)),
-                    ),
-            );
+        let buttons =
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .children(saved.then(|| {
+                    Button::new("voice-service-remove")
+                        .ghost()
+                        .small()
+                        .label("Remove key")
+                        .icon(IconName::Trash)
+                        .disabled(panel.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_remove_key(kind, window, cx)
+                        }))
+                }))
+                .child(
+                    Button::new("voice-service-save")
+                        .primary()
+                        .small()
+                        .min_w(px(80.))
+                        .label("Save")
+                        .disabled(panel.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_service(kind, false, window, cx)
+                        })),
+                );
         fields.child(buttons).into_any_element()
     }
 

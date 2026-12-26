@@ -137,6 +137,17 @@ impl Workspace {
         }
     }
 
+    /// Ends the reading as the app quits; true if a request for it is under way, which needs
+    /// a moment to be stopped and to remove its file.
+    pub(super) fn end_reading_for_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let busy = matches!(
+            &self.read_aloud.reading,
+            Some(Reading { voice: Voice::Cloud(cloud), .. }) if cloud.busy()
+        );
+        self.stop_reading(cx);
+        busy
+    }
+
     /// Goes on from `passage` in the reply being read, or from the `word` in it. Reading stays
     /// where it is when the passage is not read aloud, such as code. `None` if another reply or
     /// none is read.
@@ -153,7 +164,7 @@ impl Workspace {
             return Some(false);
         };
         // A word of the piece that plays, at a time the service gave, is only a seek away.
-        if matches!(&reading.voice, Voice::Cloud(cloud) if cloud.seek(at)) {
+        if matches!(&reading.voice, Voice::Cloud(cloud) if cloud.seek(&reading.text, at)) {
             return Some(true);
         }
         let reading = self.read_aloud.reading.take()?;
@@ -314,7 +325,12 @@ impl Workspace {
         reading.paused = !reading.paused;
         match &reading.voice {
             Voice::System(sound) => sound.set_paused(reading.paused),
-            Voice::Cloud(cloud) => cloud.set_paused(reading.paused),
+            Voice::Cloud(cloud) => {
+                cloud.set_paused(reading.paused);
+                if !reading.paused {
+                    self.play_next_piece(cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -633,7 +649,7 @@ fn selection_of_clicks(
 
 #[cfg(test)]
 mod tests {
-    use super::super::shortcuts::tests::window_with_chats;
+    use super::super::shortcuts::tests::{memory_window, window_with_chats};
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
     use perihelion_engine::CloudKind;
@@ -855,7 +871,7 @@ mod tests {
         voice::fake::Fake,
         [tempfile::TempDir; 2],
     ) {
-        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        let (owner, window, ids, dirs) = memory_window(cx, &["One"]);
         let fake = voice::fake::Fake::default();
         cx.update(|app| voice::install(Arc::new(fake.clone()), app));
         cx.update_window(window, |_, w, app| {
@@ -1070,5 +1086,66 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.0.lock().unwrap().spoken, ["Say this"]);
         assert_eq!(fake.0.lock().unwrap().sent.len(), sent);
+    }
+
+    #[gpui_kit::test]
+    fn a_later_sentence_without_spaces_is_asked_again(cx: &mut TestAppContext) {
+        let (owner, _window, thread, fake, _dirs) = cloud_window(cx, CloudKind::ElevenLabs);
+        let text = "第一句话。第二句话。第三句话。";
+        let reply = reply(&thread, text);
+        cx.update(|app| owner.update(app, |view, cx| view.read_reply(&reply, From::Start, cx)));
+        cx.run_until_parked();
+        let seek = |cx: &mut TestAppContext, word: &str| {
+            cx.update(|app| {
+                owner.update(app, |view, cx| {
+                    let found = view.seek_reading(&reply.id, text, Some(word), cx);
+                    assert_eq!(found, Some(true));
+                });
+            });
+            cx.run_until_parked();
+        };
+        // The first sentence's time is known: the word starts there.
+        seek(cx, "第一句话");
+        assert_eq!(fake.0.lock().unwrap().sent.len(), 1);
+        seek(cx, "第二句话");
+        let sent = fake.0.lock().unwrap().sent.clone();
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[1].1.contains("\"第二句话。第三句话。\""),
+            "{}",
+            sent[1].1
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_reading_held_while_loading_starts_when_resumed(cx: &mut TestAppContext) {
+        let (owner, _window, thread, fake, _dirs) = cloud_window(cx, CloudKind::Xai);
+        let read = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                owner.update(app, |view, cx| {
+                    let item = Some(ItemId::generate());
+                    view.read_from(item, Some(thread.clone()), "Alpha.".into(), 0, cx);
+                });
+            });
+        };
+        let toggle = |cx: &mut TestAppContext| {
+            cx.update(|app| owner.update(app, |view, cx| view.toggle_reading_pause(cx)));
+        };
+        read(cx);
+        toggle(cx);
+        cx.run_until_parked();
+        assert!(fake.0.lock().unwrap().played.is_empty());
+        toggle(cx);
+        assert_eq!(fake.0.lock().unwrap().played.len(), 1);
+        assert!(!fake.0.lock().unwrap().paused);
+
+        // Quitting waits only for a request that is under way.
+        let quit = |cx: &mut TestAppContext| {
+            cx.update(|app| owner.update(app, |view, cx| view.end_reading_for_quit(cx)))
+        };
+        assert!(!quit(cx), "what it asked for is here");
+        read(cx);
+        assert!(quit(cx));
+        cx.update(|app| assert!(owner.read(app).read_aloud.reading.is_none()));
     }
 }

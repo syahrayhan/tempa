@@ -111,7 +111,7 @@ impl SettingsView {
         match choice {
             // A cloud service is confirmed first.
             Some(Some(kind)) => self.ask_for_reader(kind, window, cx),
-            _ => self.use_reader(choice, cx),
+            _ => self.use_reader(choice, window, cx),
         }
     }
 
@@ -122,7 +122,13 @@ impl SettingsView {
     }
 
     /// Switches to it, with its own default model and voice.
-    fn use_reader(&mut self, choice: Option<Option<CloudKind>>, cx: &mut Context<Self>) {
+    fn use_reader(
+        &mut self,
+        choice: Option<Option<CloudKind>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.voice.read.voice).update(cx, |input, cx| input.set_value("", window, cx));
         let read = &mut self.voice.read;
         (read.asking, read.preview, read.error) = (None, None, None);
         self.set(cx, |s| {
@@ -140,6 +146,7 @@ impl SettingsView {
         &mut self,
         kind: CloudKind,
         removed: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.voice.read.asking != Some(kind) {
@@ -151,7 +158,7 @@ impl SettingsView {
         } else if self.engine.read_cloud(&self.settings.voice) == Some(kind) {
             self.load_speech_catalog(cx);
         } else {
-            self.use_reader(Some(Some(kind)), cx);
+            self.use_reader(Some(Some(kind)), window, cx);
         }
     }
 
@@ -187,48 +194,49 @@ impl SettingsView {
         if let Some(error) = &panel.error {
             form = form.child(div().text_xs().child(error.clone()));
         }
-        let buttons = h_flex()
-            .justify_end()
-            .gap_2()
-            .children(active.then(|| {
-                Button::new("read-key-remove")
-                    .ghost()
-                    .small()
-                    .label("Remove key")
-                    .icon(IconName::Trash)
-                    .disabled(panel.saving)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_service(kind, true, cx)),
-                    )
-            }))
-            .child(
-                Button::new("read-key-cancel")
-                    .outline()
-                    .small()
-                    .label("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.voice.read.asking = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("read-key-save")
-                    .primary()
-                    .small()
-                    .label(match (typed, active) {
-                        (false, _) => format!("Use {name}"),
-                        (true, true) => "Save key".to_owned(),
-                        (true, false) => "Save and enable".to_owned(),
-                    })
-                    .disabled(panel.saving)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if typed {
-                            this.change_service(kind, false, cx);
-                        } else {
-                            this.use_reader(Some(Some(kind)), cx);
-                        }
-                    })),
-            );
+        let buttons =
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .children(active.then(|| {
+                    Button::new("read-key-remove")
+                        .ghost()
+                        .small()
+                        .label("Remove key")
+                        .icon(IconName::Trash)
+                        .disabled(panel.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_remove_key(kind, window, cx)
+                        }))
+                }))
+                .child(
+                    Button::new("read-key-cancel")
+                        .outline()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.voice.read.asking = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("read-key-save")
+                        .primary()
+                        .small()
+                        .label(match (typed, active) {
+                            (false, _) => format!("Use {name}"),
+                            (true, true) => "Save key".to_owned(),
+                            (true, false) => "Save and enable".to_owned(),
+                        })
+                        .disabled(panel.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if typed {
+                                this.change_service(kind, false, window, cx);
+                            } else {
+                                this.use_reader(Some(Some(kind)), window, cx);
+                            }
+                        })),
+                );
         form.child(buttons).into_any_element()
     }
 
@@ -309,6 +317,11 @@ impl SettingsView {
                 control,
             ),
         ]
+    }
+
+    /// Stops the sample as the app quits; true if its request is under way.
+    pub(crate) fn end_preview(&mut self) -> bool {
+        (self.voice.read.preview.take()).is_some_and(|preview| preview.sound.is_none())
     }
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
@@ -400,6 +413,33 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Under "Speech provider": where a reply goes and who pays, and why a service lists
+    /// nothing.
+    fn reader_note(&self, cloud: Option<CloudKind>, supported: bool) -> SharedString {
+        match cloud {
+            _ if !supported => "Speech is not supported here.".into(),
+            Some(kind) if self.settings.voice.service(kind).is_none() => format!(
+                "There is no {} API key. Add one with the key button.",
+                read_company(kind)
+            )
+            .into(),
+            Some(kind) => {
+                let mut note = format!(
+                    "Reads a finished reply with the button beside it. The reply's text is sent \
+                     to {} over https, which bills your API key.",
+                    read_company(kind)
+                );
+                if let Some((listed, Err(error))) = &self.voice.read.catalog
+                    && *listed == kind
+                {
+                    note = format!("{note} {error}");
+                }
+                note.into()
+            }
+            None => "Reads a finished reply on this device with the button beside it.".into(),
+        }
+    }
+
     pub(super) fn read_aloud_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let voice = &self.settings.voice;
         let supported = voice::devices(cx).supported();
@@ -434,30 +474,7 @@ impl SettingsView {
                         cx.notify();
                     }))
             }));
-        let failed = match &self.voice.read.catalog {
-            Some((listed, Err(error))) if Some(*listed) == cloud => Some(error.clone()),
-            _ => None,
-        };
-        let note: SharedString = match cloud {
-            _ if !supported => "Speech is not supported here.".into(),
-            Some(kind) if voice.service(kind).is_none() => format!(
-                "There is no {} API key. Add one with the key button.",
-                read_company(kind)
-            )
-            .into(),
-            Some(kind) => failed.map_or_else(
-                || {
-                    format!(
-                        "Reads a finished reply with the button beside it. The reply's text is \
-                         sent to {} over https, which bills your API key.",
-                        read_company(kind)
-                    )
-                    .into()
-                },
-                Into::into,
-            ),
-            None => "Reads a finished reply on this device with the button beside it.".into(),
-        };
+        let note = self.reader_note(cloud, supported);
         let mut rows = vec![setting_row(look, "Speech provider", Some(note), provider)];
         if let Some(kind) = self.voice.read.asking {
             rows.push(self.reader_form(look, kind, cx));
@@ -512,6 +529,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
     use perihelion_engine::Engine;
 
@@ -538,7 +556,7 @@ mod tests {
                 view.voice
                     .key
                     .update(cx, |input, cx| input.set_value("sk-test", window, cx));
-                view.change_service(kind, false, cx);
+                view.change_service(kind, false, window, cx);
             });
         });
         cx.run_until_parked();
@@ -577,5 +595,116 @@ mod tests {
         cx.update(|_, app| view.update(app, |view, cx| view.toggle_preview(cx)));
         assert_eq!(fake.0.lock().unwrap().speaking, 0);
         assert_eq!(engine.settings().unwrap().voice.read_cloud, None);
+    }
+
+    /// A settings window tall enough to click anything on it, reading with Grok TTS.
+    fn grok_window(
+        cx: &mut TestAppContext,
+        engine: &Engine,
+    ) -> (
+        Entity<SettingsView>,
+        gpui_kit::AnyWindowHandle,
+        crate::voice::fake::Fake,
+    ) {
+        engine
+            .set_speech_service(CloudKind::Xai, "", "", "sk-test")
+            .unwrap();
+        engine
+            .update_settings(|s| {
+                s.voice.read_aloud = true;
+                s.voice.read_cloud = Some(CloudKind::Xai);
+            })
+            .unwrap();
+        let fake = crate::voice::fake::Fake::default();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::motion::init(app);
+            crate::voice::install(Arc::new(fake.clone()), app);
+        });
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(800.), px(3000.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            gpui_kit::base::Root::new(settings, window, cx)
+        });
+        (view.unwrap(), window.into(), fake)
+    }
+
+    #[gpui_kit::test]
+    fn removing_the_shared_key_is_asked_first(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let (view, window, _fake) = grok_window(cx, &engine);
+        let frame = |cx: &mut TestAppContext, act: &dyn Fn(&mut Window, &mut gpui_kit::App)| {
+            cx.update_window(window, |_, w, app| {
+                act(w, app);
+                w.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap();
+        };
+        let saved = || {
+            engine
+                .settings()
+                .unwrap()
+                .voice
+                .service(CloudKind::Xai)
+                .is_some()
+        };
+        frame(cx, &|w, app| {
+            view.update(app, |view, cx| view.show_voice(w, cx));
+        });
+        frame(cx, &|w, app| {
+            view.update(app, |view, cx| view.ask_for_reader(CloudKind::Xai, w, cx));
+        });
+        frame(cx, &|w, app| w.click("read-key-remove", app));
+        cx.update_window(window, |_, w, app| assert!(w.has_active_dialog(app)))
+            .unwrap();
+        assert!(saved(), "asked, not removed yet");
+        frame(cx, &|w, app| w.click("ok", app));
+        assert!(!saved());
+    }
+
+    #[gpui_kit::test]
+    fn the_note_keeps_who_pays_and_quitting_waits_for_a_sample(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let (view, window, fake) = grok_window(cx, &engine);
+        fake.0.lock().unwrap().status = 401;
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| view.show_voice(w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let note = view.read_with(cx, |view, _| view.reader_note(Some(CloudKind::Xai), true));
+        assert!(note.contains("sent to xAI"), "{note}");
+        assert!(note.contains("rejected the API key"), "{note}");
+
+        fake.0.lock().unwrap().status = 0;
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                view.toggle_preview(cx);
+                assert!(view.end_preview(), "its request is under way");
+                assert!(!view.end_preview());
+                view.toggle_preview(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|app| view.update(app, |view, _| assert!(!view.end_preview())));
+
+        // A new choice starts from its default voice, in the typed field too.
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                view.voice
+                    .read
+                    .voice
+                    .update(cx, |input, cx| input.set_value("typed", w, cx));
+                view.pick_reader(Some(None), w, cx);
+                assert_eq!(read_text(&view.voice.read.voice, cx), "");
+            });
+        })
+        .unwrap();
     }
 }

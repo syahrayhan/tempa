@@ -166,6 +166,12 @@ impl VoiceHost for System {
     }
 }
 
+/// Whether a player takes a pause or a resume. One that finished takes neither: it would
+/// count as held, and resuming it would play the piece again.
+fn takes(pause: bool, held: bool, playing: bool) -> bool {
+    if pause { playing } else { held }
+}
+
 struct Player {
     handle: NonNull<c_void>,
     paused: Cell<bool>,
@@ -179,6 +185,11 @@ impl Sound for Player {
     }
 
     fn set_paused(&self, paused: bool) {
+        // SAFETY: the live handle.
+        let playing = unsafe { perihelion_play_playing(self.handle.as_ptr()) } != 0;
+        if !takes(paused, self.paused.get(), playing) {
+            return;
+        }
         self.paused.set(paused);
         // SAFETY: the live handle.
         unsafe { perihelion_play_pause(self.handle.as_ptr(), c_int::from(paused)) }
@@ -252,5 +263,18 @@ impl VoiceDevices for System {
         NonNull::new(unsafe { perihelion_speak_start(text.as_ptr(), speed, language.as_ptr()) })
             .map(|speaker| Box::new(Speaker(speaker)) as _)
             .ok_or_else(|| "The system voice could not read this response.".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes;
+
+    #[test]
+    fn a_finished_player_is_not_held_or_played_again() {
+        assert!(takes(true, false, true));
+        assert!(takes(false, true, false));
+        assert!(!takes(true, false, false), "nothing to pause");
+        assert!(!takes(false, false, false), "nothing to resume");
     }
 }

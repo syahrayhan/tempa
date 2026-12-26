@@ -323,8 +323,14 @@ fn catalogs_and_default_voices_come_from_each_service() {
         ("grok-tts", "eve")
     );
 
+    let broken: &Sender = &|_| ok("application/json", "{}");
+    assert!(
+        engine
+            .speech_catalog(CloudKind::OpenRouter, broken)
+            .is_err()
+    );
     // OpenRouter's list is public, and its default model and that model's first voice come
-    // from it.
+    // from it. A failure above is not kept.
     let asked = RefCell::new(Vec::new());
     let send = |request: &SpeechRequest| {
         assert!(request.key.is_empty());
@@ -342,13 +348,11 @@ fn catalogs_and_default_voices_come_from_each_service() {
         (chosen.model.as_str(), chosen.voice.as_str()),
         (OPENROUTER_MODEL, "ann")
     );
+    // The list is kept, so the next reading and word click ask for nothing.
+    engine
+        .speech_voice(CloudKind::OpenRouter, &VoiceSettings::default(), &send)
+        .unwrap();
     assert_eq!(asked.borrow().len(), 1);
-    let broken: &Sender = &|_| ok("application/json", "{}");
-    assert!(
-        engine
-            .speech_catalog(CloudKind::OpenRouter, broken)
-            .is_err()
-    );
 }
 
 #[test]
@@ -386,4 +390,14 @@ fn a_cloud_voice_reads_only_when_chosen_and_the_policy_has_no_say() {
         assert!(shown.read_aloud);
         assert_eq!(engine.read_cloud(&shown), None, "fixed to this computer");
     }
+}
+
+#[test]
+fn a_spoken_word_starts_after_a_space_or_a_wide_sentence_end() {
+    let text = "第一句话。第二句话。 ok v1.2 end";
+    let second = text.find("第二").unwrap();
+    assert_eq!(spoken_word_start(text, second + 3), second);
+    assert_eq!(spoken_word_start(text, 3), 0);
+    let version = text.find("v1").unwrap();
+    assert_eq!(spoken_word_start(text, version + 3), version);
 }

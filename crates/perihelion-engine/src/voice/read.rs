@@ -4,7 +4,8 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -24,6 +25,8 @@ const MAX_LEAD_IN: usize = 400;
 const SPEECH_BYTES: u64 = 32 * 1024 * 1024;
 const SPEECH_TIME: Duration = Duration::from_secs(120);
 const CATALOG_TIME: Duration = Duration::from_secs(10);
+/// How long OpenRouter's list is kept, as T3 does: a blank model or voice needs it each time.
+const CATALOG_KEPT: Duration = Duration::from_secs(10 * 60);
 /// ElevenLabs' library voices list every language, so 100 can pass 1 MiB.
 const ELEVENLABS_CATALOG_BYTES: u64 = 4 * 1024 * 1024;
 const CATALOG_BYTES: u64 = 1024 * 1024;
@@ -259,6 +262,16 @@ impl Engine {
         self.inner.data_dir.join("text-generation")
     }
 
+    fn speech_models(&self) -> MutexGuard<'_, Option<(Instant, SpeechCatalog)>> {
+        (self.inner.speech_models.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kept_models(&self) -> Option<SpeechCatalog> {
+        (self.speech_models().as_ref())
+            .filter(|(at, _)| at.elapsed() < CATALOG_KEPT)
+            .map(|(_, catalog)| catalog.clone())
+    }
+
     /// The models and voices of `kind`, as its API lists them.
     pub fn speech_catalog(&self, kind: CloudKind, send: &Sender) -> Result<SpeechCatalog, String> {
         let get = |url: &str, key: String| {
@@ -279,10 +292,19 @@ impl Engine {
                 xai_catalog(&get("https://api.x.ai/v1/tts/voices", key)?)
             }
             // Its list is public, so no key goes with it.
-            CloudKind::OpenRouter => openrouter_catalog(&get(
-                "https://openrouter.ai/api/v1/models?output_modalities=speech",
-                String::new(),
-            )?),
+            CloudKind::OpenRouter => {
+                if let Some(catalog) = self.kept_models() {
+                    return Ok(catalog);
+                }
+                let listed = openrouter_catalog(&get(
+                    "https://openrouter.ai/api/v1/models?output_modalities=speech",
+                    String::new(),
+                )?);
+                if let Some(catalog) = &listed {
+                    *self.speech_models() = Some((Instant::now(), catalog.clone()));
+                }
+                listed
+            }
             _ => None,
         };
         catalog.ok_or_else(|| unavailable(kind))
@@ -730,6 +752,16 @@ pub fn sentence_start(text: &str, at: usize) -> usize {
     } else {
         start
     }
+}
+
+/// Where the spoken word holding byte `at` starts, as T3's `spokenWordAt`: words part at
+/// spaces, and after a Chinese, Japanese or Arabic sentence end, which no space may follow.
+pub fn spoken_word_start(text: &str, at: usize) -> usize {
+    let at = at.min(text.len());
+    let at = text.len() - text[at..].trim_start().len();
+    let start = (text[..at].char_indices().rfind(|(_, c)| c.is_whitespace()))
+        .map_or(0, |(ix, c)| ix + c.len_utf8());
+    start + sentence_ends(&text[start..at]).last().unwrap_or(0)
 }
 
 /// The words of `text` spread over `seconds` of audio by length, with longer pauses after
