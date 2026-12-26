@@ -211,6 +211,20 @@ fn a_pasted_file_goes_with_the_answer_and_is_kept(cx: &mut TestAppContext) {
     cx.run_until_parked();
     std::fs::remove_file(kept).unwrap();
     assert!(open(cx), "a gone file says so");
+
+    // A picture opens in the viewer of pictures.
+    let shot = fake.folder.path().join("shot.png");
+    image::RgbaImage::new(2, 2).save(&shot).unwrap();
+    fake.act(cx, |ws, window, cx| {
+        let item = question_item(ws).clone();
+        ws.open_answer_file(&item.id, item.created_at, shot, window, cx);
+    });
+    cx.run_until_parked();
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        assert!(window.find("attachment-preview-image").visible());
+    })
+    .unwrap();
 }
 
 /// An agent that asks `schema` on its first prompt.

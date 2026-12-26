@@ -411,15 +411,22 @@ fn wake(settings: &mut AppSettings, id: &str, now: i64) {
 impl Engine {
     /// Snoozes `thread_id` until `until` (Unix ms), or until woken.
     pub fn snooze_thread(&self, thread_id: &str, until: Option<i64>) -> Result<AppSettings> {
+        self.snooze_threads(&[thread_id], until)
+    }
+
+    /// [`Engine::snooze_thread`] for each chat, in one write.
+    pub fn snooze_threads(&self, thread_ids: &[&str], until: Option<i64>) -> Result<AppSettings> {
         let mark = SnoozeMark {
             at: perihelion_core::now_ms(),
             until,
         };
         self.update_settings(|s| {
-            if !s.snoozed_threads.iter().any(|id| id == thread_id) {
-                s.snoozed_threads.push(thread_id.to_owned());
+            for thread_id in thread_ids {
+                if !s.snoozed_threads.iter().any(|id| id == thread_id) {
+                    s.snoozed_threads.push((*thread_id).to_owned());
+                }
+                s.snooze_marks.insert((*thread_id).to_owned(), mark);
             }
-            s.snooze_marks.insert(thread_id.to_owned(), mark);
         })
     }
 
