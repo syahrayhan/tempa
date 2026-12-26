@@ -3,6 +3,8 @@
 //! Their text is written by the pull request's code. An HTML one is shown as its source, or
 //! as native text blocks: no script, style or address of it ever reaches a renderer.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
@@ -28,12 +30,20 @@ pub(super) struct Artifacts {
     /// The pull request's address and head these are of.
     of: (String, String),
     pub(super) page: u32,
-    pub(super) read: PrArtifacts,
+    pub(super) read: Rc<PrArtifacts>,
     error: Option<SharedString>,
     open: Option<u64>,
     /// The open artifact drawn, once the reader asked for it.
-    preview: Option<offline_html::Html>,
+    pub(super) preview: Option<offline_html::Html>,
+    /// Works out `preview`; dropped with what it is of.
+    drawing: Option<Task<()>>,
     task: Option<Task<()>>,
+}
+
+impl Artifacts {
+    fn show_source(&mut self) {
+        (self.preview, self.drawing) = (None, None);
+    }
 }
 
 impl PrView {
@@ -87,9 +97,10 @@ impl PrView {
         match read {
             Ok(read) => {
                 if held.page != page {
-                    (held.open, held.preview) = (None, None);
+                    held.open = None;
+                    held.show_source();
                 }
-                (held.page, held.read, held.error) = (page, read, None);
+                (held.page, held.read, held.error) = (page, Rc::new(read), None);
             }
             // The page on screen stays; a first read that failed leaves no tab.
             Err(error) => {
@@ -100,10 +111,31 @@ impl PrView {
         cx.notify();
     }
 
-    fn toggle_artifact(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub(super) fn toggle_artifact(&mut self, number: u64, cx: &mut Context<Self>) {
         let held = &mut self.artifacts;
         held.open = (held.open != Some(number)).then_some(number);
-        held.preview = None;
+        held.show_source();
+        cx.notify();
+    }
+
+    /// Draws the open artifact, away from the UI thread: its text can be made to take seconds.
+    fn draw_artifact(&mut self, cx: &mut Context<Self>) {
+        let held = &mut self.artifacts;
+        let open = held.read.items.iter().find(|x| Some(x.number) == held.open);
+        let Some(ArtifactContent::Html(source)) = open.map(|item| &item.content) else {
+            return;
+        };
+        let source = source.clone();
+        held.drawing = Some(cx.spawn(async move |this, cx| {
+            let drawn = cx
+                .background_spawn(async move { offline_html::parse(&source, false) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.artifacts.preview = Some(drawn);
+                this.artifacts.drawing = None;
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -123,9 +155,8 @@ impl PrView {
                 .into_any_element();
         };
         let (page, has_next, error) = (held.page, held.read.has_next, held.error.clone());
-        let items = held.read.items.clone();
-        let rows: Vec<AnyElement> = items
-            .iter()
+        let read = held.read.clone();
+        let rows: Vec<AnyElement> = (read.items.iter())
             .map(|item| self.artifact_row(detail, item, cx))
             .collect();
         v_flex()
@@ -248,28 +279,25 @@ impl PrView {
 
     /// The source of an HTML artifact, or the reader's drawing of it.
     fn artifact_html(&mut self, source: &str, cx: &mut Context<Self>) -> AnyElement {
-        let drawn = self.artifacts.preview.is_some();
+        let drawing = self.artifacts.drawing.is_some();
+        let drawn = drawing || self.artifacts.preview.is_some();
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             Button::new(id).ghost().xsmall().label(label).selected(on)
         };
-        let text = source.to_owned();
         let bar = h_flex()
             .gap_1()
             .child(
                 toggle("pr-artifact-source", "Source", !drawn).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.artifacts.preview = None;
+                        this.artifacts.show_source();
                         cx.notify();
                     },
                 )),
             )
             .child(
-                toggle("pr-artifact-preview", "Preview", drawn).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.artifacts.preview = Some(offline_html::parse(&text, false));
-                        cx.notify();
-                    },
-                )),
+                toggle("pr-artifact-preview", "Preview", drawn)
+                    .loading(drawing)
+                    .on_click(cx.listener(|this, _, _, cx| this.draw_artifact(cx))),
             );
         let body = match &self.artifacts.preview {
             // It says itself what does not run.

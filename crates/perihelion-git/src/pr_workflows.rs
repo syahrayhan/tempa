@@ -152,8 +152,8 @@ pub(crate) fn waiting(dir: &Path, repo: &RepoId, number: u64) -> Result<u32> {
     Ok(u32::try_from(runs.len()).unwrap_or(u32::MAX))
 }
 
-/// Approves every waiting run of `number`, only while its head is still `seen`. The head is
-/// read again before each approval.
+/// Approves every waiting run of `number`, only while its head is still `seen`. The head and
+/// the runs that wait are read again before each approval.
 pub(crate) fn approve(dir: &Path, repo: &RepoId, number: u64, seen: &str) -> Result<()> {
     check_sha(seen)?;
     let _of = acting_on(repo);
@@ -173,8 +173,13 @@ pub(crate) fn approve(dir: &Path, repo: &RepoId, number: u64, seen: &str) -> Res
     }
     for run in runs {
         let now = head(dir, repo, number)?;
-        if now.sha != seen || now.branch != first.branch || now.owner != first.owner {
+        let same = now.branch == first.branch && now.owner == first.owner;
+        if now.sha != seen || !now.open || !same {
             return Err(moved());
+        }
+        // Someone else may have approved it meanwhile.
+        if !waiting_of(dir, repo, number, &now)?.contains(&run) {
+            continue;
         }
         let path = format!("repos/{}/actions/runs/{run}/approve", repo.path);
         let mut call = CliCall::new(

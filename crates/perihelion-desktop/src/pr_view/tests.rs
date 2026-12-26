@@ -1551,10 +1551,29 @@ fn an_html_artifact_opens_as_source_and_is_drawn_when_asked(cx: &mut TestAppCont
         window.render_frame(app);
         window.click("pr-artifact-preview", app);
     });
+    update(window, cx, |_, app| {
+        // Hostile HTML takes seconds, so it is not read on the UI thread.
+        assert!(view.read(app).artifacts.preview.is_none());
+    });
     cx.run_until_parked();
     update(window, cx, |window, app| {
+        assert!(view.read(app).artifacts.preview.is_some());
         window.render_frame(app);
-        assert!(window.try_find("pr-artifact-source").is_some());
+        window.click("pr-artifact-source", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        assert!(view.read(app).artifacts.preview.is_none());
+        // One that is closed meanwhile is not drawn.
+        window.render_frame(app);
+        window.click("pr-artifact-preview", app);
+    });
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| view.toggle_artifact(1, cx));
+    });
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        assert!(view.read(app).artifacts.preview.is_none());
     });
 }
 

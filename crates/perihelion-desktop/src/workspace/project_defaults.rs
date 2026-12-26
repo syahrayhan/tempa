@@ -61,9 +61,12 @@ impl Editor {
             }
             Err(error) => {
                 self.error = Some(error.to_string());
-                let was = self.project.name.clone();
-                self.name
-                    .update(cx, |name, cx| name.set_value(was, window, cx));
+                // What was typed stays, to be put right.
+                if typed.is_empty() {
+                    let was = self.project.name.clone();
+                    self.name
+                        .update(cx, |name, cx| name.set_value(was, window, cx));
+                }
             }
         }
         cx.notify();
@@ -604,7 +607,12 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         let editor = editor.borrow().clone().unwrap();
-        for typed in ["Storefront", ""] {
+        let long = "n".repeat(121);
+        for (typed, shown) in [
+            ("Storefront", "Storefront"),
+            ("", "Storefront"),
+            (&long, &long),
+        ] {
             cx.update_window(frame.into(), |_, window, app| {
                 window.render_frame(app);
                 let name = editor.read(app).name.clone();
@@ -622,6 +630,12 @@ mod tests {
                 "Storefront",
                 "{typed:?}"
             );
+            let name = cx.update(|app| editor.read(app).name.read(app).value());
+            assert_eq!(name, shown);
+            // Enter in a field never closes the form over what else was chosen.
+            let open =
+                cx.update_window(frame.into(), |_, window, app| window.has_active_dialog(app));
+            assert!(open.unwrap(), "{typed:?}");
         }
     }
 

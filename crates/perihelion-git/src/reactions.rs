@@ -110,7 +110,7 @@ pub struct Reactable {
     /// The host's id, passed back to [`set_reaction`].
     pub id: String,
     pub reactions: Vec<ReactionCount>,
-    /// The reader may change its text. Read for pull request comments only.
+    /// It is the reader's own and they may change its text. Read for pull request comments only.
     pub editable: bool,
 }
 
@@ -144,11 +144,11 @@ const GITHUB_PR_READ: &str = concat!(
     "query($owner: String!, $name: String!, $number: Int!) { \
     repository(owner: $owner, name: $name) { pullRequest(number: $number) { id ",
     groups!(),
-    " comments(last: 100) { nodes { id viewerCanUpdate ",
+    " comments(last: 100) { nodes { id viewerCanUpdate viewerDidAuthor ",
     groups!(),
     " } } reviews(last: 100) { nodes { id ",
     groups!(),
-    " } } reviewThreads(first: 100) { nodes { comments(first: 50) { nodes { id viewerCanUpdate ",
+    " } } reviewThreads(first: 100) { nodes { comments(first: 50) { nodes { id viewerCanUpdate viewerDidAuthor ",
     groups!(),
     " } } } } } } }"
 );
@@ -202,7 +202,8 @@ fn github_reactable(subject: &Value) -> Reactable {
                 })
             })
             .collect(),
-        editable: subject["viewerCanUpdate"] == true,
+        // A maintainer can update the comments of others too.
+        editable: subject["viewerCanUpdate"] == true && subject["viewerDidAuthor"] == true,
     }
 }
 
@@ -464,7 +465,9 @@ mod tests {
     fn a_pull_request_has_its_reviews_and_line_comments_and_what_may_be_edited() {
         let github = json!({"data": {"repository": {"pullRequest": {
             "id": "PR_1",
-            "comments": {"nodes": [{"id": "IC_1", "viewerCanUpdate": true}]},
+            "comments": {"nodes": [
+                {"id": "IC_1", "viewerCanUpdate": true, "viewerDidAuthor": true},
+                {"id": "IC_9", "viewerCanUpdate": true, "viewerDidAuthor": false}]},
             "reviews": {"nodes": [{"id": "PRR_2"}]},
             "reviewThreads": {"nodes": [{"comments": {"nodes": [
                 {"id": "PRRC_3", "viewerCanUpdate": false}]}}]}
@@ -478,7 +481,12 @@ mod tests {
             .collect();
         assert_eq!(
             editable,
-            [("IC_1", true), ("PRRC_3", false), ("PRR_2", false)]
+            [
+                ("IC_1", true),
+                ("IC_9", false),
+                ("PRRC_3", false),
+                ("PRR_2", false)
+            ]
         );
 
         let note = |id: u64, author: &str| json!({"id": format!("gid://gitlab/Note/{id}"), "author": {"username": author}});
