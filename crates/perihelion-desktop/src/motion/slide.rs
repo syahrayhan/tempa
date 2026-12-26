@@ -152,7 +152,6 @@ impl SlideFrame {
         match edge {
             Edge::Left => content.top_0().left(away),
             Edge::Right => content.top_0().right(away),
-            Edge::Top => content.left_0().top(away),
             Edge::Bottom => content.left_0().bottom(away),
         }
     }

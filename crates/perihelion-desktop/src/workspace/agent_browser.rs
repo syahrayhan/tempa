@@ -692,7 +692,7 @@ impl Workspace {
             .collect()
     }
 
-    fn new_agent_tab(
+    pub(super) fn new_agent_tab(
         &mut self,
         chat: &ThreadId,
         window: &mut Window,
@@ -707,12 +707,18 @@ impl Workspace {
         view.update(cx, |view, cx| {
             view.for_agent();
             view.apply_settings(&self.settings, cx);
+            #[cfg(target_os = "macos")]
+            view.set_recording_folder(self.data_dir.join("screenshots"));
         });
         let subscription = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &BrowserEvent, window, cx| {
                 match event {
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::RecordingStarted(written) => {
+                        this.recording_started(written.clone(), cx);
+                    }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
                     _ => {}
@@ -729,7 +735,7 @@ impl Workspace {
 
     /// Shows a tab the agent opened, as `show` and the settings say: floating
     /// over its chat, or else in the chat's panel.
-    fn present_agent_tab(
+    pub(super) fn present_agent_tab(
         &mut self,
         chat: &ThreadId,
         slot: u8,
@@ -839,7 +845,12 @@ impl Workspace {
                     true => float_uncovered,
                     false => uncovered && surface == Some(Surface::AgentBrowser(*slot)),
                 };
+            #[cfg(target_os = "macos")]
+            let full = self.full_pane_for(Surface::AgentBrowser(*slot), chat, floated);
             view.update(cx, |view, cx| {
+                view.apply_settings(&self.settings, cx);
+                #[cfg(target_os = "macos")]
+                view.follow_screen(full, cx);
                 view.set_floating(floated, cx);
                 view.set_shown(shown, cx);
             });
@@ -878,15 +889,20 @@ impl Workspace {
         };
         let width = px(FLOAT.0).min(window.viewport_size().width - px(32.));
         let dock = chat.clone();
+        let right = dock_w + px(16. + beside);
+        let room = window.viewport_size().height
+            - px(120.)
+            - self.top_under_toasts(dock_w, right, width, window);
+        let height = px(FLOAT.1).min(room).max(px(0.));
         Some(
             v_flex()
                 .id("browser-floating")
                 .test_support()
                 .absolute()
-                .right(dock_w + px(16. + beside))
+                .right(right)
                 .bottom(px(120.))
                 .w(width)
-                .h(px(FLOAT.1))
+                .h(height)
                 .overflow_hidden()
                 .rounded(crate::theme::layout::radius_lg())
                 .border_1()
@@ -1020,6 +1036,26 @@ mod tests {
         assert!(ask(cx, at, &one, "preview_close", named).await.is_ok());
         on(cx, at, |this, _, _| {
             assert!(this.agent_browsers.tabs.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_agents_tab_leaves_a_removed_profile(cx: &mut TestAppContext) {
+        let (owner, window, ids, _keep) = window_with_chats(cx, &["One"]);
+        on(cx, (&owner, window), |this, window, cx| {
+            let mut settings = this.settings.clone();
+            let work = settings.add_browser_profile("Work").unwrap();
+            settings.browser_default_profile = work.clone();
+            this.apply_settings(settings.clone(), cx);
+            let slot = this.new_agent_tab(&ids[0], window, cx).unwrap();
+            let view = this.agent_browsers.view(&(ids[0].clone(), slot));
+            let view = view.unwrap().clone();
+            assert_eq!(view.read(cx).profile(), work);
+
+            settings.remove_browser_profile(&work);
+            this.apply_settings(settings, cx);
+            this.sync_agent_browser_visibility(cx);
+            assert_eq!(view.read(cx).profile(), perihelion_engine::DEFAULT_PROFILE);
         });
     }
 

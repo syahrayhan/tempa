@@ -578,12 +578,23 @@ impl AppSettings {
     /// The chosen terminal shell, when it names an installed executable. A
     /// relative path is refused: the terminal would run it from its own folder.
     pub fn terminal_shell_program(&self) -> Option<PathBuf> {
-        let name = self.terminal_shell.trim();
-        (!name.is_empty())
-            .then(|| perihelion_acp::resolve_program_nowait(name))
-            .flatten()
-            .filter(|path| path.is_absolute())
+        installed_shell(&self.terminal_shell)
     }
+
+    /// The shell of a new terminal whose project names none: "Terminal shell",
+    /// else `environment` (`PERIHELION_TERMINAL_SHELL`), else the login shell.
+    pub fn new_terminal_shell(&self, environment: Option<&str>) -> Option<PathBuf> {
+        self.terminal_shell_program()
+            .or_else(|| installed_shell(environment?))
+    }
+}
+
+fn installed_shell(name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    (!name.is_empty())
+        .then(|| perihelion_acp::resolve_program_nowait(name))
+        .flatten()
+        .filter(|path| path.is_absolute())
 }
 
 /// Which releases of Perihelion to be told about.
@@ -683,6 +694,16 @@ pub struct AppSettings {
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
     pub browser_viewport: crate::browser::BrowserViewport,
+    /// Profiles the user added beside Default and Incognito.
+    pub browser_profiles: Vec<crate::BrowserProfile>,
+    /// The profile new pages open in.
+    pub browser_default_profile: String,
+    /// Most frames a second a browser recording takes: 30 or 60.
+    pub browser_recording_frame_rate: u16,
+    /// Draw pressed keys into new recordings.
+    pub browser_recording_show_keys: bool,
+    /// Draw mouse presses into new recordings.
+    pub browser_recording_show_mouse: bool,
     /// Whether agents may drive Perihelion's browser; a project can override it.
     pub agent_browser_access: bool,
     /// Float a browser an agent opens, and the panel's browser as it closes.
@@ -931,6 +952,11 @@ impl Default for AppSettings {
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
+            browser_profiles: Vec::new(),
+            browser_default_profile: crate::DEFAULT_PROFILE.into(),
+            browser_recording_frame_rate: 30,
+            browser_recording_show_keys: false,
+            browser_recording_show_mouse: false,
             agent_browser_access: true,
             browser_auto_float: true,
             keybindings: BTreeMap::new(),
@@ -2501,6 +2527,18 @@ mod tests {
         s.desktop_notifications = false;
         engine.save_settings(&s).unwrap();
         engine.notify_desktop("title", "body with \" and ' quotes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_environment_names_the_shell_when_the_setting_does_not() {
+        let mut settings = AppSettings::default();
+        let shell = |s: &AppSettings, env| s.new_terminal_shell(env);
+        assert_eq!(shell(&settings, None), None);
+        assert_eq!(shell(&settings, Some(" /bin/sh ")), Some("/bin/sh".into()));
+        assert_eq!(shell(&settings, Some("/bin/sh -c ls")), None);
+        settings.terminal_shell = "/bin/cat".into();
+        assert_eq!(shell(&settings, Some("/bin/sh")), Some("/bin/cat".into()));
     }
 
     #[cfg(unix)]

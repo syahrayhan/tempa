@@ -48,7 +48,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_base_update(
+    pub(super) fn apply_base_update(
         &mut self,
         thread_id: &ThreadId,
         result: perihelion_engine::Result<BaseUpdate>,
@@ -85,18 +85,18 @@ impl Workspace {
                         .into(),
                     );
                 } else {
-                    self.notice = Some(
+                    self.keep_line(
+                        super::toasts::Kind::Warning,
                         format!(
                             "Merging {base} conflicted in {count} file{plural}. The merge is \
                              still in progress; run /update again to send the conflicts to \
                              the agent."
-                        )
-                        .into(),
+                        ),
                     );
                 }
                 self.refresh_side_data(cx);
             }
-            Err(error) => self.fail("Couldn't update from base", error),
+            Err(error) => self.fail_and_keep("Couldn't update from base", error),
         }
     }
 }

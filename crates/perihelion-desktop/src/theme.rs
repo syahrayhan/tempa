@@ -574,7 +574,7 @@ pub fn logo_image(size: f32) -> Arc<Image> {
 
 /// Every colour of one scheme. Solid colours are `0xRRGGBB`; the four
 /// translucent overlays are `0xRRGGBBAA`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Scheme {
     dark: bool,
     background: u32,
@@ -1092,6 +1092,11 @@ fn readable(color: u32, canvas: u32) -> u32 {
     let hex = |c: u32| format!("#{c:06x}");
     let made = perihelion_engine::readable_color(&hex(color), &hex(canvas), 4.5);
     channels(&made).map_or(color, |(color, _)| color)
+}
+
+/// Whether the two palettes paint any part of the app differently.
+pub(crate) fn draws_differently(a: &ThemeColors, b: &ThemeColors, dark: bool) -> bool {
+    scheme_from(a, dark) != scheme_from(b, dark)
 }
 
 /// A scheme from a theme's colour roles; missing ones take the default theme's.

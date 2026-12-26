@@ -30,6 +30,8 @@ const SETTLED_DAYS: [(&str, Option<u32>); 7] = [
     ("90 days", Some(90)),
 ];
 
+pub(super) const REMOVING: &str = "Removing unused worktrees…";
+
 impl SettingsView {
     /// The rules that remove worktrees, shown on the Worktrees page.
     pub(super) fn cleanup_rule_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -182,6 +184,7 @@ impl SettingsView {
     /// The user looked at what would go and kept it.
     pub(crate) fn cleanup_cancelled(&mut self, cx: &mut Context<Self>) {
         self.cleaning = false;
+        self.end_status(REMOVING);
         cx.notify();
     }
 
@@ -192,6 +195,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.cleaning = false;
+        self.end_status(REMOVING);
         match result {
             Ok(report) => {
                 if report.unused_only {

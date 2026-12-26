@@ -34,7 +34,7 @@ const AUTH_REQUIRED_CODE: i64 = -32000;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// How long the reader waits for the child to be reaped after stdout closed.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_RPC_LINE: usize = 8 * 1024 * 1024;
+const MAX_RPC_LINE: usize = 32 * 1024 * 1024;
 const IMAGE_ATTEMPTS_PER_PROMPT: u8 = 3;
 /// Most `session/list` pages [`AgentConnection::list_sessions`] follows.
 pub const LIST_PAGES: usize = 10;
@@ -560,6 +560,8 @@ impl Core {
                         session_id,
                         config_options,
                     } => self.emit_config_options(session_id, config_options),
+                    // Only a chat keeps the pictures of its tool calls.
+                    AgentEvent::ToolImages { .. } if !self.options.assistant_images => {}
                     event => self.emit(event),
                 }
             }

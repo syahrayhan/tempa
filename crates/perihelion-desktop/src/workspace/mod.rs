@@ -156,8 +156,11 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
+    toasts::init(cx);
     crate::review_view::init(cx);
     app_menu::init(cx);
+    #[cfg(target_os = "macos")]
+    crate::browser_view::finish_recordings_on_quit(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -444,7 +447,6 @@ struct WorkspaceMotion {
     split: motion::Surface<()>,
     palette: motion::Surface<()>,
     model_picker: motion::Surface<()>,
-    notice: motion::Surface<SharedString>,
     permission: motion::Surface<(ThreadId, String)>,
 }
 
@@ -645,7 +647,9 @@ pub struct Workspace {
     archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
     creating: bool,
+    /// What the last action said. Heard by [`Self::toasts`] each frame.
     notice: Option<SharedString>,
+    toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
     file_dialog: Option<file_dialog::FileDialog>,
     /// Cites of this run, so a pasted marker brings its chip.
@@ -797,6 +801,10 @@ mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
+#[cfg(target_os = "macos")]
+mod browser_cleanup;
+#[cfg(target_os = "macos")]
+mod browser_recording;
 mod checks;
 mod ci;
 mod clone_jobs;
@@ -917,6 +925,7 @@ mod thread_find;
 mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
+mod toasts;
 mod transcript;
 mod turn;
 mod undo;
@@ -1327,6 +1336,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            toasts: toasts::Toasts::new(cx),
             link_menu: None,
             file_dialog: None,
             cites_made: Vec::new(),
@@ -1412,6 +1422,10 @@ impl Workspace {
             undo: Default::default(),
             _subscriptions: subscriptions,
         };
+        #[cfg(target_os = "macos")]
+        if let Some(written) = browser_recording::left_recording(cx) {
+            this.say_recording(&written);
+        }
         this.reload_projects();
         this.load_saved_drafts();
         if home {
@@ -1431,6 +1445,7 @@ impl Workspace {
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
+        cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
@@ -1439,6 +1454,8 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        #[cfg(target_os = "macos")]
+        this.remove_left_stores(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();
@@ -1449,10 +1466,6 @@ impl Workspace {
         })
         .detach();
         this
-    }
-
-    fn fail(&mut self, context: &str, error: impl std::fmt::Display) {
-        self.notice = Some(format!("{context}: {error}").into());
     }
 
     fn latest_thread_id(&self) -> Option<ThreadId> {

@@ -5,6 +5,7 @@
 //! What the pull request says and what the agent answers are data: every excerpt is cut to the
 //! lines of the diff, every path must be a changed file, and every text is cleaned.
 
+use crate::untrusted::unseen;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -15,7 +16,7 @@ use perihelion_git::{FilePatch, PrActivity, PrDetail, RepoId, parse_patch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::prompts::{Prompt, limit, unseen};
+use super::prompts::{Prompt, limit};
 use super::run;
 use super::{RUNS, TextModel, small_model};
 use crate::engine::{AgentChoice, Engine};
