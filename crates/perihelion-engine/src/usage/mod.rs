@@ -388,9 +388,14 @@ impl Engine {
             let set = |key| {
                 env(key).is_some_and(|dirs| dirs.split(',').any(|dir| !dir.trim().is_empty()))
             };
+            let absolute = |dir: &str| dir.starts_with("~/") || Path::new(dir).is_absolute();
             let overridden = match provider {
                 UsageProvider::OpenCode if set("OPENCODE_DATA_DIR") => Some("XDG_DATA_HOME"),
-                UsageProvider::Pi if set("PI_CODING_AGENT_SESSION_DIR") => {
+                // `scan::sources` passes over a relative one.
+                UsageProvider::Pi
+                    if env("PI_CODING_AGENT_SESSION_DIR")
+                        .is_some_and(|dir| absolute(dir.trim())) =>
+                {
                     Some("PI_CODING_AGENT_DIR")
                 }
                 _ => None,
@@ -698,6 +703,33 @@ mod tests {
         };
         assert!(!hidden(own.to_str().unwrap()));
         assert!(hidden(" , "));
+    }
+
+    #[test]
+    fn a_relative_session_folder_does_not_unhide_pi() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let hidden = |own: &str| {
+            let row = |name: &str, value: &str, sensitive| crate::EnvVar {
+                name: name.into(),
+                value: value.into(),
+                sensitive,
+            };
+            let rows = vec![
+                row("PI_CODING_AGENT_DIR", "", true),
+                row("PI_CODING_AGENT_SESSION_DIR", own, false),
+            ];
+            engine
+                .update_settings(|settings| {
+                    settings.provider_env.insert("pi".into(), rows);
+                    settings.usage.access.insert("pi".into(), true);
+                })
+                .unwrap();
+            let sources = engine.scan_usage().unwrap().sources;
+            sources.iter().any(|s| s.state == SourceState::Hidden)
+        };
+        assert!(!hidden(dir.path().to_str().unwrap()));
+        assert!(hidden("sessions"));
     }
 
     #[test]

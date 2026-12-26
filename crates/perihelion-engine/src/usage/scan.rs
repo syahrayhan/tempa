@@ -704,9 +704,9 @@ fn drop_refused(
     Ok(now)
 }
 
-/// Drops everything kept for agents that are not in `allowed`. The file is
-/// written even when nothing was read from it: one of another version or a
-/// damaged one can still hold a refused agent's history. On `Err` the file is
+/// Drops everything kept for agents that are not in `allowed`. A file of another
+/// version or a damaged one is written anew: it can still hold a refused agent's
+/// history. On `Err` the file is
 /// as it was: the next launch purges again, and the next scan that can read it
 /// drops the same rows.
 pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
@@ -720,8 +720,12 @@ pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
         return Ok(());
     }
     let mut cache = load(history)?;
-    cache.version = VERSION;
+    let held = cache.files.len();
     cache.files.retain(|_, file| now.contains(&file.provider));
+    if cache.version == VERSION && cache.files.len() == held {
+        return Ok(());
+    }
+    cache.version = VERSION;
     write(history, &cache)
 }
 
@@ -950,6 +954,19 @@ mod tests {
         WALKS.set(0);
         scan(&history, &sources, i64::MIN, &all).unwrap();
         assert_eq!(WALKS.get(), 1);
+    }
+
+    #[test]
+    fn a_purge_that_removes_nothing_leaves_the_file_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        let sources = claude_history(dir.path(), &[("a.jsonl", "m1", "2026-01-02T03:04:05Z")]);
+        scan(&history, &sources, i64::MIN, &all).unwrap();
+        // A rewrite would drop the space.
+        let text = std::fs::read_to_string(&history).unwrap() + " ";
+        std::fs::write(&history, &text).unwrap();
+        purge(&history, &|| Ok(vec![UsageProvider::Claude])).unwrap();
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), text);
     }
 
     #[test]
