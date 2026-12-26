@@ -467,3 +467,55 @@ fn exiting_before_the_prompt_finished_fails_the_run() {
     assert!(session.native_session_id.is_none());
     assert_eq!(thread_status(&s), ThreadStatus::Failed);
 }
+
+#[test]
+fn pruned_tool_output_is_gone_from_the_row_and_from_search() {
+    let mut s = setup();
+    let command = |id: &str, title: &str| AgentEvent::ToolCall {
+        session_id: "s".into(),
+        tool_call_id: id.into(),
+        title: title.into(),
+        kind: ToolKind::Execute,
+        status: ToolStatus::Pending,
+        raw_input: serde_json::json!({ "command": "cat <<'END'\nquokka\nEND" }),
+        locations: Vec::new(),
+    };
+    let output = format!("zyzzyva {}", "filler ".repeat(4096));
+    s.recorder.apply(&command("t1", "print the list"));
+    s.recorder.apply(&command("t2", ""));
+    s.recorder
+        .apply(&tool_call("t3", "read the notes", ToolKind::Read, &[]));
+    for id in ["t1", "t2", "t3"] {
+        s.recorder.apply(&update(
+            id,
+            Some(ToolStatus::Completed),
+            Some(&output),
+            None,
+        ));
+    }
+    s.recorder.finish_if_needed();
+
+    let store = s.fx.engine.store();
+    let found = |word: &str| store.search_items(word, 10).unwrap().len();
+    assert_eq!(found("zyzzyva"), 3, "the recorder indexes the output");
+    // As a pass that edited only the detail left a row.
+    let items = || store.list_items(&s.thread.id).unwrap();
+    let first = items()
+        .into_iter()
+        .find(|item| item.text.starts_with("print the list"))
+        .unwrap();
+    let mut detail = first.detail.clone().unwrap();
+    let detail_map = detail.as_object_mut().unwrap();
+    detail_map.remove("output");
+    detail_map.remove("raw_input");
+    store.update_item_detail(&first.id, Some(&detail)).unwrap();
+
+    let pruned = store.prune_chat(&s.thread.id, i64::MAX, 0).unwrap();
+    assert_eq!(pruned.tool_calls, 3);
+    assert_eq!((found("zyzzyva"), found("quokka")), (0, 0));
+    let left = format!("{:?}", items());
+    assert!(!left.contains("zyzzyva") && !left.contains("quokka"), "{left}");
+    for line in ["print the list", "cat <<'END'", "read the notes"] {
+        assert!(left.contains(line), "{line}");
+    }
+}

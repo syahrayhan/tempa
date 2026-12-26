@@ -11,6 +11,11 @@ const PRUNABLE: &str = "thread_id = ?1 AND kind IN ('command_execution', 'tool_c
     AND status = 'completed' AND id NOT IN (SELECT item_id FROM item_bookmarks)";
 /// Long enough to be worth dropping from a chat that is still in use.
 const LONG_DETAIL: i64 = 4 * 1024;
+/// The recorder writes "title\noutput" in the text, which search indexes.
+const TEXT_LINE: &str = "substr(text, 1, instr(text || char(10), char(10)) - 1)";
+/// A command is input too, and can carry a whole script.
+const COMMAND_LINE: &str = "substr(json_extract(detail, '$.command'), 1,
+    instr(json_extract(detail, '$.command') || char(10), char(10)) - 1)";
 
 /// A chat as pruning sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,7 +61,7 @@ impl Store {
 
     /// One transaction for one chat, which does nothing while the chat has a
     /// run. Unchanged since `idle_since`, it loses every old tool call's input
-    /// and output and its reasoning. Else it loses only long input and output
+    /// and output, keeping its first line, and its reasoning. Else it loses only long input and output
     /// from before a `/compact` that completed by `compacted_by`.
     pub fn prune_chat(
         &self,
@@ -92,7 +97,11 @@ impl Store {
                 }
                 Some(false) => {
                     // An agent compacts only its own session.
-                    let before = "length(detail) > ?2 AND EXISTS (
+                    // Without input and output, an earlier pass left only the text.
+                    let before = "(length(detail) + length(text) > ?2
+                        OR json_type(detail, '$.output') IS NULL
+                           AND json_type(detail, '$.raw_input') IS NULL)
+                        AND EXISTS (
                         SELECT 1 FROM items c JOIN runs r ON r.id = c.run_id
                         WHERE c.thread_id = ?1 AND c.session_id = items.session_id
                           AND c.kind = 'user_message' AND lower(trim(c.text)) = '/compact'
@@ -109,8 +118,8 @@ impl Store {
     }
 }
 
-/// Removes input, output and pictures of the chat's prunable calls that also
-/// match `rule`, whose parameters start at `?2`.
+/// Removes input, output (in the detail and in the text) and pictures of the
+/// chat's prunable calls that also match `rule`, whose parameters start at `?2`.
 fn strip(tx: &Transaction<'_>, thread: &ThreadId, rule: &str, args: &[i64]) -> Result<u64> {
     // Pages and apps drawn in the chat are read from the detail.
     let matching = format!(
@@ -119,6 +128,8 @@ fn strip(tx: &Transaction<'_>, thread: &ThreadId, rule: &str, args: &[i64]) -> R
          AND json_type(detail, '$.mcp_app') IS NULL
          AND (json_type(detail, '$.output') IS NOT NULL
               OR json_type(detail, '$.raw_input') IS NOT NULL
+              OR instr(text, char(10)) > 0
+              OR instr(json_extract(detail, '$.command'), char(10)) > 0
               OR EXISTS (SELECT 1 FROM tool_images t WHERE t.item_id = items.id))
          AND {rule}"
     );
@@ -138,8 +149,9 @@ fn strip(tx: &Transaction<'_>, thread: &ThreadId, rule: &str, args: &[i64]) -> R
     );
     let stripped = tx.execute(
         &format!(
-            "UPDATE items SET detail =
-                 json_remove(detail, '$.output', '$.raw_input', '$.tool_images')
+            "UPDATE items SET text = {TEXT_LINE}, detail = json_replace(
+                 json_remove(detail, '$.output', '$.raw_input', '$.tool_images'),
+                 '$.command', {COMMAND_LINE})
              WHERE {matching}"
         ),
         values,
