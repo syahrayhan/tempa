@@ -1065,3 +1065,54 @@ fn a_new_chat_that_cannot_be_made_leaves_none() {
             .is_err()
     );
 }
+
+#[test]
+fn a_chat_made_beside_another_works_in_its_folder() {
+    let (tmp, engine, project) = demo();
+    let root = Path::new(&project.root_path);
+    let path = tmp.path().join("side");
+    git(
+        root,
+        &["worktree", "add", "-b", "side", path.to_str().unwrap()],
+    );
+    let path = path.canonicalize().unwrap().display().to_string();
+    let in_folder = engine
+        .create_unstarted_thread(&project.id, "Folder", Isolation::ProjectRoot, false, None)
+        .unwrap();
+    let in_worktree = engine
+        .create_unstarted_thread(&project.id, "Side", Isolation::ProjectRoot, false, None)
+        .unwrap();
+    let choice = WorkspaceChoice::Existing {
+        path: path.clone(),
+        branch: Some("side".into()),
+    };
+    engine
+        .set_workspace_choice(&in_worktree.id, choice, &[])
+        .unwrap();
+    let beside = |from: &Thread| engine.create_thread_beside(&from.id, "New chat").unwrap();
+    let thread = beside(&in_worktree);
+    assert_eq!(thread.worktree_path, Some(path));
+    assert_eq!(thread.branch.as_deref(), Some("side"));
+    let thread = beside(&in_folder);
+    assert_eq!(engine.workdir(&thread).unwrap(), root);
+    // A folder the user chose for that chat only.
+    let own = tmp.path().join("clone");
+    std::fs::create_dir(&own).unwrap();
+    engine.choose_chat_folder(&in_folder.id, &own).unwrap();
+    let thread = beside(&in_folder);
+    let works_in = |thread: &Thread| engine.workdir(thread).unwrap();
+    assert_eq!(works_in(&thread), works_in(&in_folder));
+    assert_ne!(works_in(&thread), root);
+    // A chat without a project: no second, empty folder stays behind.
+    let scratch = engine.scratch_project().unwrap();
+    let alone = engine
+        .create_unstarted_thread(&scratch.id, "Alone", Isolation::ProjectRoot, false, None)
+        .unwrap();
+    let folders = || {
+        let made = works_in(&alone).parent().unwrap().read_dir().unwrap();
+        made.count()
+    };
+    let before = folders();
+    assert_eq!(works_in(&beside(&alone)), works_in(&alone));
+    assert_eq!(folders(), before);
+}
