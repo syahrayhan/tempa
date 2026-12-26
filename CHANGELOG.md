@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Terminals can be split side by side or stacked, up to four in a group.
 - `Cmd/Ctrl+D` and `Cmd/Ctrl+Shift+D` split the terminal that has the focus.
+- Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
+- New threads can use a fallback model when the default provider is out of usage.
+- Settings → Providers has a health check interval.
 - An agent can ask you questions while it works: answer them on a card in place of the composer, with choices, your own words or files.
 - A link an agent asks you to open shows its host and opens only when you press it.
 - Agents can ask for a secret in a private card; the value never enters the chat.
@@ -269,6 +272,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Several terminals are listed at the side instead of in a tab bar.
+- Provider handoffs now allow for attachments and unreported context.
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
 - A file marked as viewed reads "Changed" once its diff moves.

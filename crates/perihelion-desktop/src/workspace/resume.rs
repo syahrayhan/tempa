@@ -74,6 +74,7 @@ impl Workspace {
                 None
             }
         };
+        self.note_provider_limit(thread_id, hit.as_ref());
         let Some(hit) = hit else {
             // A try that failed before it could work is offered again.
             let failed = matches!(

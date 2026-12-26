@@ -71,9 +71,10 @@ const PROJECT_OVERRIDES: [(&str, &[&str]); 14] = [
     ("mcp_enabled", &[]),
     ("disabled_skills", &["disabled_skills"]),
 ];
-/// Kept by their own methods, with secrets, so no policy value could be laid
-/// over them.
-const NOT_MANAGEABLE: [&str; 7] = [
+/// Kept by their own methods, with secrets, or in a file of their own, as the
+/// shortcuts are, so no policy value could be laid over them.
+const NOT_MANAGEABLE: [&str; 8] = [
+    "keybindings",
     "mcp_servers",
     "provider_env",
     "text_generators",
