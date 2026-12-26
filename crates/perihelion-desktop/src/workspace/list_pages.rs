@@ -379,6 +379,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_copy_keys_are_about_the_pull_request_beside_the_list(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        act(&owner, window, cx, |this, window, cx| {
+            this.show_list_page(PageKind::PullRequests, window, cx);
+        });
+        act(&owner, window, cx, |this, window, cx| {
+            let (page, source) = (this.shown_page().unwrap().clone(), this.open_source());
+            let repo = perihelion_git::RepoId::from_pr_url("https://github.com/o/r/pull/5");
+            page.update(cx, |page, cx| {
+                page.show_pull_request_of(source.unwrap(), repo.unwrap(), 5, window, cx);
+            });
+        });
+        for (number, expected) in [(true, "#5"), (false, "https://github.com/o/r/pull/5")] {
+            act(&owner, window, cx, move |this, _, cx| {
+                assert!(this.copy_reference(number, cx));
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_page_has_a_panel_of_its_own_in_the_right_column(cx: &mut TestAppContext) {
         let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
         act(&owner, window, cx, |this, window, cx| {

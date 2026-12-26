@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
 - Drag from Settle, Bring back or Wake over other rows to act on several threads at once.
+- Pull requests have an Artifacts tab with the files their workflow runs made; pictures and HTML pages can be opened.
+- Approve the waiting workflows of a pull request from a fork, after a question that says whose code runs.
+- React to a pull request and its comments, and edit your own comments.
+- Rename a project in its settings.
 - Settings → Devices takes a machine over SSH as a source; its simulators, emulators and phones appear in the device panel.
 - Settings → Devices takes a Simlock pool; its devices can be leased and returned.
 - The device list shows each source's devices, and a source that fails does not hide the others.
@@ -249,6 +253,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
+- A file marked as viewed reads "Changed" once its diff moves.
+- Watched pull requests are still watched after a restart.
+- The keys that copy a pull request's link and number are about the one on screen.
 - `/clear` starts a fresh agent session in the same chat, below a "New session" line. Earlier messages stay.
 - Find in thread counts, marks and steps through every occurrence instead of messages.
 - MCP servers started by a command now start at the first tool call. "Start with every session" brings the old way back for one server.
@@ -322,6 +329,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Enter in a text field no longer closes a dialog without saving.
 - Quitting no longer leaves a device hub running that was still starting.
 - Parallel subagents start from the commit of the chat that started them, not from the project checkout.
 - A page dropped on the app or opened with it shows also when no chat is open.

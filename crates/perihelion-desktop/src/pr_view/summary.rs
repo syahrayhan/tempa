@@ -80,6 +80,9 @@ impl PrView {
             self.guides_on.then_some((DetailTab::Guide, "Guide")),
             Some((DetailTab::Timeline, "Timeline")),
             Some((DetailTab::Code, "Code")),
+            // Only when the runs left something; the open tab stays.
+            (self.artifacts_of(detail).is_some() || self.reading.tab == DetailTab::Artifacts)
+                .then_some((DetailTab::Artifacts, "Artifacts")),
         ]
         .into_iter()
         .flatten()
@@ -92,7 +95,7 @@ impl PrView {
             DetailTab::Summary => Some(self.render_checks_button(detail, cx)),
             DetailTab::Timeline => Some(self.render_timeline_status(detail, cx)),
             // The diff has a toolbar of its own, and the guide its own rail.
-            DetailTab::Guide | DetailTab::Code => None,
+            DetailTab::Guide | DetailTab::Code | DetailTab::Artifacts => None,
         };
         h_flex()
             .flex_none()
@@ -291,11 +294,17 @@ impl PrView {
                 .child(self.markdown("body".to_string(), &detail.body, cx))
                 .into_any_element()
         };
+        let held = self.reactions_of(detail).map(|read| read.issue.clone());
+        let reactions = held
+            .filter(|on| !on.id.is_empty() && !editing)
+            .map(|on| self.reactions_bar("body".into(), &on, cx));
         v_flex()
             .px_4()
             .pb_3()
+            .gap_1()
             .min_w_0()
             .child(body)
+            .children(reactions)
             .into_any_element()
     }
 
@@ -327,6 +336,7 @@ impl PrView {
             });
         let description = description_open.then(|| self.render_description(detail, cx));
         let checks = checks_open.then(|| self.render_checks(detail, cx));
+        let approve = self.approve_button(detail, cx);
         let controls = comments_open
             .then(|| self.render_comment_controls(cx))
             .flatten();
@@ -354,7 +364,7 @@ impl PrView {
                 "Checks".to_string(),
                 checks_open,
                 |reading| reading.checks_open = !reading.checks_open,
-                None,
+                approve,
                 cx,
             ))
             .children(checks)

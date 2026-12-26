@@ -3,7 +3,7 @@
 //! and static notebooks. The owner handles the preview’s events.
 
 mod font;
-mod offline_html;
+pub(crate) mod offline_html;
 mod pdf_find;
 mod rich_data;
 mod static_svg;

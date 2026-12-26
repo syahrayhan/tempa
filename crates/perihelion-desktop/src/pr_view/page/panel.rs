@@ -86,6 +86,28 @@ impl ListPage {
         Some(&tab.of)
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_pull_request_of(
+        &mut self,
+        source: PageSource,
+        repo: RepoId,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(source, Opened::PullRequest(repo, number), window, cx);
+    }
+
+    /// The number and address of the pull request beside the list.
+    pub(crate) fn shown_pull_request(&self) -> Option<(u64, String)> {
+        match self.shown_tab()? {
+            Opened::PullRequest(repo, number) => {
+                Some((*number, perihelion_git::ItemRef::url(repo, *number, false)))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn shows_pr(&self, repo: &RepoId, number: u64) -> bool {
         matches!(self.shown_tab(), Some(Opened::PullRequest(of, shown))
             if *shown == number && of == repo)
