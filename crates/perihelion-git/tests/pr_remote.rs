@@ -32,6 +32,7 @@ case "$*" in
   "pr view 5 -R "*) cat "$dir/live.json" ;;
   "run view"*) head -c 34000000 /dev/zero | tr '\0' 'x'; printf '\nthe end of the log\n' ;;
   "pr view"*) cat "$dir/gh_view.json" ;;
+  *"/artifacts?per_page"*) printf 'HTTP/2.0 200 OK\r\n\r\n[{"number":1,"name":"report","type":"embedded_html","body":"<p>ok</p>"}]' ;;
   *"actions/runs?head_sha"*) cat "$dir/runs.json" ;;
   *"/pulls?state=open&head="*) cat "$dir/heads.json" ;;
   *"--method POST"*) ;;
@@ -291,6 +292,13 @@ fn drive(fake: &Path) {
     assert!(log.contains("updateIssueComment"), "{log}");
     assert!(log.contains("[-f] [body=@not-a-file]"), "{log}");
     assert!(log.contains("addReaction"), "{log}");
+
+    calls(fake);
+    let read = perihelion_git::pr_artifacts(&t.root, &detail.repository, 5, &head, 2).unwrap();
+    assert_eq!(read.items.len(), 1);
+    let log = calls(fake);
+    let asked = format!("[repos/o/r/pulls/5/artifacts?per_page=5&page=2&commit_oid={head}]");
+    assert!(log.contains(&asked), "{log}");
 
     // A log past the output limit keeps its end.
     let failed = PrCheck {

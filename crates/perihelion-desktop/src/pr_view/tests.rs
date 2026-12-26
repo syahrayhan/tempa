@@ -1513,6 +1513,51 @@ fn an_edited_comment_keeps_its_text_when_the_host_refuses(cx: &mut TestAppContex
     });
 }
 
+/// The tab comes only with artifacts, and HTML is drawn only when asked.
+#[gpui_kit::test]
+fn an_html_artifact_opens_as_source_and_is_drawn_when_asked(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            assert!(view.artifacts_of(&detail(NUMBER, "a")).is_none());
+            let read = perihelion_git::PrArtifacts {
+                items: vec![perihelion_git::PrArtifact {
+                    number: 1,
+                    name: "report".into(),
+                    author: "ci".into(),
+                    commit: "abc1234".into(),
+                    content: perihelion_git::ArtifactContent::Html(
+                        "<p>ok</p><script>alert(1)</script>".into(),
+                    ),
+                }],
+                has_next: false,
+            };
+            view.show_artifacts(1, Ok(read), cx);
+            assert!(view.artifacts_of(&detail(NUMBER, "a")).is_some());
+            // Another head has artifacts of its own.
+            assert!(view.artifacts_of(&detail(NUMBER, "b")).is_none());
+            view.reading.tab = DetailTab::Artifacts;
+            cx.notify();
+        });
+        window.render_frame(app);
+        window.click("pr-artifact-1", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-artifact-preview", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        assert!(window.try_find("pr-artifact-source").is_some());
+    });
+}
+
 #[gpui_kit::test]
 fn a_review_that_ends_late_leaves_the_next_composer_open(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);

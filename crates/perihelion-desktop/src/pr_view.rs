@@ -7,6 +7,7 @@
 //! newer state or state that belongs to another pull request.
 
 mod actions;
+mod artifacts;
 mod checks;
 mod code;
 mod comments;
@@ -157,6 +158,7 @@ enum DetailTab {
     Guide,
     Timeline,
     Code,
+    Artifacts,
 }
 
 /// What the reader did to the pull request on screen; another one starts afresh.
@@ -256,6 +258,7 @@ pub struct PrView {
     note_editors: HashMap<String, Editor>,
     /// The reactions of the pull request at this address, and which comments may be edited.
     reactions: (String, IssueReactions),
+    artifacts: artifacts::Artifacts,
     /// By [`PrDrafts::key`], which names the repository and the number.
     parked: HashMap<String, Parked>,
     /// Parsed Markdown by what it belongs to.
@@ -484,6 +487,7 @@ impl PrView {
             editors: HashMap::new(),
             note_editors: HashMap::new(),
             reactions: Default::default(),
+            artifacts: Default::default(),
             parked: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -977,6 +981,7 @@ impl PrView {
 
     /// Reads the conversation after the detail, so that the header never waits for it.
     fn load_activity(&mut self, cx: &mut Context<Self>) {
+        self.load_artifacts(self.artifacts.page, cx);
         let Load::Ready(detail) = &self.detail else {
             return;
         };
@@ -1539,6 +1544,8 @@ impl PrView {
                 self.fold();
                 let body = if self.reading.tab == DetailTab::Timeline {
                     self.render_timeline(&detail, cx)
+                } else if self.reading.tab == DetailTab::Artifacts {
+                    self.render_artifacts(&detail, cx)
                 } else {
                     self.render_summary(&detail, cx)
                 };

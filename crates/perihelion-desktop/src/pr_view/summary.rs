@@ -80,6 +80,9 @@ impl PrView {
             self.guides_on.then_some((DetailTab::Guide, "Guide")),
             Some((DetailTab::Timeline, "Timeline")),
             Some((DetailTab::Code, "Code")),
+            // Only when the runs left something; the open tab stays.
+            (self.artifacts_of(detail).is_some() || self.reading.tab == DetailTab::Artifacts)
+                .then_some((DetailTab::Artifacts, "Artifacts")),
         ]
         .into_iter()
         .flatten()
@@ -92,7 +95,7 @@ impl PrView {
             DetailTab::Summary => Some(self.render_checks_button(detail, cx)),
             DetailTab::Timeline => Some(self.render_timeline_status(detail, cx)),
             // The diff has a toolbar of its own, and the guide its own rail.
-            DetailTab::Guide | DetailTab::Code => None,
+            DetailTab::Guide | DetailTab::Code | DetailTab::Artifacts => None,
         };
         h_flex()
             .flex_none()

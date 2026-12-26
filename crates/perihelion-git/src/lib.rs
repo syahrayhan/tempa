@@ -31,6 +31,7 @@ mod patch;
 mod pr;
 mod pr_actions;
 mod pr_activity;
+mod pr_artifacts;
 mod pr_checkout;
 mod pr_detail;
 mod pr_diff;
@@ -110,6 +111,7 @@ pub use pr::{
 };
 pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
+pub use pr_artifacts::{ArtifactContent, PrArtifact, PrArtifacts, pr_artifacts};
 pub use pr_checkout::export_pr_head;
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
