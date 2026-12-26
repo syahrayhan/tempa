@@ -596,11 +596,7 @@ impl Workspace {
             (_, true) => "No active chats in these projects".into(),
             (_, false) => "No chats in these projects yet".into(),
         };
-        let button = |id: &'static str, label: &'static str| {
-            chip(id, cx)
-                .text_color(cx.theme().muted_foreground)
-                .label(label)
-        };
+        let button = |id: &'static str, label: &'static str| chip(id, cx).label(label);
         let act = if self.projects.is_empty() {
             Some(
                 button("add-project", "Add project")
