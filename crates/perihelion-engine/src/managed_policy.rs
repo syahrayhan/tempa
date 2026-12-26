@@ -36,6 +36,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::cleanup::{CleanupRules, ProjectCleanup};
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::permission_rules::{PermissionRule, RuleAction, parse_permission_rules};
@@ -71,10 +72,25 @@ const PROJECT_OVERRIDES: [(&str, &[&str]); 14] = [
     ("mcp_enabled", &[]),
     ("disabled_skills", &["disabled_skills"]),
 ];
+/// The rules of a project's own cleanup.
+const CLEANUP_RULES: [&str; 6] = [
+    "worktree_on_delete",
+    "worktree_on_merge",
+    "worktree_after_days",
+    "worktree_settled_after_days",
+    "worktree_unchanged",
+    "keep_when",
+];
+
+fn locks_rule(policy: &ManagedPolicy, rule: &str) -> bool {
+    policy.locks(&format!("cleanup.{rule}"))
+}
+
 /// Kept by their own methods, with secrets, or in a file of their own, as the
 /// shortcuts are, so no policy value could be laid over them.
-const NOT_MANAGEABLE: [&str; 8] = [
+const NOT_MANAGEABLE: [&str; 9] = [
     "keybindings",
+    "bitbucket",
     "mcp_servers",
     "provider_env",
     "text_generators",
@@ -578,7 +594,7 @@ impl Engine {
             .any(|path| at(&before, path) != at(&after, path))
     }
 
-    pub(crate) fn policy_allows_provider(&self, provider: &str) -> bool {
+    pub fn policy_allows_provider(&self, provider: &str) -> bool {
         self.managed_policy()
             .is_none_or(|p| p.allows_provider(provider))
     }
@@ -600,7 +616,12 @@ impl Engine {
         };
         PROJECT_OVERRIDES
             .iter()
-            .filter(|(_, settings)| settings.iter().any(|path| policy.locks(path)))
+            .filter(|(field, settings)| match *field {
+                // One locked rule leaves the others the project's:
+                // [`Engine::keep_locked_rules`] holds that one.
+                "cleanup" => CLEANUP_RULES.iter().all(|rule| locks_rule(policy, rule)),
+                _ => settings.iter().any(|path| policy.locks(path)),
+            })
             .map(|(field, _)| *field)
             .collect()
     }
@@ -610,6 +631,39 @@ impl Engine {
         let locked = self.locked_overrides();
         if !locked.is_empty() {
             copy_fields(defaults, &ProjectDefaults::default(), &locked);
+        }
+        if defaults.cleanup.is_some()
+            && let Ok(settings) = self.settings()
+        {
+            self.keep_locked_rules(&mut defaults.cleanup, &settings.cleanup);
+        }
+    }
+
+    /// Each locked rule of a project's own cleanup is the one in `from`.
+    pub(crate) fn keep_locked_rules(
+        &self,
+        cleanup: &mut Option<ProjectCleanup>,
+        from: &CleanupRules,
+    ) {
+        let (Some(policy), Some(own)) = (self.managed_policy(), *cleanup) else {
+            return;
+        };
+        let before = match own {
+            ProjectCleanup::Off => CleanupRules::default(),
+            ProjectCleanup::Custom(rules) => rules,
+        };
+        let (Ok(mut rules), Ok(from)) = (serde_json::to_value(before), serde_json::to_value(from))
+        else {
+            return;
+        };
+        for rule in CLEANUP_RULES.iter().filter(|r| locks_rule(policy, r)) {
+            rules[*rule] = from[*rule].clone();
+        }
+        // "Off" stays "Off" unless a locked rule says to remove something.
+        if let Ok(rules) = serde_json::from_value::<CleanupRules>(rules)
+            && rules != before
+        {
+            *cleanup = Some(ProjectCleanup::Custom(rules));
         }
     }
 
@@ -830,7 +884,33 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_on_part_of_a_setting_holds_for_the_whole_of_it() {
+    fn a_projects_cleanup_off_outlives_a_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let off = ProjectDefaults {
+            cleanup: Some(crate::ProjectCleanup::Off),
+            ..ProjectDefaults::default()
+        };
+        engine.save_project_defaults(&project.id, &off).unwrap();
+        let policy = r#"{"schemaVersion":1,"organization":"x",
+            "settings":{"cleanup.worktree_on_merge":{"value":true,"locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        let mut shown = engine.project_defaults(&project.id).unwrap();
+        assert_ne!(shown.cleanup, off.cleanup, "the policy removes worktrees");
+        // Something else of the project is saved.
+        shown.mcp_enabled.insert("docs".into(), false);
+        engine.save_project_defaults(&project.id, &shown).unwrap();
+        let saved = engine
+            .store()
+            .get_setting(&format!("project_defaults:{}", project.id));
+        assert!(!saved.unwrap().unwrap().contains("worktree_on_merge"));
+    }
+
+    #[test]
+    fn a_lock_on_one_cleanup_rule_holds_that_rule_alone() {
         let data = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(data.path()).unwrap();
@@ -838,6 +918,7 @@ mod tests {
         let defaults = ProjectDefaults {
             cleanup: Some(crate::ProjectCleanup::Custom(crate::CleanupRules {
                 worktree_on_delete: true,
+                worktree_on_merge: true,
                 ..crate::CleanupRules::default()
             })),
             ..ProjectDefaults::default()
@@ -851,8 +932,23 @@ mod tests {
             "settings":{"cleanup.worktree_on_delete":{"value":false,"locked":true}}}"#;
         let (_dir, path, owner) = file(policy, 0o644);
         engine.load_managed_policy(&path, owner).unwrap();
-        assert_eq!(engine.project_defaults(&project.id).unwrap().cleanup, None);
-        assert!(!engine.cleanup_enabled());
+        let kept = crate::ProjectCleanup::Custom(crate::CleanupRules {
+            worktree_on_merge: true,
+            ..crate::CleanupRules::default()
+        });
+        let own = engine.project_defaults(&project.id).unwrap();
+        assert_eq!(own.cleanup, Some(kept));
+        // Saved again as shown, the locked rule stays as the user left it.
+        engine.save_project_defaults(&project.id, &own).unwrap();
+        let saved = engine
+            .store()
+            .get_setting(&format!("project_defaults:{}", project.id));
+        assert!(
+            saved
+                .unwrap()
+                .unwrap()
+                .contains(r#""worktree_on_delete":true"#)
+        );
         // The rest of the rules stay the user's.
         let before = engine.settings().unwrap();
         let mut after = before.clone();

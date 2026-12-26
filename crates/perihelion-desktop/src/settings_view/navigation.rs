@@ -65,6 +65,7 @@ pub(super) enum Group {
     Workflows,
     Git,
     Github,
+    Hosts,
     Repositories,
     Writing,
     Trackers,
@@ -386,6 +387,11 @@ impl Group {
                 "Workflows",
                 "slash command trigger schedule automation prompt run",
             ),
+            Self::Hosts => (
+                SettingsTab::SourceControl,
+                "Source control providers",
+                "host github gitlab forgejo gitea codeberg bitbucket atlassian azure devops data center token email server fj gt glab gh az switch off rescan sign in",
+            ),
             Self::Github => (
                 SettingsTab::SourceControl,
                 "GitHub",
@@ -652,6 +658,17 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Github => &["GitHub token", "GitHub account"],
+            Self::Hosts => &[
+                "Sign-ins",
+                "GitHub",
+                "GitLab",
+                "Forgejo / Gitea",
+                "Bitbucket",
+                "Bitbucket access token",
+                "Atlassian email and API token",
+                "Bitbucket Data Center",
+                "Azure DevOps",
+            ],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[
@@ -671,6 +688,7 @@ impl Group {
             ],
             Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
+                "Automatic worktree cleanup",
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
                 "Delete merged worktrees",
@@ -832,6 +850,7 @@ impl Group {
         Self::Workflows,
         Self::Git,
         Self::Github,
+        Self::Hosts,
         Self::Repositories,
         Self::Writing,
         Self::Trackers,

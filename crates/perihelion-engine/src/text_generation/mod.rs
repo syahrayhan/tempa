@@ -298,11 +298,15 @@ impl Engine {
             Some(id) => self.providers_off(&self.thread_of(id)?.project_id)?,
             None => Vec::new(),
         };
+        let usable = || match purpose.thread.and_then(|id| self.thread_of(id).ok()) {
+            Some(thread) => self.agents_in(&thread.project_id),
+            None => self.workspace_agents(),
+        };
         let mut writers = Vec::new();
         match selection {
             TextModel::Off => {}
             TextModel::Agent { agent, model } => {
-                let agents = self.workspace_agents();
+                let agents = usable();
                 if let Some(choice) = agents.iter().find(|a| a.id == *agent)
                     && self.can_write(choice)
                     && !off.contains(&choice.provider)
@@ -327,7 +331,7 @@ impl Engine {
             TextModel::Chat => {
                 let chat = purpose
                     .thread
-                    .and_then(|id| self.chat_agent(id, &self.workspace_agents()))
+                    .and_then(|id| self.chat_agent(id, &usable()))
                     .filter(|c| self.can_write(c) && !off.contains(&c.provider));
                 if let Some(choice) = chat
                     && let Some(small) = small_model(&choice.provider)

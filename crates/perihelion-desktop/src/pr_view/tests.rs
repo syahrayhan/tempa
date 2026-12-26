@@ -179,6 +179,23 @@ fn each_state_draws_its_controls(cx: &mut TestAppContext) {
     });
 }
 
+/// Azure DevOps takes no comment or approval from here, so neither is offered.
+#[gpui_kit::test]
+fn a_host_that_takes_no_comments_offers_none(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        let mut azure = detail(NUMBER, "a");
+        azure.repository =
+            RepoId::from_pr_url("https://dev.azure.com/o/p/_git/r/pullrequest/1").unwrap();
+        deliver(&view, loaded(Load::Ready(azure), None), app);
+        window.render_frame(app);
+        for id in ["pr-approve", "pr-compose", "pr-add-label"] {
+            assert!(window.try_find(id).is_none(), "{id}");
+        }
+        assert!(window.try_find("pr-merge").is_some());
+    });
+}
+
 #[gpui_kit::test]
 fn a_stacked_pull_request_merges_as_a_stack_only(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);

@@ -44,11 +44,16 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod scope;
+mod scope_agents;
+mod scope_rows;
+mod scope_tools;
 mod secrets;
 mod settle_days;
 mod snapshot_recorder;
 mod snapshots;
 mod snooze_options;
+mod source_hosts;
 mod storage;
 mod tabs;
 mod theme_search;
@@ -170,6 +175,8 @@ struct Look {
     faint: Hsla,
     /// The row or section a search result led to.
     target: Option<Target>,
+    /// The layers icons of the page being drawn.
+    marks: Option<Rc<scope_rows::Marks>>,
 }
 
 impl Look {
@@ -193,6 +200,7 @@ impl Look {
             added: palette.added,
             faint: palette.text_faint,
             target: None,
+            marks: None,
         }
     }
 
@@ -374,6 +382,7 @@ fn setting_row(
 ) -> AnyElement {
     #[cfg(test)]
     ROWS.with_borrow_mut(|rows| rows.push(title));
+    let scoped = scope_rows::row(look, title, control.into_any_element());
     let muted = look.muted;
     let mark = look.active;
     h_flex()
@@ -393,7 +402,13 @@ fn setting_row(
                 .flex_1()
                 .min_w(px(200.))
                 .gap_1()
-                .child(div().text_sm().font_medium().child(title))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(div().text_sm().font_medium().child(title))
+                        .children(scoped.beside),
+                )
                 .when_some(desc, |this, desc| {
                     this.child(
                         div()
@@ -402,9 +417,10 @@ fn setting_row(
                             .text_color(muted)
                             .child(desc),
                     )
-                }),
+                })
+                .children((scoped.note).map(|note| div().text_xs().text_color(muted).child(note))),
         )
-        .child(control)
+        .child(scoped.control)
         .into_any_element()
 }
 
@@ -489,6 +505,10 @@ struct AuthTerminal {
 pub struct SettingsView {
     engine: Engine,
     tab: SettingsTab,
+    /// The project the pages edit.
+    scope: scope::Scope,
+    /// A field holds text that was not saved: the next frame puts it back.
+    refused_write: bool,
     search: Entity<InputState>,
     /// The search result Enter opens.
     picked: usize,
@@ -601,6 +621,7 @@ pub struct SettingsView {
     jira: Entity<InputState>,
     trackers: trackers::TrackerPanel,
     github: github::GithubPanel,
+    hosts: source_hosts::HostsPanel,
     // Storage
     stats: Option<StorageStats>,
     stats_error: Option<SharedString>,
@@ -838,6 +859,8 @@ impl SettingsView {
         let mut view = Self {
             engine,
             tab: SettingsTab::General,
+            scope: scope::Scope::new(window, cx),
+            refused_write: false,
             search,
             picked: 0,
             _search_changed: search_changed,
@@ -918,6 +941,7 @@ impl SettingsView {
             jira,
             trackers: trackers::TrackerPanel::new(window, cx),
             github: github::GithubPanel::default(),
+            hosts: source_hosts::HostsPanel::default(),
             stats: None,
             stats_error: None,
             pruning: false,
@@ -1046,6 +1070,7 @@ impl SettingsView {
         self.usage.close();
         self.keyboard.pending = None;
         self.tab = tab;
+        self.scope.stale = true;
         self.status = None;
         self.confirm_signout = None;
         self.confirm_remove = None;
@@ -1059,6 +1084,7 @@ impl SettingsView {
                 self.refresh_agents();
                 self.refresh_trackers(cx);
                 self.refresh_github(cx);
+                self.refresh_source_hosts(cx);
             }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),
@@ -1088,6 +1114,7 @@ impl SettingsView {
     fn look(&self, cx: &App) -> Look {
         Look {
             target: self.target.clone(),
+            marks: self.scope.marks.clone(),
             ..Look::new(cx)
         }
     }
@@ -1156,6 +1183,14 @@ impl SettingsView {
     }
 
     fn try_save_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        // A page of one project never writes what all of them share.
+        if self.scoped().is_some() {
+            self.settings = self.saved_settings.clone();
+            self.refused_write = true;
+            self.notice = Some("Pick All projects to change this for every project.".into());
+            cx.notify();
+            return false;
+        }
         // The chat saves some settings too (modes, theme, model): keep what it
         // saved since this view loaded, and change only what was edited here.
         let (base, ours) = (&self.saved_settings, &self.settings);
@@ -1190,6 +1225,9 @@ impl SettingsView {
 
     /// Edits the settings, then persists them.
     fn set(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut AppSettings)) {
+        if let Some(project) = self.scoped().cloned() {
+            return self.set_for_project(&project, cx, change);
+        }
         change(&mut self.settings);
         self.save_settings(cx);
     }
@@ -1253,6 +1291,9 @@ impl SettingsView {
                     ),
             );
         // A disabled button still opens a menu, so it gets none.
+        if self.read_only(label) && locked.is_none() {
+            return button.disabled(true).into_any_element();
+        }
         if locked.is_some() {
             return managed_note(locked, button.disabled(true));
         }
@@ -1289,7 +1330,7 @@ impl SettingsView {
         let switch = Switch::new(id)
             .accessibility_label(label)
             .checked(on)
-            .disabled(managed.is_some())
+            .disabled(managed.is_some() || self.read_only(label))
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
                 this.set(cx, |s| apply(s, checked));
@@ -1560,6 +1601,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
+        if std::mem::take(&mut self.refused_write) {
+            self.writing.show(&self.saved_settings, window, cx);
+        }
         self.clear_saved_tracker_form(window, cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);
@@ -1577,9 +1621,19 @@ impl Render for SettingsView {
             self.sync_accent_pickers(window, cx);
         }
         self.sync_snooze_editor(window, cx);
+        self.sync_scope(window, cx);
+        self.scope.marks = self.row_marks(cx);
         let look = self.look(cx);
+        // A picked project's page shows the values its chats get.
+        let shared = self
+            .scoped_settings()
+            .map(|own| std::mem::replace(&mut self.settings, own));
+        let page = self.render_page(self.tab, cx);
+        if let Some(shared) = shared {
+            self.settings = shared;
+        }
         let body = self
-            .render_page(self.tab, cx)
+            .scoped_page(page, &look, cx)
             .into_iter()
             .map(|(_, body)| body);
         h_flex()
@@ -1631,6 +1685,7 @@ impl Render for SettingsView {
                                     .pt_6()
                                     .pb_12()
                                     .gap_6()
+                                    .children(self.scope_sentence(&look, cx))
                                     .children(self.policy_banner(&look))
                                     .children(body),
                             ),

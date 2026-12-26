@@ -796,12 +796,17 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
+        self.reload_off_providers();
+        self.project_agents = (self.open.as_ref())
+            .map(|open| self.engine.project_agents_on(&open.project.id))
+            .unwrap_or_default();
         self.set_agents(self.engine.workspace_agents());
     }
 
     /// Takes `agents` as the list to pick from. Unlike [`Self::reload_agents`]
     /// it keeps what is known about accounts and limits.
-    pub(super) fn set_agents(&mut self, agents: Vec<AgentChoice>) {
+    pub(super) fn set_agents(&mut self, mut agents: Vec<AgentChoice>) {
+        self.turn_on_for_project(&mut agents);
         let current = self.blocked_named_scope.clone().or_else(|| {
             self.agents
                 .get(self.agent_ix)

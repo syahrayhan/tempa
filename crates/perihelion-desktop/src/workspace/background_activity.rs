@@ -50,7 +50,9 @@ impl Workspace {
                 let Some(agents) = agents else { continue };
                 waited = Duration::ZERO;
                 let refreshed = this.update(cx, |this, cx| {
-                    if this.agents != agents {
+                    let mut shown = agents.clone();
+                    this.turn_on_for_project(&mut shown);
+                    if this.agents != shown {
                         this.set_agents(agents);
                         cx.notify();
                     }

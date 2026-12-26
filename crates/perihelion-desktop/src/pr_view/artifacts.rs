@@ -15,7 +15,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, div,
     prelude::FluentBuilder as _, px,
 };
-use perihelion_git::{ArtifactContent, PrArtifact, PrArtifacts, PrDetail, PrHost};
+use perihelion_git::{ArtifactContent, PrArtifact, PrArtifacts, PrDetail};
 
 use super::{DetailTab, Load, PrView, error_text, open_link};
 use crate::motion::Button;
@@ -61,7 +61,7 @@ impl PrView {
         let Load::Ready(detail) = &self.detail else {
             return;
         };
-        if detail.repository.host != PrHost::GitHub {
+        if !perihelion_git::host_caps(detail.repository.host).artifacts {
             return;
         }
         let of = (detail.info.url.clone(), detail.info.head_sha.clone());

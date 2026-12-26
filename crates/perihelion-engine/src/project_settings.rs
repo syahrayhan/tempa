@@ -11,8 +11,10 @@ use perihelion_core::{ProjectId, ThreadId};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::AgentChoice;
+use crate::engine::disabled_message;
 use crate::engine::{Engine, canonical, worktree_dirs};
 use crate::error::{Error, Result};
+use crate::project_agents::off_for_all;
 use crate::threads::Isolation;
 use crate::worktree_setup::{OLD_PROJECT_CONFIG_FILE, PROJECT_CONFIG_FILE, ProjectConfig};
 
@@ -204,7 +206,8 @@ impl Engine {
     }
 
     /// Refuses `choice` when its provider is turned off for the project of
-    /// `thread_id`. Everything that starts an agent asks this first.
+    /// `thread_id`, by the managed policy, or in Settings and not turned on
+    /// there. Everything that starts an agent asks this first.
     ///
     /// # Errors
     /// When the provider is off, or the project cannot be read.
@@ -215,6 +218,15 @@ impl Engine {
                 "{} is turned off for this project. Choose another provider, or turn it on in Project defaults.",
                 choice.label
             )));
+        }
+        if !self.policy_allows_provider(&choice.provider) {
+            return Err(self.refused_by_policy(&choice.label));
+        }
+        let custom = self.custom_providers().unwrap_or_default();
+        if off_for_all(&self.settings()?, &custom, choice)
+            && !self.project_agents_on(&project).contains(&choice.provider)
+        {
+            return Err(Error::Invalid(disabled_message(&choice.label)));
         }
         Ok(())
     }

@@ -1064,6 +1064,7 @@ impl SettingsView {
         ));
         vec![
             self.section(&look, Group::Git, tools),
+            self.section(&look, Group::Hosts, self.source_hosts_rows(&look, cx)),
             self.section(&look, Group::Github, self.github_section(&look, cx)),
             self.section(&look, Group::Repositories, repositories),
             self.section(&look, Group::Writing, writing),
@@ -1096,6 +1097,7 @@ impl SettingsView {
             self.prune_worktrees_button(cx),
         )];
         clean.extend(self.unused_result_rows(&look));
+        clean.extend(self.project_cleanup_row(&look, cx));
         clean.extend(self.cleanup_rule_rows(&look, cx));
         vec![
             self.section(&look, Group::NewWorktrees, creation),
