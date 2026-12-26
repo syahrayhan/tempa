@@ -2,12 +2,21 @@
 //! A write stays in the caller's project and never reaches a chat that is
 //! allowed more than the caller.
 
-use perihelion_core::{ThreadId, ThreadStatus};
+use std::path::{Path, PathBuf};
+
+use perihelion_core::{ThreadId, ThreadStatus, mention_ref};
 use serde_json::{Value, json};
 
 use crate::agent_tools::{AgentAnswer, AgentEffect};
-use crate::delegation::{AgentCatalog, options_of};
+use crate::delegation::{AgentCatalog, ENDED, options_of};
 use crate::engine::Engine;
+use crate::mcp_server::check_queue;
+use crate::settings::RuntimeMode;
+
+/// Store key of a fork to merge back once the chat it came from is idle.
+const MERGE_PREFIX: &str = "merge_at_turn_end:";
+/// Files one `chat_send_attachments` may name.
+const MAX_ATTACHMENTS: usize = 8;
 
 /// Store key for a chat that settles or archives when its turn ends.
 const CLOSE_PREFIX: &str = "close_at_turn_end:";
@@ -36,6 +45,8 @@ impl Engine {
         }
         match tool {
             "interrupt_chat" => self.interrupt_chat(caller, &chat, args),
+            "chat_transfer" => self.transfer_chat(caller, &chat, action, args),
+            "chat_send_attachments" => self.send_attachments(caller, &chat, args),
             "configure_chat" => self.configure_chat(caller, &chat, args, catalog),
             "organize_chat" => self.organize_chat(caller, &chat, action, args),
             "rename_chat" => self.rename_chat(&chat, action, args),
@@ -82,6 +93,159 @@ impl Engine {
                 own.name
             )),
         }
+    }
+
+    fn transfer_chat(
+        &self,
+        caller: &ThreadId,
+        chat: &ThreadId,
+        action: &str,
+        args: &Value,
+    ) -> Result<AgentAnswer, String> {
+        let failed = |e: crate::Error| e.to_string();
+        let thread = self.thread_view(chat).map_err(failed)?.thread;
+        match action {
+            "fork" => {
+                // The latest finished turn: not the one still being written.
+                let running = self
+                    .store()
+                    .latest_run(chat)
+                    .map_err(|e| e.to_string())?
+                    .filter(|run| run.finished_at.is_none())
+                    .map(|run| run.id);
+                let items = self.store().list_items(chat).map_err(|e| e.to_string())?;
+                let from = items
+                    .into_iter()
+                    .rfind(|item| running.is_none() || item.run_id != running)
+                    .ok_or("There is no finished turn to fork from yet.")?;
+                let title = args["title"].as_str().map(str::trim).unwrap_or("");
+                let title = match title.is_empty() {
+                    true => format!("{} (fork)", thread.title),
+                    false => title.to_owned(),
+                };
+                let fork = self
+                    .fork_thread(chat, Some(&from.id), &title)
+                    .map_err(failed)?;
+                // Never allowed more than the chat that asked for it.
+                let mode = self.chat_runtime_mode(&fork.id);
+                self.set_chat_runtime_mode(&fork.id, mode.min(self.chat_runtime_mode(caller)))
+                    .map_err(failed)?;
+                Ok(AgentAnswer::with(
+                    json!({"targetChatId": fork.id.to_string()}),
+                    vec![AgentEffect::Reload],
+                ))
+            }
+            "merge_back" => {
+                let parent = thread
+                    .parent_thread_id
+                    .ok_or("That chat is not a fork of another chat.")?;
+                if args["target_chat_id"]
+                    .as_str()
+                    .is_some_and(|target| target != parent.as_str())
+                {
+                    return Err("A fork merges back into the chat it was forked from.".into());
+                }
+                if parent != *caller
+                    && let Some(refusal) = self.caller_refusal(Some(caller), &parent)
+                {
+                    return Err(refusal.replace("send the message", "merge into it"));
+                }
+                let mut reply = json!({"targetChatId": parent.to_string()});
+                // The caller's own chat is busy with this very turn.
+                if parent == *caller {
+                    self.store()
+                        .set_setting(&format!("{MERGE_PREFIX}{chat}"), parent.as_str())
+                        .map_err(|e| e.to_string())?;
+                    reply["mergesWhenTurnEnds"] = json!(true);
+                    return Ok(AgentAnswer::said(reply));
+                }
+                reply["itemsAdded"] = json!(self.merge_back(chat).map_err(failed)?.items_added);
+                Ok(AgentAnswer::with(reply, vec![AgentEffect::Reload]))
+            }
+            _ => Err("action is fork or merge_back.".into()),
+        }
+    }
+
+    /// Sends files to another chat as references in a message: they are on
+    /// this machine, so nothing is uploaded or copied.
+    fn send_attachments(
+        &self,
+        caller: &ThreadId,
+        chat: &ThreadId,
+        args: &Value,
+    ) -> Result<AgentAnswer, String> {
+        if chat == caller {
+            return Err("That is this chat; it can't send itself a message.".into());
+        }
+        let retry = args["clientRequestId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("agent_call:{caller}:chat_send_attachments:{id}"));
+        let said = json!({"chatId": chat.to_string(), "status": "queued"});
+        if let Some(key) = &retry
+            && self
+                .store()
+                .get_setting(key)
+                .map_err(|e| e.to_string())?
+                .is_some()
+        {
+            return Ok(AgentAnswer::said(said));
+        }
+        let paths = args["attachments"]
+            .as_array()
+            .filter(|paths| (1..=MAX_ATTACHMENTS).contains(&paths.len()))
+            .ok_or(format!("attachments is 1 to {MAX_ATTACHMENTS} file paths."))?;
+        // A chat that asks before it reads names only files of its own folders.
+        let mut folders = Vec::new();
+        if self.chat_runtime_mode(caller) != RuntimeMode::FullAccess {
+            let view = self.thread_view(caller).map_err(|e| e.to_string())?;
+            folders.push(PathBuf::from(&view.project.root_path));
+            folders.extend(self.workdir(&view.thread).ok());
+            folders = folders
+                .iter()
+                .filter_map(|f| f.canonicalize().ok())
+                .collect();
+        }
+        let mut references = Vec::new();
+        for path in paths {
+            let path = path.as_str().unwrap_or("");
+            let file = Path::new(path)
+                .canonicalize()
+                .ok()
+                .filter(|file| Path::new(path).is_absolute() && file.is_file())
+                .ok_or_else(|| format!("{path} is not an absolute path to a file."))?;
+            if self.chat_runtime_mode(caller) != RuntimeMode::FullAccess
+                && !folders.iter().any(|folder| file.starts_with(folder))
+            {
+                return Err(format!(
+                    "{path} is outside this chat's folders, which only a full-access chat may send."
+                ));
+            }
+            let file = file.to_string_lossy();
+            if file.contains('"') || file.chars().any(char::is_control) {
+                return Err(format!("{path} has characters a message can't carry."));
+            }
+            references.push(mention_ref(&file));
+        }
+        let mut message = references.join(" ");
+        let words = args["message"].as_str().map(str::trim).unwrap_or("");
+        if !words.is_empty() {
+            message.push_str("\n\n");
+            message.push_str(words);
+        }
+        check_queue(self)?;
+        if self.turn_stopped(caller) {
+            return Err(ENDED.into());
+        }
+        self.request_turn(chat, &message, None, Some(caller))
+            .map_err(|e| e.to_string())?;
+        self.follow_up_task(caller, chat)?;
+        if let Some(key) = retry {
+            self.store()
+                .set_setting(&key, "1")
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(AgentAnswer::said(said))
     }
 
     fn interrupt_chat(
@@ -282,15 +446,48 @@ impl Engine {
         }
     }
 
+    /// Merges the forks that waited for the chat they go into to be idle.
+    fn merge_finished_forks(&self) -> Result<bool, String> {
+        let waiting = self
+            .store()
+            .settings_with_prefix(MERGE_PREFIX)
+            .map_err(|e| e.to_string())?;
+        let mut merged = false;
+        for (key, parent) in waiting {
+            let parent = ThreadId::from(parent);
+            let latest = self
+                .store()
+                .latest_run(&parent)
+                .map_err(|e| e.to_string())?;
+            if latest.is_some_and(|run| run.finished_at.is_none()) {
+                continue;
+            }
+            if !self
+                .store()
+                .delete_setting(&key)
+                .map_err(|e| e.to_string())?
+            {
+                continue;
+            }
+            let fork = ThreadId::from(key[MERGE_PREFIX.len()..].to_owned());
+            match self.merge_back(&fork) {
+                Ok(_) => merged = true,
+                Err(error) => log::warn!("couldn't merge {fork} back: {error}"),
+            }
+        }
+        Ok(merged)
+    }
+
     /// Settles and archives the chats that asked for it at their turn's end.
     /// A failed turn, or a later one for a queued message, cancels it. Says
     /// whether any chat changed.
     pub fn close_finished_chats(&self) -> Result<bool, String> {
+        let merged = self.merge_finished_forks()?;
         let waiting = self
             .store()
             .settings_with_prefix(CLOSE_PREFIX)
             .map_err(|e| e.to_string())?;
-        let mut changed = false;
+        let mut changed = merged;
         for (key, value) in waiting {
             let chat = ThreadId::from(key[CLOSE_PREFIX.len()..].to_owned());
             let Some((action, run)) = value.split_once(' ') else {

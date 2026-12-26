@@ -25,8 +25,14 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         "delegate_task" | "task_status" | "task_cancel" | "orchestrator_capabilities" => {
             Some(ToolKind::Manage)
         }
-        "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat" | "chat_queue"
-        | "pending_request" => Some(ToolKind::Manage),
+        "interrupt_chat"
+        | "configure_chat"
+        | "organize_chat"
+        | "rename_chat"
+        | "chat_queue"
+        | "pending_request"
+        | "chat_transfer"
+        | "chat_send_attachments" => Some(ToolKind::Manage),
         "schedule_task"
         | "list_scheduled_tasks"
         | "run_scheduled_task_now"
@@ -170,8 +176,14 @@ impl Engine {
             "worktree_status" | "worktree_list" | "worktree_handoff" => {
                 self.worktree_tool(caller, tool, args)
             }
-            "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat"
-            | "chat_queue" | "pending_request" => self.chat_tool(caller, tool, args, catalog),
+            "interrupt_chat"
+            | "configure_chat"
+            | "organize_chat"
+            | "rename_chat"
+            | "chat_queue"
+            | "pending_request"
+            | "chat_transfer"
+            | "chat_send_attachments" => self.chat_tool(caller, tool, args, catalog),
             other => Err(format!("unknown tool: {other}")),
         }
     }

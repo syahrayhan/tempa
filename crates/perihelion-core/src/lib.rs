@@ -14,7 +14,7 @@ pub use find::find_ranges;
 mod sent_attachment;
 pub use reply::{
     CHAT_REFERENCE_DIVIDER, CITATIONS_CLOSE, CITATIONS_COMMENTED, CITATIONS_OPEN, CITATIONS_PLAIN,
-    COMPOSER_PLAN_PREFIX, CitationEntry, CitationWire, REPLY_DETAIL_KEY, ReplyContext,
+    COMPOSER_PLAN_PREFIX, CitationEntry, CitationWire, REPLY_DETAIL_KEY, ReplyContext, mention_ref,
     only_attachment_references, plain_citations, split_citation_block, without_citations,
     without_cut_citations,
 };

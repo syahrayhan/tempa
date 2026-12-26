@@ -247,6 +247,28 @@ fn all() -> Vec<Value> {
             &["action"],
         ),
         tool(
+            "chat_transfer",
+            false,
+            "Move context between chats. Omit `chat_id` for this chat. fork: copy it up to its latest finished turn into a new chat with the same setup; no turn runs yet. merge_back: merge a fork into the chat it came from (into this chat: when your turn ends).",
+            json!({
+                "action": {"type": "string", "enum": ["fork", "merge_back"]},
+                "chat_id": id(), "target_chat_id": id(), "title": id(),
+            }),
+            &["action"],
+        ),
+        tool(
+            "chat_send_attachments",
+            false,
+            "Send files to another chat of this project within your mode limits. `attachments` are absolute paths; the chat reads them where they are. Retry with the same `clientRequestId`.",
+            json!({
+                "chat_id": id(),
+                "message": {"type": "string", "maxLength": 120000},
+                "attachments": {"type": "array", "items": id(), "minItems": 1, "maxItems": 8},
+                "clientRequestId": request_id(),
+            }),
+            &["chat_id", "attachments"],
+        ),
+        tool(
             "schedule_task",
             false,
             "Only if the user asks to schedule; to watch and report back, wait in this session. Needs `prompt`, object `schedule`. A run waits for a busy turn; `sendMode=auto` steers. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report the next run.",
