@@ -273,8 +273,8 @@ impl Workspace {
         );
         self.close_project_filter(window, cx);
         let owner = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            Self::project_menu(menu, &owner, &project, &repos, &meta)
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            Self::project_menu(menu, &owner, &project, &repos, &meta, window, cx)
         });
         self.show_menu(menu, at, window, cx);
     }

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::find_bar;
+use crate::menus;
 use crate::workspace::header::icon_button;
 
 /// Card width and its distance to the chat's edges.
@@ -512,7 +513,9 @@ impl Workspace {
             .collect();
         let busy = self.git_step_blocked(open, cx);
         let owner = cx.entity().downgrade();
-        row("branch-picker", IconName::GitBranch, label, cx)
+        let current = open.branches.iter().find(|branch| branch.is_current);
+        let current = current.map(|branch| branch.name.clone());
+        let picker = row("branch-picker", IconName::GitBranch, label, cx)
             .w_full()
             .child(chevron(cx))
             .disabled(busy)
@@ -545,8 +548,8 @@ impl Workspace {
                             let _ = fetch_owner.update(cx, |this, cx| this.fetch_origin(cx));
                         }),
                     )
-            })
-            .into_any_element()
+            });
+        menus::copies_on_right_click("branch-picker-line", "Copy branch name", current, picker)
     }
 
     /// The next git step as one click, the single steps in its menu.

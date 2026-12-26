@@ -1,9 +1,6 @@
 //! Chats without a project: starting one, turning its folder into a project,
 //! and starting a repository where a chat works.
 
-use gpui_kit::component::menu::PopupMenu;
-
-use super::render::context_menu;
 use super::*;
 
 impl Workspace {
@@ -110,30 +107,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// The entries of a thread's menu for a chat without a project.
-    pub(super) fn scratch_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        busy: bool,
-    ) -> PopupMenu {
-        let (turn_owner, turn_id) = (owner.clone(), thread_id.clone());
-        let (git_owner, git_id) = (owner.clone(), thread_id.clone());
-        menu.item(
-            context_menu::command("Turn into project")
-                .disabled(busy)
-                .on_click(move |_, window, cx| {
-                    let _ = turn_owner
-                        .update(cx, |this, cx| this.turn_into_project(&turn_id, window, cx));
-                }),
-        )
-        .item(
-            context_menu::command("Initialize Git").on_click(move |_, window, cx| {
-                let _ = git_owner.update(cx, |this, cx| this.initialize_git(&git_id, window, cx));
-            }),
-        )
     }
 }
 

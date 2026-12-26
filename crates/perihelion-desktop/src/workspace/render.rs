@@ -1406,6 +1406,7 @@ impl Render for Workspace {
         // Chat-to-chat navigation changes the destination too. Streaming edits
         // and selection changes behind other panels must not replay the fade.
         let page = self.page();
+        self.stop_hidden_pages(cx);
         let chat_id = if page == Panel::Chat {
             self.open.as_ref().map(|open| open.thread.id.clone())
         } else {
@@ -1426,10 +1427,8 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
-            (_, Panel::Prs) => match &self.pr_view {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
+            (_, Panel::Prs) => self.render_list_page(PageKind::PullRequests, cx),
+            (_, Panel::Issues) => self.render_list_page(PageKind::Issues, cx),
             (_, Panel::Board) => self.render_board(cx),
             (_, Panel::Usage) => self.render_usage(cx),
             // The new chat of a project that is there opens in a moment.
@@ -1454,8 +1453,7 @@ impl Render for Workspace {
                 None => self.render_chat(open, cx),
             },
         };
-        let terminal = self
-            .terminal_open
+        let terminal = (self.terminal_open && self.page_panel().is_none())
             .then(|| self.render_terminal(cx))
             .flatten();
         // The panel is a column beside the chat, takes the chat's place, or
@@ -1481,6 +1479,7 @@ impl Render for Workspace {
         let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
+        let dock_first_w = self.place_dock(right_dock.is_some(), dock_max_w, window, cx);
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
         let sidebar = v_flex()
             .size_full()
@@ -1637,7 +1636,9 @@ impl Render for Workspace {
                 this.surface_key(Surface::Browser, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRootThreadFind, window, cx| {
-                if this.idle_focus(window) && this.panel == Panel::Chat && this.palette.is_none() {
+                let page = this.shown_page().is_some() && this.panel != Panel::Settings;
+                let chat = this.panel == Panel::Chat && this.idle_focus(window);
+                if (page || chat) && this.palette.is_none() {
                     this.open_thread_find(window, cx);
                 } else {
                     cx.propagate();
@@ -1736,7 +1737,7 @@ impl Render for Workspace {
                                 columns.child(
                                     resizable_panel()
                                         .visible(right_dock.is_some())
-                                        .size(theme::layout::right_dock_w().min(dock_max_w))
+                                        .size(dock_first_w)
                                         .fixed()
                                         .size_range(theme::layout::right_dock_min_w()..dock_max_w)
                                         .children(right_dock.map(|body| {

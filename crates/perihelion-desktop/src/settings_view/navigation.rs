@@ -1126,13 +1126,13 @@ mod tests {
     }
 
     #[test]
-    fn restoring_defaults_turns_start_from_remote_off_again() {
+    fn restoring_defaults_turns_start_from_remote_on_again() {
         let mut settings = AppSettings {
-            start_worktree_from_remote: true,
+            start_worktree_from_remote: false,
             ..Default::default()
         };
         assert_eq!(Group::restore_all(&mut settings), ["Start from remote"]);
-        assert!(!settings.start_worktree_from_remote);
+        assert!(settings.start_worktree_from_remote);
     }
 
     #[test]

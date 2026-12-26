@@ -1,6 +1,7 @@
 //! Issues of the repository through the `gh` and `glab` command line tools: listing, reading
 //! and changing them. Text a person or an agent typed travels on stdin as JSON.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -21,10 +22,19 @@ pub enum Assignee {
     Named(String),
 }
 
+/// Issues the signed-in account has something to do with besides being assigned. Only
+/// GitHub lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mine {
+    Authored,
+    Mentioned,
+}
+
 /// What else narrows and orders a list of issues.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssueFilter {
     pub assignee: Option<Assignee>,
+    pub mine: Option<Mine>,
     /// An issue has all of them.
     pub labels: Vec<String>,
     /// Newest first instead of the most recently updated first.
@@ -46,6 +56,25 @@ pub struct IssueInfo {
     pub body: String,
     /// Label names.
     pub labels: Vec<String>,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub facts: IssueFacts,
+}
+
+/// What a list says of an issue beside its title; empty where the host did not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueFacts {
+    /// Login of who opened it.
+    pub author: String,
+    /// Logins of whom it is assigned to.
+    pub assignees: Vec<String>,
+    pub comments: u64,
+    /// RFC 3339.
+    pub created_at: String,
+    pub updated_at: String,
+    /// Hex colour without `#` of each label, in the order of the labels.
+    pub label_colors: Vec<String>,
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -72,7 +101,46 @@ fn labels(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Parses `gh issue list --json number,title,url,body,labels`.
+/// The facts of an issue in the words of `gh issue list` and of either host's REST API.
+fn facts(v: &Value) -> IssueFacts {
+    let first = |keys: &[&str]| {
+        let found = keys.iter().map(|key| text(v, key));
+        found.into_iter().find(|at| !at.is_empty())
+    };
+    let who = |v: &Value| {
+        let login = text(v, "login");
+        if login.is_empty() {
+            text(v, "username")
+        } else {
+            login
+        }
+    };
+    let all = |key: &str| v.get(key).and_then(Value::as_array).into_iter().flatten();
+    IssueFacts {
+        author: ["author", "user"]
+            .iter()
+            .filter_map(|key| v.get(key))
+            .map(who)
+            .next()
+            .unwrap_or_default(),
+        assignees: all("assignees").map(who).collect(),
+        // GitHub's own list sends none; [`issue_comment_counts`] asks for them.
+        comments: ["comments", "user_notes_count"]
+            .iter()
+            .find_map(|key| v.get(key)?.as_u64())
+            .unwrap_or_default(),
+        created_at: first(&["createdAt", "created_at"]).unwrap_or_default(),
+        updated_at: first(&["updatedAt", "updated_at"]).unwrap_or_default(),
+        label_colors: all("labels").map(|label| text(label, "color")).collect(),
+    }
+}
+
+/// Whether the host calls it closed.
+fn closed(v: &Value) -> bool {
+    text(v, "state").eq_ignore_ascii_case("closed")
+}
+
+/// Parses `gh issue list --json` with the fields of [`LISTED`].
 pub fn parse_github_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
     json_array(json)?
         .iter()
@@ -84,6 +152,8 @@ pub fn parse_github_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
                 url: str_field(v, "url")?,
                 body: text(v, "body"),
                 labels: labels(v),
+                closed: closed(v),
+                facts: facts(v),
             })
         })
         .collect()
@@ -101,6 +171,8 @@ pub fn parse_gitlab_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
                 url: str_field(v, "web_url")?,
                 body: text(v, "description"),
                 labels: labels(v),
+                closed: closed(v),
+                facts: facts(v),
             })
         })
         .collect()
@@ -163,6 +235,35 @@ pub fn list_issues_in(
     Ok(issues)
 }
 
+/// What `gh issue list` is asked for. Not `comments`: it sends every comment whole.
+const LISTED: &str = "number,title,url,body,labels,state,author,assignees,createdAt,updatedAt";
+
+/// How many comments each of `numbers` has, on GitHub, whose list does not say.
+///
+/// # Errors
+/// When `gh` fails.
+pub fn issue_comment_counts(
+    dir: &Path,
+    repo: &RepoId,
+    numbers: &[u64],
+) -> Result<HashMap<u64, u64>> {
+    let Some(&first) = numbers.first().filter(|_| repo.host == PrHost::GitHub) else {
+        return Ok(HashMap::new());
+    };
+    let fields: String = numbers
+        .iter()
+        .map(|n| format!("i{n}:issue(number:{n}){{comments{{totalCount}}}} "))
+        .collect();
+    let found = crate::pr_stack::graphql(&absolute(dir)?, repo, first, &fields)?;
+    Ok(numbers
+        .iter()
+        .filter_map(|n| {
+            let count = found.pointer(&format!("/i{n}/comments/totalCount"))?;
+            Some((*n, count.as_u64()?))
+        })
+        .collect())
+}
+
 /// The arguments of `gh issue list`.
 fn github_list_args(
     repo: &RepoId,
@@ -180,7 +281,7 @@ fn github_list_args(
         "--limit",
         &limit_arg,
         "--json",
-        "number,title,url,body,labels",
+        LISTED,
     ]
     .map(String::from)
     .into();
@@ -199,6 +300,11 @@ fn github_list_args(
     match &filter.assignee {
         Some(Assignee::Me) => args.push("--assignee=@me".to_owned()),
         Some(Assignee::Named(name)) => args.push(format!("--assignee={name}")),
+        None => {}
+    }
+    match filter.mine {
+        Some(Mine::Authored) => args.push("--author=@me".to_owned()),
+        Some(Mine::Mentioned) => args.push("--mention=@me".to_owned()),
         None => {}
     }
     args.extend(["-R".to_string(), repo.slug()]);
@@ -353,6 +459,8 @@ fn issue_from_api(repo: &RepoId, v: &Value) -> Result<IssueInfo> {
         url: str_field(v, if github { "html_url" } else { "web_url" })?,
         body: text(v, if github { "body" } else { "description" }),
         labels: labels(v),
+        closed: closed(v),
+        facts: facts(v),
     })
 }
 
@@ -622,11 +730,13 @@ mod tests {
             assignee: Some(Assignee::Named("--web".into())),
             labels: vec!["good first".into()],
             newest: true,
+            mine: Some(Mine::Mentioned),
         };
         let args = github_list_args(&repo, IssueState::Open, "crash", &filter, 5);
         for wanted in [
             "--search=crash label:\"good first\" sort:created-desc",
             "--assignee=--web",
+            "--mention=@me",
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
         }
@@ -651,7 +761,9 @@ mod tests {
     fn github_issues() {
         let issues = parse_github_issue_list(
             r#"[{"number":12,"title":"Crash on start","url":"https://github.com/o/r/issues/12",
-                 "body":"Steps…","labels":[{"name":"bug"},{"name":"p1"}]},
+                 "body":"Steps…","labels":[{"name":"bug","color":"d73a4a"},{"name":"p1"}],
+                 "state":"OPEN","author":{"login":"ana"},"assignees":[{"login":"bo"}],
+                 "updatedAt":"2026-12-01T00:00:00Z"},
                 {"number":13,"title":"Docs","url":"https://github.com/o/r/issues/13",
                  "body":null,"labels":[]}]"#,
         )
@@ -659,6 +771,10 @@ mod tests {
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].number, 12);
         assert_eq!(issues[0].labels, vec!["bug", "p1"]);
+        let facts = &issues[0].facts;
+        assert_eq!((facts.author.as_str(), facts.assignees.len()), ("ana", 1));
+        assert_eq!(facts.label_colors, ["d73a4a", ""]);
+        assert_eq!(facts.updated_at, "2026-12-01T00:00:00Z");
         assert_eq!(issues[1].body, "");
         assert!(parse_github_issue_list("{}").is_err());
         assert!(parse_github_issue_list(r#"[{"title":"x"}]"#).is_err());

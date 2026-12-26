@@ -92,6 +92,7 @@ mod multitask;
 mod open_vsx;
 mod opencode_rules;
 mod outside_agents;
+mod pages;
 pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
@@ -177,6 +178,9 @@ pub use mcp_import::FoundMcpServer;
 pub use outside_agents::{
     AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
 };
+pub use pages::{
+    PageSource, PrEntry, PrGroup, Viewers, group_prs, partial_matches, review_requested, says,
+};
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
@@ -185,7 +189,10 @@ pub use pr_prompts::{
     fix_thread_prompt, has_findings, resolve_conflicts_prompt,
 };
 pub use pr_timeline::{TimelineEvent, timeline};
-pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
+pub use pr_views::{
+    ChecksFilter, DraftFilter, IssueListFilter, IssueWho, PrInvolvement, PrListFilter, PrListSort,
+    PrListState, ReviewFilter, SavedIssueView, SavedPrView,
+};
 pub use project_settings::{InheritedDefaults, Resolved, Source, Submodules, ThreadEnv};
 pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
@@ -248,8 +255,11 @@ pub use composer_text::{
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
-    AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
-    HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
+    AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
+    Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
+    DeviceSettings, Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess, Listing,
+    Orientation as DeviceOrientation, Permission as DevicePermission, Platform, ScreenFrame,
+    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};

@@ -48,6 +48,18 @@ fn is_installed(dir: &Path, version: &str) -> bool {
         && std::fs::read_to_string(dir.join(MARKER)).is_ok_and(|marker| marker.trim() == version)
 }
 
+/// A tool that comes inside the installed hub, such as `serve-sim/dist/serve-sim.js`.
+pub(super) fn vendor_file(root: &Path, relative: &str) -> Option<PathBuf> {
+    Some(
+        install_dir(root, DEVICE_HUB_VERSION)
+            .join("node_modules")
+            .join(DEVICE_HUB_PACKAGE)
+            .join("vendor")
+            .join(relative),
+    )
+    .filter(|path| path.is_file())
+}
+
 pub(super) fn installed_entry(root: &Path) -> Option<PathBuf> {
     let dir = install_dir(root, DEVICE_HUB_VERSION);
     is_installed(&dir, DEVICE_HUB_VERSION).then(|| entry_path(&dir))

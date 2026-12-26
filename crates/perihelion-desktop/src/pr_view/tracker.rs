@@ -18,7 +18,7 @@ use gpui_kit::{
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_core::ProjectId;
-use perihelion_engine::{TrackerAction, TrackerIssue, TrackerIssueDetail};
+use perihelion_engine::{TrackerAction, TrackerIssueDetail};
 use perihelion_git::Reaction;
 
 use super::reactions::reaction_bar;
@@ -30,12 +30,6 @@ use crate::motion::Button;
 pub(super) struct Tracked {
     /// Whose bindings the page lists.
     pub(super) project: Option<ProjectId>,
-    pub(super) issues: Vec<TrackerIssue>,
-    pub(super) loading: bool,
-    pub(super) error: Option<SharedString>,
-    /// Keeps the tracker read from answering.
-    #[cfg(test)]
-    pub(super) hold: bool,
     /// The issue beside the list, as its account and key.
     pub(super) shown: Option<(String, String)>,
     /// The shown issue, and others left with something typed in them.
@@ -164,9 +158,6 @@ impl PrView {
     ) {
         self.tab = super::list::ListTab::Issues;
         self.hide_new_issue();
-        if !self.issues_loaded && !self.issues_loading {
-            self.load_issues(cx);
-        }
         // What was typed stays with its issue.
         self.tracked
             .panes
@@ -197,6 +188,15 @@ impl PrView {
             });
         }
         self.change_tracker_issue(None, cx);
+    }
+
+    /// Reads the issue on screen again.
+    pub(super) fn refresh_issue(&mut self, cx: &mut Context<Self>) {
+        if self.tracked.shown.is_some() {
+            self.change_tracker_issue(None, cx);
+        } else {
+            self.change_issue(None, cx);
+        }
     }
 
     fn shown_tracker_pane(&mut self) -> Option<&mut Pane> {
@@ -287,7 +287,7 @@ impl PrView {
             }
             // The list may show the old title or state.
             if !reacted {
-                self.load_issues(cx);
+                cx.emit(PrViewEvent::IssuesChanged);
             }
         }
         cx.notify();
@@ -315,92 +315,6 @@ impl PrView {
             was_body: detail.body.clone(),
         });
         cx.notify();
-    }
-
-    /// The tracker's rows, above the repository's issues.
-    pub(super) fn tracker_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let mono = cx.theme().mono_font_family.clone();
-        let border = cx.theme().border;
-        let active = cx.theme().list_active;
-        let shown = self.tracked.shown.as_ref();
-        let rows = self.tracked.issues.iter().enumerate().map(|(ix, issue)| {
-            let (account, key) = (issue.account.clone(), issue.key.clone());
-            let start = (account.clone(), key.clone());
-            let url = issue.url.clone();
-            let selected = shown.is_some_and(|(a, k)| *a == account && *k == key);
-            let mut note = format!("{} \u{b7} {}", issue.kind.name(), issue.state);
-            for label in &issue.labels {
-                note.push_str(" \u{b7} ");
-                note.push_str(label);
-            }
-            h_flex()
-                .id(("tracker-row", ix))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_tracker_issue(account.clone(), key.clone(), window, cx)
-                }))
-                .when(selected, |row| row.bg(active))
-                .w_full()
-                .min_w_0()
-                .px_3p5()
-                .py_2p5()
-                .gap_2()
-                .items_center()
-                .border_b_1()
-                .border_color(border)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .font_family(mono.clone())
-                                        .text_color(muted)
-                                        .child(issue.key.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_sm()
-                                        .truncate()
-                                        .child(issue.title.clone()),
-                                ),
-                        )
-                        .child(div().text_xs().truncate().text_color(muted).child(note)),
-                )
-                .child(
-                    Button::new(("tracker-start", ix))
-                        .outline()
-                        .xsmall()
-                        .icon(IconName::Play)
-                        .label("Start thread")
-                        .tooltip("New thread that works on this issue")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let (account, key) = start.clone();
-                            cx.emit(PrViewEvent::StartFromTrackerIssue { account, key })
-                        })),
-                )
-                .child(
-                    Button::new(("tracker-open", ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ExternalLink)
-                        .accessibility_label(format!("Open issue {} in the browser", issue.key))
-                        .tooltip("Open in browser")
-                        .on_click(move |_, _, cx| super::open_link(&url, cx)),
-                )
-                .into_any_element()
-        });
-        rows.collect()
     }
 
     /// The column beside the list while a tracker issue is shown.
@@ -752,8 +666,8 @@ mod tests {
                     labels: vec!["office".into()],
                     state: "Open".into(),
                     closed: false,
+                    facts: Default::default(),
                 };
-                view.tracked.issues = vec![info.clone()];
                 view.shown_tracker_pane().unwrap().detail = Some(TrackerIssueDetail {
                     info,
                     body: "It jams.".into(),
@@ -804,6 +718,7 @@ mod tests {
             labels: Vec::new(),
             state: "Open".into(),
             closed: false,
+            facts: Default::default(),
         };
         TrackerIssueDetail {
             info,

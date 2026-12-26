@@ -384,6 +384,12 @@ impl Workspace {
             view.update(cx, |view, cx| view.focus_search(window, cx));
             return;
         }
+        if let Some(page) = self.shown_page().cloned() {
+            if self.palette.is_none() && !self.chat_covered(window) {
+                page.update(cx, |page, cx| page.focus_search(window, cx));
+            }
+            return;
+        }
         let Some(open) = self
             .open
             .as_ref()

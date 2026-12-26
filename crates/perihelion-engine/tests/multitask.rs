@@ -37,6 +37,30 @@ fn every_part_gets_a_child_chat_with_its_own_worktree() {
 }
 
 #[test]
+fn a_part_starts_at_its_parents_commit() {
+    let fx = Fixture::new();
+    // With a remote, where an ordinary new worktree would start.
+    let head = common::git(&fx.project_dir, &["rev-parse", "HEAD"]);
+    let name = common::git(&fx.project_dir, &["branch", "--show-current"]);
+    let remote = format!("refs/remotes/origin/{}", name.trim());
+    common::git(&fx.project_dir, &["update-ref", &remote, head.trim()]);
+    let parent = fx.thread("Big task", Isolation::Worktree);
+    let dir = fx.engine.workdir(&parent).unwrap();
+    std::fs::write(dir.join("parent.txt"), "from the parent").unwrap();
+    common::git(&dir, &["add", "parent.txt"]);
+    common::git(&dir, &["commit", "-qm", "parent work"]);
+    for child in fx.engine.start_subtasks(&parent.id, &parts(2)).unwrap() {
+        assert!(
+            fx.engine
+                .workdir(&child)
+                .unwrap()
+                .join("parent.txt")
+                .is_file()
+        );
+    }
+}
+
+#[test]
 fn too_few_or_too_many_parts_make_nothing() {
     let fx = Fixture::new();
     let parent = fx.thread("Big task", Isolation::ProjectRoot);

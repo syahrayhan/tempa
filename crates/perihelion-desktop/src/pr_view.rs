@@ -1,6 +1,6 @@
 //! The pull request / merge request of a chat, in one column like T3 Code's detail panel:
-//! header, one prominent action, `⋯` menu and the Summary. The "Pull requests" page puts the
-//! repository's open pull requests and issues beside it.
+//! header, one prominent action, `⋯` menu and the Summary. The "Pull requests" and "Issues"
+//! pages in [`page`] show it beside their lists.
 //!
 //! Every `gh` / `glab` / `git` call runs on the background executor. Each load carries a
 //! revision number and each action an action number, so a slow answer can never overwrite
@@ -17,9 +17,9 @@ mod drafts;
 mod guide;
 mod header;
 mod issue;
-mod issue_filters;
 mod list;
 mod new_issue;
+mod page;
 mod pickers;
 mod reactions;
 mod review;
@@ -29,8 +29,10 @@ mod summary;
 pub(crate) mod tests;
 mod timeline;
 mod tracker;
-mod views;
 mod writing;
+
+pub(crate) use page::{IssueKey, PanelState, link_entries};
+pub use page::{ListPage, PageEvent, PageKind};
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -42,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, h_flex,
-    input::{InputEvent, InputState, TextareaState},
+    input::{InputState, TextareaState},
     spinner::Spinner,
     text::TextViewState,
     v_flex,
@@ -55,8 +57,8 @@ use gpui_kit::{
 };
 use perihelion_engine::{Engine, PrDrafts, PrRef};
 use perihelion_git::{
-    IssueInfo, IssueState, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost,
-    PrStack, PrState, PrimaryControl, PullRequestInfo, RepoId, primary_control,
+    IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrStack, PrState,
+    PrimaryControl, PullRequestInfo, RepoId, primary_control,
 };
 use time::OffsetDateTime;
 
@@ -102,6 +104,10 @@ pub enum PrViewEvent {
     OpenPage,
     /// A change was asked of the host for this pull request.
     Changed(u64),
+    /// An issue was filed or changed, so a list of issues is out of date.
+    IssuesChanged,
+    /// The new issue form filed this one.
+    IssueFiled(IssueKey),
     /// The user asked to link this pull request or issue to the open chat.
     LinkToThread { url: String, title: String },
 }
@@ -114,7 +120,7 @@ pub enum PrTarget {
     Number(u64),
 }
 
-/// Beside a chat, or the "Pull requests" page.
+/// Beside a chat, or beside the list of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrLayout {
     Panel,
@@ -257,19 +263,8 @@ pub struct PrView {
     /// The control that just copied something.
     copied: Option<&'static str>,
 
-    // The page's list.
-    prs: Vec<PullRequestInfo>,
-    list_loading: bool,
-    list_error: Option<SharedString>,
+    /// Whether the column shows an issue or the pull request.
     tab: list::ListTab,
-    issues: Vec<IssueInfo>,
-    issues_loading: bool,
-    issues_error: Option<SharedString>,
-    /// Whether the issues of this worktree were read at least once.
-    issues_loaded: bool,
-    /// What the Issues tab lists: its state and the words searched for.
-    issue_state: IssueState,
-    issue_search: Entity<InputState>,
     /// The issue shown beside the list.
     issue: Option<issue::Pane>,
     /// A comment was posted, so its box is cleared at the next draw.
@@ -278,11 +273,6 @@ pub struct PrView {
     /// The project's Linear and Jira issues.
     tracked: tracker::Tracked,
     new_issue: Option<new_issue::Form>,
-    issue_filter: issue_filters::Filters,
-    _issue_search: Subscription,
-
-    /// The list's filter, saved views and closing several.
-    views: views::Views,
 
     /// PR number being checked out.
     checking_out: Option<u64>,
@@ -309,12 +299,8 @@ pub struct PrView {
     /// Bumped by every load; older answers are dropped.
     revision: u64,
     activity_revision: u64,
-    list_revision: u64,
-    issues_revision: u64,
     _load_task: Task<()>,
     _activity_task: Task<()>,
-    _list_task: Task<()>,
-    _issues_task: Task<()>,
     _action_task: Task<()>,
     _retry_task: Task<()>,
     _disarm_task: Task<()>,
@@ -334,10 +320,14 @@ fn error_text(error: perihelion_git::Error) -> String {
     }
 }
 
+/// An RFC 3339 time, or nothing when it cannot be read.
+fn moment(at: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()
+}
+
 /// `5m ago` for an RFC 3339 time, or nothing when it cannot be read.
 fn age(at: &str) -> String {
-    let format = &time::format_description::well_known::Rfc3339;
-    let Ok(then) = OffsetDateTime::parse(at, format) else {
+    let Some(then) = moment(at) else {
         return String::new();
     };
     let secs = (OffsetDateTime::now_utc() - then).whole_seconds().max(0);
@@ -457,12 +447,6 @@ impl PrView {
                 let _ = view.update(cx, |this, cx| this.disarm(cx));
             }
         });
-        let issue_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search issues"));
-        let _issue_search = cx.subscribe(&issue_search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.load_issues(cx);
-            }
-        });
         let mut this = Self {
             engine,
             worktree,
@@ -500,23 +484,11 @@ impl PrView {
             fold_height: Rc::default(),
             width: px(0.),
             copied: None,
-            prs: Vec::new(),
-            list_loading: false,
-            list_error: None,
             tab: list::ListTab::PullRequests,
-            issues: Vec::new(),
-            issues_loading: false,
-            issues_error: None,
-            issues_loaded: false,
-            issue_state: IssueState::Open,
-            issue_search,
             issue: None,
             parked_issues: Vec::new(),
             tracked: tracker::Tracked::default(),
             new_issue: None,
-            issue_filter: Default::default(),
-            _issue_search,
-            views: views::Views::new(window, cx),
             checking_out: None,
             form_open: false,
             form_repo: None,
@@ -532,12 +504,8 @@ impl PrView {
             ship: None,
             revision: 0,
             activity_revision: 0,
-            list_revision: 0,
-            issues_revision: 0,
             _load_task: Task::ready(()),
             _activity_task: Task::ready(()),
-            _list_task: Task::ready(()),
-            _issues_task: Task::ready(()),
             _action_task: Task::ready(()),
             _retry_task: Task::ready(()),
             _disarm_task: Task::ready(()),
@@ -546,9 +514,9 @@ impl PrView {
             _activation: activation,
             _escape: escape,
         };
-        this.load(cx);
-        if layout == PrLayout::Page {
-            this.load_list(cx);
+        // A page's column shows what is picked in its list, not the branch's.
+        if layout == PrLayout::Panel {
+            this.load(cx);
         }
         this
     }
@@ -559,9 +527,8 @@ impl PrView {
             return;
         }
         self.layout = layout;
-        match layout {
-            PrLayout::Panel => self.show(PrTarget::Branch, cx),
-            PrLayout::Page => self.load_list(cx),
+        if layout == PrLayout::Panel {
+            self.show(PrTarget::Branch, cx);
         }
         cx.notify();
     }
@@ -578,6 +545,7 @@ impl PrView {
         number: u64,
         cx: &mut Context<Self>,
     ) {
+        self.tab = list::ListTab::PullRequests;
         self.retarget(PrTarget::Number(number), repository, cx);
     }
 
@@ -699,19 +667,15 @@ impl PrView {
             .update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
-    /// Reads the pull request again, and on the page the lists.
+    /// Reads the pull request again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
-        if self.layout == PrLayout::Page {
-            self.load_list(cx);
-        }
     }
 
     /// The reader asked: everything is read again, the conversation included.
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.force_activity = true;
         self.unknown_reads = 0;
-        self.forget_issue_choices();
         self.refresh(cx);
     }
 
@@ -1559,16 +1523,22 @@ impl Render for PrView {
         let column = self.render_column(window, cx);
         let content = match self.layout {
             PrLayout::Panel => column,
-            PrLayout::Page => {
-                let issue = (self.tab == list::ListTab::Issues)
-                    .then(|| {
-                        self.render_new_issue(cx)
-                            .or_else(|| self.render_tracker_issue(window, cx))
-                            .or_else(|| self.render_issue(window, cx))
-                    })
-                    .flatten();
-                self.render_page(issue.unwrap_or(column), cx)
-            }
+            PrLayout::Page if self.tab == list::ListTab::Issues => self
+                .render_new_issue(cx)
+                .or_else(|| self.render_tracker_issue(window, cx))
+                .or_else(|| self.render_issue(window, cx))
+                // The form was cancelled: there is no pull request to fall back to.
+                .unwrap_or_else(|| {
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Select an issue")
+                        .into_any_element()
+                }),
+            PrLayout::Page => column,
         };
         v_flex()
             .id("pr-view")

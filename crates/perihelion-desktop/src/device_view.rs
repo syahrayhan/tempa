@@ -11,7 +11,7 @@ use async_channel::Sender;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button as KitButton, ButtonVariants as _},
     h_flex,
     live_region::LiveRegion,
@@ -20,7 +20,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,
+    AnyElement, App, AppContext as _, Context, EventEmitter, Image, ImageFormat,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img,
     prelude::FluentBuilder as _, px,
@@ -32,6 +32,9 @@ use perihelion_engine::{
 
 use crate::motion::{Button, Surface};
 use crate::theme;
+
+mod fold;
+mod tools;
 
 /// The video page. It gets the hub's address and token from an init script.
 #[cfg(target_os = "macos")]
@@ -56,6 +59,13 @@ pub enum DeviceEvent {
 struct Shot {
     path: PathBuf,
     image: Arc<Image>,
+}
+
+/// What the video page says.
+enum FromPage {
+    Reconnect,
+    /// The stream has a new size, as after folding.
+    Resized,
 }
 
 pub struct DeviceView {
@@ -83,8 +93,16 @@ pub struct DeviceView {
     #[cfg(target_os = "macos")]
     page: Option<gpui_kit::Entity<gpui_webview::WebView>>,
     page_error: Option<SharedString>,
+    /// The Tools drawer, while it is open.
+    drawer: Option<tools::Drawer>,
+    /// Wide enough for the drawer to stand beside the screen.
+    wide: bool,
+    /// Element frames are drawn over the screen.
+    frames_on: bool,
+    frames_poll: Task<()>,
+    hinge: fold::Hinge,
     /// The page asked for a new connection.
-    reconnects: Sender<()>,
+    from_page: Sender<FromPage>,
     _listen: Task<()>,
     _task: Task<()>,
 }
@@ -112,10 +130,14 @@ impl DeviceView {
         screenshot_dir: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (reconnects, asked) = async_channel::unbounded();
+        let (from_page, asked) = async_channel::unbounded();
         let listen = cx.spawn(async move |this, cx| {
-            while asked.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.reconnect(cx)).is_err() {
+            while let Ok(asked) = asked.recv().await {
+                let heard = this.update(cx, |this, cx| match asked {
+                    FromPage::Reconnect => this.reconnect(cx),
+                    FromPage::Resized => this.read_fold(cx),
+                });
+                if heard.is_err() {
                     break;
                 }
             }
@@ -139,7 +161,12 @@ impl DeviceView {
             #[cfg(target_os = "macos")]
             page: None,
             page_error: None,
-            reconnects,
+            drawer: None,
+            wide: false,
+            frames_on: false,
+            frames_poll: Task::ready(()),
+            hinge: fold::Hinge::default(),
+            from_page,
             _listen: listen,
             _task: Task::ready(()),
         }
@@ -183,6 +210,11 @@ impl DeviceView {
             return;
         }
         self.shown = shown;
+        // A hidden drawer holds no stream; the next render opens it again.
+        if !shown && let Some(drawer) = &mut self.drawer {
+            drawer.watch = None;
+        }
+        cx.notify();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             page.update(cx, |page, _| {
@@ -199,8 +231,6 @@ impl DeviceView {
                 cx,
             );
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = cx;
     }
 
     pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
@@ -212,6 +242,7 @@ impl DeviceView {
             self.device = None;
             self.busy = None;
             self._task = Task::ready(());
+            self.forget_device();
             self.drop_page();
         } else if !was_set_up && self.set_up() {
             self.refresh(cx);
@@ -318,10 +349,12 @@ impl DeviceView {
             },
             |this, device, cx| {
                 cx.emit(DeviceEvent::Opened(device.id.clone()));
+                this.forget_device();
                 this.drop_page();
                 this.shot = None;
                 this.landscape = false;
                 this.device = Some(device);
+                this.read_fold(cx);
             },
         );
     }
@@ -338,6 +371,7 @@ impl DeviceView {
             |this, listing, cx| {
                 this.listing = listing;
                 if this.device.take().is_some() {
+                    this.forget_device();
                     this.drop_page();
                     cx.emit(DeviceEvent::Close);
                 }
@@ -444,6 +478,14 @@ impl DeviceView {
         let _ = (script, cx);
     }
 
+    /// Closes the drawer and ends what it and the hinge were waiting for.
+    fn forget_device(&mut self) {
+        self.drawer = None;
+        self.frames_on = false;
+        self.frames_poll = Task::ready(());
+        self.hinge = fold::Hinge::default();
+    }
+
     fn drop_page(&mut self) {
         #[cfg(target_os = "macos")]
         {
@@ -488,15 +530,18 @@ impl DeviceView {
             "bg": css(cx.theme().background),
             "fg": css(cx.theme().foreground),
         });
-        let reconnects = self.reconnects.clone();
+        let from_page = self.from_page.clone();
         let only = url.clone();
         let builder = wry::WebViewBuilder::new()
             .with_url(url)
             .with_accept_first_mouse(true)
             .with_initialization_script(format!("window.perihelionDevice = {config};"))
             .with_ipc_handler(move |request| {
-                if request.body().contains("\"reconnect\"") {
-                    let _ = reconnects.try_send(());
+                let body = request.body();
+                if body.contains("\"reconnect\"") {
+                    let _ = from_page.try_send(FromPage::Reconnect);
+                } else if body.contains("\"resized\"") {
+                    let _ = from_page.try_send(FromPage::Resized);
                 }
             })
             .with_navigation_handler(move |to| to == only)
@@ -562,14 +607,18 @@ impl DeviceView {
         on_click: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> KitButton {
+        self.tool_button(id, icon, label)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+    }
+
+    fn tool_button(&self, id: &'static str, icon: IconName, label: &'static str) -> KitButton {
         KitButton::new(id)
             .ghost()
             .small()
             .icon(icon)
             .tooltip(label)
             .accessibility_label(label)
-            .disabled(!enabled)
-            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -625,7 +674,7 @@ impl DeviceView {
                 .into_any_element();
         };
         let android = device.platform == Platform::Android;
-        header
+        let header = header
             .child(self.tool(
                 "device-home",
                 IconName::House,
@@ -660,7 +709,13 @@ impl DeviceView {
                 idle && (WEB_VIEW || android),
                 Self::rotate,
                 cx,
-            ))
+            ));
+        self.fold_buttons(header, cx)
+            .child(
+                self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
+                    .selected(self.drawer.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
+            )
             .child(self.tool(
                 "device-shot",
                 IconName::Camera,
@@ -942,7 +997,7 @@ impl DeviceView {
 
     fn render_screen(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let body = div().flex_1().min_h_0().flex().flex_col();
+        let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page
             && self.devices.access().is_some()
@@ -1009,12 +1064,14 @@ impl Render for DeviceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         self.ensure_page(window, cx);
+        self.follow_app(window, cx);
         let header = self.render_header(cx);
         let status = self.render_action_status(window, cx);
         let body = if !self.set_up() {
             self.render_setup(cx)
         } else if self.device.is_some() {
-            self.render_screen(cx)
+            let screen = self.render_screen(cx);
+            self.with_tools(screen, cx)
         } else {
             self.render_list(cx)
         };
