@@ -14,7 +14,7 @@ use crate::pr_actions::{PrAction, encode};
 use crate::pr_activity::{PrActivity, PrNote, PrReview, PrThread};
 use crate::pr_detail::{
     CheckStatus, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel, PrState,
-    RepoId, ReviewDecision, ReviewOutcome, Reviewer,
+    RepoId, ReviewOutcome, Reviewer,
 };
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
@@ -230,15 +230,6 @@ fn reviewers(pull: &Value) -> Vec<Reviewer> {
         }
     }
     all
-}
-
-pub(crate) fn decision(reviewers: &[Reviewer]) -> Option<ReviewDecision> {
-    let said = |wanted| reviewers.iter().any(|r| r.outcome == Some(wanted));
-    if said(ReviewOutcome::ChangesRequested) {
-        Some(ReviewDecision::ChangesRequested)
-    } else {
-        said(ReviewOutcome::Approved).then_some(ReviewDecision::Approved)
-    }
 }
 
 fn note(v: &Value) -> PrNote {
@@ -519,9 +510,16 @@ impl Forge for Cloud {
             let sum: u64 = files.iter().filter_map(|f| f[key].as_u64()).sum();
             u32::try_from(sum).unwrap_or(u32::MAX)
         };
-        let conflicting = files
-            .iter()
-            .any(|f| opt_str(f, "status").contains("conflict"));
+        // No conflicts listed is the only proof; a failed read says nothing.
+        let mergeable = match open_now
+            .then(|| api.get(&format!("{pull_path}/conflicts")))
+            .and_then(std::result::Result::ok)
+            .and_then(|page| page["values"].as_array().map(Vec::is_empty))
+        {
+            Some(true) => Mergeability::Mergeable,
+            Some(false) => Mergeability::Conflicting,
+            None => Mergeability::Unknown,
+        };
         let reviewers = reviewers(&pull);
         let viewer = self.viewer(_dir, repo).unwrap_or_default();
         Ok(PrDetail {
@@ -540,13 +538,9 @@ impl Forge for Cloud {
             deletions: total("lines_removed"),
             changed_files: u32::try_from(files.len()).unwrap_or(u32::MAX),
             labels: Vec::new(),
-            decision: decision(&reviewers),
+            decision: None,
             reviewers,
-            mergeable: match (open_now, conflicting) {
-                (true, true) => Mergeability::Conflicting,
-                (true, false) => Mergeability::Mergeable,
-                (false, _) => Mergeability::Unknown,
-            },
+            mergeable,
             behind_base: false,
             checks_truncated,
             can_auto_merge: false,

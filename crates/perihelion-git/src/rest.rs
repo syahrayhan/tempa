@@ -94,7 +94,12 @@ impl Api {
                 )));
             }
             if !write && matches!(reply.status, 301 | 302 | 303 | 307) {
-                url = self.url(&reply.location)?;
+                // A path in `Location` starts at the server, not below the API's own path.
+                let location = &reply.location;
+                url = match location.starts_with('/') && !location.starts_with("//") {
+                    true => format!("{}{location}", origin(&self.base)),
+                    false => self.url(location)?,
+                };
                 continue;
             }
             return Ok(reply);

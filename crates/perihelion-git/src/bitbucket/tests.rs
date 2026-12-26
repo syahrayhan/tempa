@@ -85,6 +85,9 @@ fn cloud_answer(line: &str) -> (u16, String, String) {
         ("GET", "/2.0/repositories/w/r/pullrequests/3/diffstat") => {
             values(json!([{"status": "modified", "lines_added": 2, "lines_removed": 1}]))
         }
+        ("GET", "/2.0/repositories/w/r/pullrequests/3/conflicts") => {
+            values(json!([{"path": "a.rs"}]))
+        }
         ("GET", "/2.0/repositories/w/r/pullrequests/3/comments") => values(json!([
             {"id": 1, "content": {"raw": "on a line"}, "user": {"nickname": "bo"},
              "inline": {"path": "a.rs", "to": 2}},
@@ -122,11 +125,7 @@ fn cloud_is_read_and_written_with_its_token_and_nothing_is_sent_twice() {
     ) else {
         return;
     };
-    // A relative `Location` is below the server, so the API's address carries its `/2.0`.
-    let (at, got) = serve(|line| {
-        let (status, header, body) = cloud_answer(line);
-        (status, header.replace("Location: /2.0", "Location: "), body)
-    });
+    let (at, got) = serve(cloud_answer);
     signed_in("", &format!("http://{at}/2.0"));
     let repo = RepoId {
         host: PrHost::Bitbucket,
@@ -140,6 +139,9 @@ fn cloud_is_read_and_written_with_its_token_and_nothing_is_sent_twice() {
     assert_eq!(detail.viewer, "me");
     assert_eq!(detail.checks.len(), 1);
     assert_eq!(detail.reviewers[0].login, "bo");
+    // A vote decides no review, and only the conflicts route says the merge would fail.
+    assert_eq!(detail.decision, None);
+    assert_eq!(detail.mergeable, crate::Mergeability::Conflicting);
     let activity = crate::pr_activity(&home, &repo, 3).unwrap();
     assert_eq!(activity.threads[0].notes.len(), 2);
     assert_eq!(activity.comments[0].body, "in all");
@@ -285,6 +287,13 @@ fn a_data_center_server_under_a_path_is_read_and_written_with_its_own_token() {
         line.body.contains("\"lineType\":\"ADDED\""),
         "{}",
         line.body
+    );
+    // The verdict names the commit the user saw.
+    assert!(
+        got.iter().any(|g| g.line.ends_with("/participants/me")
+            && g.body
+                .contains(&format!("\"lastReviewedCommit\":\"{HEAD}\""))),
+        "{got:?}"
     );
     assert!(
         got.iter()

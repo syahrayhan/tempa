@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::bitbucket::{NO_ISSUES, NO_LABELS, accounts, decision};
+use crate::bitbucket::{NO_ISSUES, NO_LABELS, accounts};
 use crate::forge::{BitbucketToken, Forge, NewPull, unsupported};
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
 use crate::pr::{PrHost, PullRequestInfo, opt_str};
@@ -13,7 +13,7 @@ use crate::pr_actions::{PrAction, encode};
 use crate::pr_activity::{PrActivity, PrNote, PrReview, PrThread};
 use crate::pr_detail::{
     CheckStatus, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel, PrState,
-    RepoId, ReviewOutcome, Reviewer,
+    RepoId, ReviewDecision, ReviewOutcome, Reviewer,
 };
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
@@ -239,6 +239,52 @@ fn reviewers(pull: &Value) -> Vec<Reviewer> {
         .collect()
 }
 
+/// What every reviewer asked together says; a comment of someone else decides nothing.
+fn decision(pull: &Value) -> Option<ReviewDecision> {
+    let statuses: Vec<_> = rows_of(pull, "reviewers")
+        .map(|r| r["status"].as_str())
+        .collect();
+    if statuses.contains(&Some("NEEDS_WORK")) {
+        Some(ReviewDecision::ChangesRequested)
+    } else if statuses.is_empty() {
+        None
+    } else if statuses.iter().all(|s| *s == Some("APPROVED")) {
+        Some(ReviewDecision::Approved)
+    } else {
+        Some(ReviewDecision::ReviewRequired)
+    }
+}
+
+fn row(row: &Value) -> Result<PrRow> {
+    Ok(PrRow {
+        info: info(row)?,
+        author: who(&row["author"]["user"]),
+        labels: Vec::new(),
+        review: decision(row),
+        checks: None,
+        // An outcome for an older commit says nothing about this one.
+        conflicting: row["properties"]["mergeResult"]["current"] == true
+            && row["properties"]["mergeResult"]["outcome"] == "CONFLICTED",
+        review_requests: rows_of(row, "reviewers")
+            .filter(|r| r["approved"] != true && r["status"] != "NEEDS_WORK")
+            .map(|r| who(&r["user"]))
+            .collect(),
+        created_at: time(&row["createdDate"]),
+        updated_at: time(&row["updatedDate"]),
+        additions: 0,
+        deletions: 0,
+    })
+}
+
+/// The merge test's answer; only a finished one without conflicts proves a merge would work.
+fn mergeability(test: &Value) -> Mergeability {
+    match test["conflicted"].as_bool() {
+        Some(true) => Mergeability::Conflicting,
+        Some(false) if test["outcome"] != "UNKNOWN" => Mergeability::Mergeable,
+        _ => Mergeability::Unknown,
+    }
+}
+
 fn note(comment: &Value, pr_url: &str) -> PrNote {
     let id = comment["id"].as_u64().unwrap_or(0).to_string();
     PrNote {
@@ -263,14 +309,19 @@ fn replies(comment: &Value, pr_url: &str, notes: &mut Vec<PrNote>) {
 fn conversation(activities: &[Value], pr_url: &str) -> PrActivity {
     let mut activity = PrActivity::default();
     let mut seen = Vec::new();
+    let mut withdrawn = Vec::new();
     // Newest first from the server.
-    for row in activities.iter().rev() {
+    for row in activities {
         let verdict = match row["action"].as_str() {
             Some("APPROVED") => Some(ReviewOutcome::Approved),
             Some("REVIEWED") => Some(ReviewOutcome::ChangesRequested),
             _ => None,
         };
-        if let Some(outcome) = verdict {
+        // A withdrawn verdict leaves with every older one.
+        if row["action"] == "UNAPPROVED" {
+            withdrawn.push(who(&row["user"]));
+        }
+        if let Some(outcome) = verdict.filter(|_| !withdrawn.contains(&who(&row["user"]))) {
             let author = who(&row["user"]);
             activity.reviews.push(PrReview {
                 note: PrNote {
@@ -295,6 +346,10 @@ fn conversation(activities: &[Value], pr_url: &str) -> PrActivity {
             continue;
         }
         seen.push(id);
+        // The older activities of a deleted comment would bring it back.
+        if row["commentAction"] == "DELETED" {
+            continue;
+        }
         let anchor = match row["commentAnchor"].is_object() {
             true => &row["commentAnchor"],
             false => &comment["anchor"],
@@ -314,11 +369,20 @@ fn conversation(activities: &[Value], pr_url: &str) -> PrActivity {
                 .and_then(|line| u32::try_from(line).ok())
                 .filter(|_| !outdated),
             old_side: anchor["fileType"] == "FROM",
-            resolved: comment["threadResolved"] == true || comment["state"] == "RESOLVED",
+            // A task is resolved by its own state; any other comment by its thread's.
+            resolved: match comment["severity"] == "BLOCKER" {
+                true => comment["state"] == "RESOLVED",
+                false => comment["threadResolved"] == true,
+            },
             outdated,
             notes,
         });
     }
+    activity.reviews.sort_by(|a, b| a.note.at.cmp(&b.note.at));
+    activity.comments.sort_by(|a, b| a.at.cmp(&b.at));
+    activity
+        .threads
+        .sort_by(|a, b| a.notes[0].at.cmp(&b.notes[0].at));
     activity
 }
 
@@ -416,10 +480,12 @@ fn slug(api: &Api, name: &str) -> Result<String> {
         .ok_or_else(|| Error::InvalidInput(format!("the server has no user {name}")))
 }
 
-fn set_status(api: &Api, repo: &RepoId, number: u64, status: &str) -> Result<()> {
+/// `head` is the commit the user saw, so the server knows what the verdict is about.
+fn set_status(api: &Api, repo: &RepoId, number: u64, status: &str, head: &str) -> Result<()> {
     let me = slug(api, &whoami(api)?)?;
     let path = format!("{}/participants/{}", pull_path(repo, number)?, encode(&me));
-    api.write("PUT", &path, Some(json!({ "status": status })))
+    let body = json!({ "status": status, "lastReviewedCommit": head });
+    api.write("PUT", &path, Some(body))
 }
 
 /// Writes `change` over the pull request as it is. The server takes away what is left out,
@@ -509,25 +575,7 @@ impl Forge for DataCenter {
             path.push_str(&encode(query.trim()));
         }
         let (found, _) = api.entries(&path)?;
-        found
-            .iter()
-            .take(limit)
-            .map(|row| {
-                Ok(PrRow {
-                    info: info(row)?,
-                    author: who(&row["author"]["user"]),
-                    labels: Vec::new(),
-                    review: decision(&reviewers(row)),
-                    checks: None,
-                    conflicting: row["properties"]["mergeResult"]["outcome"] == "CONFLICTED",
-                    review_requests: rows_of(row, "reviewers").map(|r| who(&r["user"])).collect(),
-                    created_at: time(&row["createdDate"]),
-                    updated_at: time(&row["updatedDate"]),
-                    additions: 0,
-                    deletions: 0,
-                })
-            })
-            .collect()
+        found.iter().take(limit).map(row).collect()
     }
 
     fn create(&self, dir: &Path, repo: &RepoId, new: &NewPull<'_>) -> Result<String> {
@@ -609,14 +657,10 @@ impl Forge for DataCenter {
             .get(&format!("{path}/diff-stats-summary/"))
             .unwrap_or_default();
         let stat = |key: &str| u32::try_from(stats[key].as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
-        let mergeable = match open_now
+        let mergeable = open_now
             .then(|| api.get(&format!("{path}/merge")))
             .and_then(std::result::Result::ok)
-        {
-            Some(test) if test["conflicted"] == true => Mergeability::Conflicting,
-            Some(_) => Mergeability::Mergeable,
-            None => Mergeability::Unknown,
-        };
+            .map_or(Mergeability::Unknown, |test| mergeability(&test));
         let enabled = enabled_strategies(&api, repo).unwrap_or_default();
         let merge_methods = [
             MergeMethod::Merge,
@@ -644,7 +688,7 @@ impl Forge for DataCenter {
             deletions: stat("totalDeletions"),
             changed_files: stat("filesChanged"),
             labels: Vec::new(),
-            decision: decision(&reviewers),
+            decision: decision(&held),
             reviewers,
             mergeable,
             behind_base: false,
@@ -748,7 +792,7 @@ impl Forge for DataCenter {
             }),
             PrAction::Approve { head } => {
                 same_head(&pull(&api, repo, number)?, head, number)?;
-                set_status(&api, repo, number, "APPROVED")
+                set_status(&api, repo, number, "APPROVED", head)
             }
             PrAction::Comment(text) => {
                 filled(text, "comment")?;
@@ -807,17 +851,24 @@ impl Forge for DataCenter {
         same_head(&held, &review.head, number)?;
         // The line comments first, so a review that fails part way leaves no verdict.
         for comment in &review.comments {
-            let body = json!({
+            let mut body = json!({
                 "text": comment.body,
                 "anchor": {
                     "path": comment.path,
-                    "srcPath": comment.old_path,
                     "line": comment.line,
                     "lineType": line_type(comment),
                     "fileType": if comment.old_side { "FROM" } else { "TO" },
                     "diffType": "EFFECTIVE",
                 },
             });
+            // Only a renamed file names where it came from.
+            if let Some(old) = comment
+                .old_path
+                .as_ref()
+                .filter(|old| **old != comment.path)
+            {
+                body["anchor"]["srcPath"] = json!(old);
+            }
             post_comment(&api, repo, number, body)?;
             result.posted.push(comment.id);
             posted(Posted::Comment(comment.id));
@@ -828,8 +879,8 @@ impl Forge for DataCenter {
             posted(Posted::Summary);
         }
         match review.verdict {
-            Verdict::Approve => set_status(&api, repo, number, "APPROVED"),
-            Verdict::RequestChanges => set_status(&api, repo, number, "NEEDS_WORK"),
+            Verdict::Approve => set_status(&api, repo, number, "APPROVED", &review.head),
+            Verdict::RequestChanges => set_status(&api, repo, number, "NEEDS_WORK", &review.head),
             Verdict::Comment => Ok(()),
         }
     }
@@ -898,5 +949,82 @@ impl Forge for DataCenter {
 
     fn issue_choices(&self, _: &Path, _: &RepoId) -> Result<IssueChoices> {
         Err(unsupported(NO_ISSUES))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_every_reviewer_approves_and_only_a_finished_test_proves_a_merge() {
+        let asked = |status: &str| {
+            let approved = status == "APPROVED";
+            json!({"user": {"name": status}, "status": status, "approved": approved})
+        };
+        let pull = json!({
+            "reviewers": [asked("APPROVED"), asked("UNAPPROVED")],
+            "participants": [asked("APPROVED")],
+        });
+        assert_eq!(decision(&pull), Some(ReviewDecision::ReviewRequired));
+        assert_eq!(
+            decision(&json!({"participants": [asked("APPROVED")]})),
+            None
+        );
+        assert_eq!(
+            decision(&json!({"reviewers": [asked("APPROVED")]})),
+            Some(ReviewDecision::Approved)
+        );
+
+        assert_eq!(
+            mergeability(&json!({"conflicted": false, "outcome": "UNKNOWN"})),
+            Mergeability::Unknown
+        );
+        assert_eq!(mergeability(&json!({})), Mergeability::Unknown);
+        assert_eq!(
+            mergeability(&json!({"conflicted": false, "outcome": "CLEAN"})),
+            Mergeability::Mergeable
+        );
+
+        let listed = row(&json!({
+            "id": 3, "state": "OPEN",
+            "reviewers": [asked("APPROVED"), asked("UNAPPROVED")],
+            "properties": {"mergeResult": {"outcome": "CONFLICTED", "current": false}},
+        }))
+        .unwrap();
+        assert!(!listed.conflicting);
+        assert_eq!(listed.review_requests, ["UNAPPROVED"]);
+    }
+
+    #[test]
+    fn a_withdrawn_approval_and_a_deleted_comment_are_gone_and_a_task_has_its_own_state() {
+        let by = |action: &str, id: u64| json!({"id": id, "action": action, "createdDate": id * 1000, "user": {"name": "bo"}});
+        let comment = |id: u64, change: &str, comment: Value| {
+            let mut row = by("COMMENTED", id);
+            row["commentAction"] = json!(change);
+            row["comment"] = comment;
+            row["commentAnchor"] = json!({"path": "a.rs", "line": 1});
+            row
+        };
+        // Newest first, as the server sends them.
+        let rows = [
+            comment(6, "DELETED", json!({"id": 10, "text": "gone"})),
+            comment(
+                5,
+                "ADDED",
+                json!({"id": 11, "text": "do it", "severity": "BLOCKER",
+                       "state": "OPEN", "threadResolved": true}),
+            ),
+            by("UNAPPROVED", 4),
+            comment(3, "ADDED", json!({"id": 10, "text": "gone"})),
+            by("APPROVED", 2),
+        ];
+        let activity = conversation(&rows, "https://x/1");
+        assert!(activity.reviews.is_empty());
+        assert_eq!(activity.threads.len(), 1);
+        assert_eq!(activity.threads[0].id, "11");
+        assert!(!activity.threads[0].resolved);
     }
 }
