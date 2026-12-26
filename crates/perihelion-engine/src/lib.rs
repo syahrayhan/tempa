@@ -71,6 +71,7 @@ mod github_accounts;
 mod history_import;
 mod history_swipe;
 mod html_render;
+mod idle_compaction;
 mod import;
 mod interrupted;
 mod keep_awake;
@@ -298,6 +299,10 @@ pub use html_render::{
     HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL, HtmlRender, PageEvent,
     browser_document, content_rules, html_render_of, page_event, public_proxy_port,
     visual_document,
+};
+pub use idle_compaction::{
+    COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IDLE_COMPACTION_MIN_TOKENS, IdleCheck,
+    IdleClaudeChat, IdleCompaction, claude_config_dir, idle_compaction_for,
 };
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};

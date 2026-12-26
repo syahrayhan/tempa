@@ -614,7 +614,11 @@ impl Group {
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
-            Self::Runtime => &["Auto-compact after", "Hidden skills"],
+            Self::Runtime => &[
+                "Auto-compact after",
+                "Compact idle threads",
+                "Hidden skills",
+            ],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",
@@ -719,6 +723,7 @@ impl Group {
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
             "Background activity" => "power profile balanced performance battery saver advanced",
+            "Compact idle threads" => "claude prompt cache expires tokens /compact idle",
             "Provider update checks" => "newer versions available codex claude",
             "Keep awake while agents work" => {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"

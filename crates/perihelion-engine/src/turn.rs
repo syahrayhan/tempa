@@ -31,6 +31,7 @@ pub struct UserMessageContext {
     downgrade_prefix: Option<String>,
     fresh_session: bool,
     captures: Vec<SnapShotSource>,
+    idle_compaction: Option<crate::IdleCompaction>,
 }
 
 impl UserMessageContext {
@@ -43,6 +44,13 @@ impl UserMessageContext {
     /// before (`/clear`); a divider stands above it.
     pub fn with_fresh_session(mut self) -> Self {
         self.fresh_session = true;
+        self
+    }
+
+    /// The message is a compaction Perihelion sent for an idle chat, which
+    /// the conversation shows in place of the command.
+    pub fn with_idle_compaction(mut self, why: crate::IdleCompaction) -> Self {
+        self.idle_compaction = Some(why);
         self
     }
 
@@ -92,6 +100,9 @@ impl UserMessageContext {
                     more: self.more_attachments,
                 }),
             );
+        }
+        if let Some(why) = self.idle_compaction {
+            detail.insert(crate::IDLE_COMPACTION_DETAIL_KEY.into(), json!(why));
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }

@@ -37,6 +37,7 @@ mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;
+mod idle_compaction;
 mod providers;
 mod registry;
 mod row_layout;

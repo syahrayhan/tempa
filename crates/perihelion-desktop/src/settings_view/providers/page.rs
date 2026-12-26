@@ -321,7 +321,7 @@ impl SettingsView {
                     let compact = agent.id == "claude-code";
                     let skills = hidden && !agent.offline;
                     match found.title {
-                        "Auto-compact after" => compact,
+                        "Auto-compact after" | "Compact idle threads" => compact,
                         "Hidden skills" => skills,
                         _ => compact || skills,
                     }
@@ -1146,6 +1146,8 @@ impl SettingsView {
         let mut runtime = Vec::new();
         if agent.id == "claude-code" {
             runtime.push(self.render_compact_window(look));
+            let named = row.account.is_some();
+            runtime.push(self.render_idle_compaction(row.id(), named, look, cx));
         }
         if !self.settings.hidden_skills.is_empty() {
             runtime.push(self.render_hidden_skills(look, cx));
@@ -1620,6 +1622,7 @@ mod tests {
             "Launch arguments",
             "Command",
             "Auto-compact after",
+            "Compact idle threads",
             "Hidden skills",
         ] {
             assert!(seen.contains(&row), "{row} is not drawn");
