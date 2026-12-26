@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Devices takes a machine over SSH as a source; its simulators, emulators and phones appear in the device panel.
+- Settings → Devices takes a Simlock pool; its devices can be leased and returned.
+- The device list shows each source's devices, and a source that fails does not hide the others.
 - Sign in to MCP servers with an address in the browser (OAuth).
 - Settings lists the MCP servers found in your agents' own configurations.
 - MCP servers and skills can be switched per project; a skill can be hidden from Claude, Codex and OpenCode.
