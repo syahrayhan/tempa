@@ -175,7 +175,8 @@ pub use deep_link::{
 };
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
-    MCP_APP_HEIGHT, McpApp, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document, mcp_app_of,
+    MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
+    mcp_app_of,
 };
 pub use mcp_gateway::run_relay_from_env;
 pub use mcp_import::FoundMcpServer;

@@ -624,17 +624,23 @@ impl Engine {
     }
 
     /// Whether the server answers "sign in first" and says how. Blocking.
-    pub(crate) fn mcp_needs_sign_in(&self, server: &McpServerConfig) -> bool {
+    /// `own` are the server's headers, which may be what lets it in.
+    pub(crate) fn mcp_needs_sign_in(
+        &self,
+        server: &McpServerConfig,
+        own: &[(String, String)],
+    ) -> bool {
         let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "Perihelion", "version": env!("CARGO_PKG_VERSION")}}});
-        let headers = [
+        let mut headers = vec![
             (
                 "Accept".to_owned(),
                 "application/json, text/event-stream".to_owned(),
             ),
             ("Content-Type".to_owned(), "application/json".to_owned()),
         ];
+        headers.extend(own.iter().cloned());
         http("POST", &server.url, &headers, Some(&hello.to_string()))
             .is_ok_and(|answer| answer.status == 401)
             && discover(&server.url).is_some()

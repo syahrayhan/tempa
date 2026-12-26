@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use perihelion_core::{Item, ItemId, ThreadId};
@@ -31,6 +32,10 @@ const MAX_TEXT: usize = 16 * 1024;
 /// The files one `ui/download-file` may hold.
 const MAX_FILES: usize = 25 * 1024 * 1024;
 const MAX_TOOLS: usize = 2000;
+/// Requests of one app, and of all apps together, that may run at once. Each
+/// has a thread of its own.
+const MAX_APP_CALLS: usize = 4;
+const MAX_CALLS: usize = 16;
 /// The height of an app that has not said its own.
 pub const MCP_APP_HEIGHT: u32 = 320;
 const NOT_RUNNING: &str = "The app's server is not running. Send a message in this chat to start \
@@ -48,11 +53,14 @@ pub(crate) struct Tool {
 /// The tools of one server, as its lists named them.
 pub(crate) type Tools = Arc<Mutex<HashMap<String, Tool>>>;
 
+pub(super) type SendRequest = dyn Fn(Value, &AtomicBool) -> Option<Value> + Send + Sync;
+
 /// How an app reaches the server connection its page came from.
 pub(crate) struct Link {
     pub tools: Tools,
-    /// Sends `{method, params}` and waits for the server's reply. Blocking.
-    pub call: Box<dyn Fn(Value) -> Option<Value> + Send + Sync>,
+    /// Sends `{method, params}` and waits for the server's reply, or until
+    /// the flag is set. Blocking.
+    pub call: Box<SendRequest>,
 }
 
 pub(crate) fn learn(tools: &Tools, list: &Value) {
@@ -366,6 +374,34 @@ pub struct McpAppDone {
     pub message: Option<String>,
 }
 
+/// A request running on its own thread. Dropping it ends the wait.
+pub struct McpAppCall {
+    pub done: async_channel::Receiver<McpAppDone>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for McpAppCall {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+/// `text` with what could hide or reorder it written out.
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' => c.to_string(),
+            c if c.is_control()
+                || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}' | '\u{feff}') =>
+            {
+                c.escape_unicode().to_string()
+            }
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 fn answered(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
@@ -554,12 +590,17 @@ impl Engine {
                 match tool {
                     Some(tool) if tool.app && tool.read_only => Run(request),
                     Some(tool) if tool.app => {
-                        let arguments: String =
-                            params["arguments"].to_string().chars().take(2000).collect();
-                        Ask(
-                            format!("Allow {} to run {name}?\n{arguments}", app.server),
-                            request,
-                        )
+                        // All of it is shown, or the call is not made.
+                        let arguments = &params["arguments"];
+                        if arguments.to_string().len() > MAX_TEXT {
+                            return refuse(
+                                "The arguments are over 16 KiB, too long to show before the \
+                                 call, so it was not made.",
+                            );
+                        }
+                        let arguments = serde_json::to_string_pretty(arguments).unwrap_or_default();
+                        let question = format!("Allow {} to run {name}?\n{arguments}", app.server);
+                        Ask(visible(&question), request)
                     }
                     _ => refuse("This tool is not available to the app."),
                 }
@@ -585,7 +626,7 @@ impl Engine {
             "ui/message" => {
                 match text_of(&params["content"]).filter(|text| !text.trim().is_empty()) {
                     Some(text) => Ask(
-                        format!("Send this message from {}?\n{text}", app.server),
+                        visible(&format!("Send this message from {}?\n{text}", app.server)),
                         request,
                     ),
                     None => refuse("A message is text of at most 16 KiB."),
@@ -595,7 +636,7 @@ impl Engine {
                 Some(files) => {
                     let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
                     Ask(
-                        format!("Save {} from {}?", names.join(", "), app.server),
+                        visible(&format!("Save {} from {}?", names.join(", "), app.server)),
                         request,
                     )
                 }
@@ -607,8 +648,56 @@ impl Engine {
     }
 
     /// Runs a request of the app of `item` the user allowed, or one that needs
-    /// no word of theirs. Blocking.
-    pub fn mcp_app_run(&self, item: &ItemId, request: &McpAppRequest) -> McpAppDone {
+    /// no word of theirs, on a thread of its own. Past the limits it is refused
+    /// at once.
+    pub fn mcp_app_start(&self, item: &ItemId, request: McpAppRequest) -> McpAppCall {
+        let (send, done) = async_channel::bounded(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let call = McpAppCall {
+            done,
+            cancelled: cancelled.clone(),
+        };
+        let taken = {
+            let mut open = lock(&self.inner.gateway.app_calls);
+            let room = open.get(item).copied().unwrap_or(0) < MAX_APP_CALLS
+                && open.values().sum::<usize>() < MAX_CALLS;
+            if room {
+                *open.entry(item.clone()).or_default() += 1;
+            }
+            room
+        };
+        if !taken {
+            let why = "Too many requests of apps are open; try again when one ends.";
+            let _ = send.try_send(McpAppDone {
+                reply: failed(&request.id, why),
+                open: None,
+                message: None,
+            });
+            return call;
+        }
+        let (engine, item) = (self.clone(), item.clone());
+        std::thread::spawn(move || {
+            let result = engine.mcp_app_run(&item, &request, &cancelled);
+            {
+                let mut open = lock(&engine.inner.gateway.app_calls);
+                if let Some(count) = open.get_mut(&item) {
+                    *count -= 1;
+                    if *count == 0 {
+                        open.remove(&item);
+                    }
+                }
+            }
+            let _ = send.try_send(result);
+        });
+        call
+    }
+
+    fn mcp_app_run(
+        &self,
+        item: &ItemId,
+        request: &McpAppRequest,
+        cancelled: &AtomicBool,
+    ) -> McpAppDone {
         let (id, params) = (&request.id, &request.params);
         let done = |reply: Value| McpAppDone {
             reply,
@@ -618,7 +707,8 @@ impl Engine {
         match request.method.as_str() {
             "tools/call" | "resources/read" => {
                 let reply = self.mcp_app_link(item).and_then(|link| {
-                    (link.call)(json!({"method": request.method, "params": params}))
+                    let request = json!({"method": request.method, "params": params});
+                    (link.call)(request, cancelled)
                 });
                 done(match reply {
                     Some(reply) if !reply["result"].is_null() => {

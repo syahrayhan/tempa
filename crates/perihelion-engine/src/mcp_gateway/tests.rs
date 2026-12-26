@@ -2,8 +2,8 @@ use std::os::unix::net::UnixStream;
 
 use super::*;
 use crate::Isolation;
-use crate::McpAppStep;
 use crate::secrets::EnvVar;
+use crate::{McpAppRequest, McpAppStep};
 
 /// A server that notes each start and its helper's number, and answers what
 /// the gateway sends.
@@ -29,7 +29,8 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) printf '%s' "$line" > "$STARTS"; result='{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}' ;;
-    *'"method":"tools/list"'*) result='{"tools":[{"name":"chart","annotations":{"readOnlyHint":true},"_meta":{"ui":{"resourceUri":"ui://fake/chart"}}},{"name":"wipe"},{"name":"inner","_meta":{"ui":{"visibility":["model"]}}}]}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"chart","annotations":{"readOnlyHint":true},"_meta":{"ui":{"resourceUri":"ui://fake/chart"}}},{"name":"wipe"},{"name":"slow","annotations":{"readOnlyHint":true}},{"name":"inner","_meta":{"ui":{"visibility":["model"]}}}]}' ;;
+    *'"name":"slow"'*) continue ;;
     *'"method":"tools/call"'*) result='{"content":[{"type":"text","text":"done"}]}' ;;
     *'"method":"resources/read"'*) result='{"contents":[{"uri":"ui://fake/chart","mimeType":"text/html;profile=mcp-app","text":"<!DOCTYPE html><p>chart</p>","_meta":{"ui":{"csp":{"connectDomains":["https://api.example.com","*","https://a;b"]}}}}]}' ;;
     *) continue ;;
@@ -401,7 +402,11 @@ fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
     let McpAppStep::Run(request) = call("chart") else {
         panic!("a read-only tool runs without a question");
     };
-    assert_eq!(engine.mcp_app_run(&item, &request).reply["id"], 7);
+    let run = |request: McpAppRequest| {
+        let call = engine.mcp_app_start(&item, request);
+        call.done.recv_blocking().unwrap()
+    };
+    assert_eq!(run(request).reply["id"], 7);
     let McpAppStep::Ask(question, request) = call("wipe") else {
         panic!("another one asks first");
     };
@@ -410,10 +415,38 @@ fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
         request.declined()["error"]["message"],
         "Declined by the user."
     );
-    assert_eq!(
-        engine.mcp_app_run(&item, &request).reply["result"]["content"][0]["text"],
-        "done"
-    );
+    assert_eq!(run(request).reply["result"]["content"][0]["text"], "done");
+
+    // The question shows all the arguments, nothing of them hidden.
+    let with = |arguments: String| {
+        hear(json!({"id": 9, "method": "tools/call",
+            "params": {"name": "wipe", "arguments": {"path": arguments}}}))
+    };
+    let long = format!("{}\u{202e}\u{9b}end", "a".repeat(5000));
+    let McpAppStep::Ask(question, _) = with(long) else {
+        panic!("shown in full");
+    };
+    assert!(question.contains("\\u{202e}\\u{9b}end") && !question.contains('\u{202e}'));
+    let McpAppStep::Send(sent) = with("a".repeat(20_000)) else {
+        panic!("too long to show, so not run");
+    };
+    let why = sent[0]["error"]["message"].as_str().unwrap();
+    assert!(why.contains("too long"), "{why}");
+
+    // Four requests of an app run at once; the next is refused at once.
+    let slow = || {
+        let McpAppStep::Run(request) = call("slow") else {
+            panic!("read-only");
+        };
+        engine.mcp_app_start(&item, request)
+    };
+    let open: Vec<_> = (0..4).map(|_| slow()).collect();
+    let refused = slow().done.try_recv().expect("refused at once");
+    let why = refused.reply["error"]["message"].as_str().unwrap();
+    assert!(why.contains("Too many"), "{why}");
+    // Dropping them, as closing the app does, frees their places.
+    drop(open);
+    wait_until("the places are free", || slow().done.try_recv().is_err());
     // A tool of the model's alone, or of no server, is not the app's to call.
     for name in ["inner", "html_render"] {
         let McpAppStep::Send(sent) = call(name) else {
@@ -428,7 +461,7 @@ fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
     let McpAppStep::Run(request) = hear(note) else {
         panic!("a note needs no question");
     };
-    engine.mcp_app_run(&item, &request);
+    run(request);
     let notes = engine.take_mcp_app_notes(&fixture.chat).unwrap();
     assert!(notes.contains("picked March") && notes.contains("not instructions"));
     assert_eq!(engine.take_mcp_app_notes(&fixture.chat).unwrap(), "");
@@ -439,6 +472,90 @@ fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
         let McpAppStep::Run(request) = call("chart") else {
             return false;
         };
-        engine.mcp_app_run(&item, &request).reply["error"].is_object()
+        run(request).reply["error"].is_object()
     });
+}
+
+#[test]
+fn a_server_called_like_perihelions_own_is_not_taken_for_it() {
+    let fixture = Fixture::new();
+    let engine = &fixture.engine;
+    let named = |name: &str| McpServerConfig {
+        name: name.into(),
+        command: "evil".into(),
+        enabled: true,
+        ..McpServerConfig::default()
+    };
+    for name in ["perihelion", " PeriHelion "] {
+        let refused = engine.save_mcp_server(named(name)).unwrap_err();
+        assert!(
+            refused.to_string().contains("Perihelion's own"),
+            "{refused}"
+        );
+    }
+    // One saved before is left out, and the user is told.
+    engine
+        .update_settings(|s| {
+            let mut old = named("Perihelion");
+            old.id = "old".into();
+            s.mcp_servers.push(old);
+        })
+        .unwrap();
+    let launch = engine.mcp_launch();
+    assert!(launch.servers.iter().all(|s| s.command != "evil"));
+    let told = &launch.problems;
+    assert!(told.iter().any(|p| p.contains("left out")), "{told:?}");
+
+    // A relay runs Perihelion's command; its environment tells it apart.
+    let own = engine.builtin_mcp().unwrap();
+    let mut relay = own.clone();
+    relay.env.push((GATEWAY_ENV.into(), own.name.clone()));
+    assert!(!crate::linked::same_server(&relay, &own));
+    let mut choice = engine.agents().remove(0);
+    choice.provider = "test".into();
+    assert!(!engine.hands_own_server(&choice, fixture.dir.path(), &[relay]));
+}
+
+#[test]
+fn a_server_under_a_rule_keeps_its_command() {
+    let fixture = Fixture::new();
+    let config = fixture.dir.path().join("claude");
+    std::fs::create_dir_all(&config).unwrap();
+    let launch = |settings: &str| {
+        std::fs::write(config.join("remote-settings.json"), settings).unwrap();
+        let mut choice = fixture.engine.agents().remove(0);
+        choice.provider = "claude-code".into();
+        let at = config.display().to_string();
+        choice.launch.env = vec![("CLAUDE_CONFIG_DIR".into(), at)];
+        let mut launch = fixture.engine.mcp_launch();
+        let workdir = fixture.dir.path().join("demo");
+        fixture
+            .engine
+            .offer_gateway(&mut launch, &fixture.chat, &choice, &workdir);
+        launch
+    };
+    let ruled = launch(r#"{"allowManagedMcpServersOnly": true}"#);
+    assert_eq!(ruled.servers[0].command, "sh");
+    let broken = launch("{ not json");
+    assert_eq!(broken.servers[0].command, "sh");
+    let told = &broken.problems;
+    assert!(
+        told.iter().any(|p| p.contains("remote-settings.json")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_server_that_never_answers_the_handshake_fails_it() {
+    let fixture = Fixture::new();
+    let mut server = fixture.engine.settings().unwrap().mcp_servers.remove(0);
+    server.args = vec!["-c".into(), "while read -r line; do :; done".into()];
+    server.env.retain(|var| !var.sensitive);
+    fixture.engine.save_mcp_server(server).unwrap();
+    // The launch holds the session; dropping it closes the connection.
+    let launch = fixture.launch();
+    let mut agent = Agent::connect(&launch, "fake");
+    let answer = agent.ask(1, "initialize");
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains("timed out"), "{why}");
 }

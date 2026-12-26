@@ -8,12 +8,31 @@ use super::*;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use perihelion_engine::{McpApp, McpAppRequest, McpAppStep, mcp_app_of};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The scripts that post `messages` to the app in its page.
 pub(super) fn scripts(messages: &[serde_json::Value]) -> impl Iterator<Item = String> {
     messages
         .iter()
         .map(|message| format!("window.perihelion?.({message})"))
+}
+
+/// Reads a message as the app sent it, off the UI thread: it can be large.
+pub(super) async fn read(
+    engine: &Engine,
+    item: &ItemId,
+    app: &McpApp,
+    message: String,
+    dark: bool,
+    full: bool,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Option<McpAppStep> {
+    let (engine, item, app) = (engine.clone(), item.clone(), app.clone());
+    cx.background_spawn(async move {
+        let message: serde_json::Value = serde_json::from_str(&message).ok()?;
+        Some(engine.mcp_app_hear(&item, &app, &message["message"], dark, full))
+    })
+    .await
 }
 
 /// A request waiting for the user, and since when.
@@ -41,17 +60,15 @@ impl Workspace {
         }
     }
 
-    /// A message of the app running full screen.
-    pub(super) fn hear_app(
+    /// What a message of the app running full screen came to.
+    pub(super) fn apply_app_step(
         &mut self,
         item: &ItemId,
-        message: serde_json::Value,
+        step: McpAppStep,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(app) = self.app_of(item) else { return };
-        let dark = cx.theme().is_dark();
-        match self.engine.mcp_app_hear(item, &app, &message, dark, true) {
+        match step {
             McpAppStep::Nothing | McpAppStep::Height(_) => {}
             McpAppStep::Send(messages) => {
                 for message in messages {
@@ -78,6 +95,7 @@ impl Workspace {
         }
     }
 
+    /// Runs it for the app full screen, which ends the wait when it closes.
     fn run_app_request(
         &mut self,
         item: ItemId,
@@ -85,13 +103,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let engine = self.engine.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let id = item.clone();
-            let done = cx
-                .background_spawn(async move { engine.mcp_app_run(&id, &request) })
-                .await;
+        static NUMBERS: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBERS.fetch_add(1, Ordering::Relaxed);
+        let call = self.engine.mcp_app_start(&item, request);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(done) = call.done.recv().await else {
+                return;
+            };
             let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(full) = &mut this.visuals.full {
+                    full.calls.remove(&number);
+                }
                 if let Some(address) = done.open
                     && let Err(why) = crate::links::open_url(&address, cx)
                 {
@@ -103,8 +125,10 @@ impl Workspace {
                     this.send_app_message(text, window, cx);
                 }
             });
-        })
-        .detach();
+        });
+        if let Some(full) = &mut self.visuals.full {
+            full.calls.insert(number, task);
+        }
     }
 
     /// The user allowed it: sent now, or after the running turn.

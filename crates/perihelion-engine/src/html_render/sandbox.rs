@@ -145,8 +145,9 @@ pub enum PageEvent {
     /// The user clicked a web link; ask before opening it.
     Link(String),
     Escape,
-    /// What the MCP app in the page's frame says.
-    App(Value),
+    /// A message of the MCP app in the page's frame, still as sent: it can be
+    /// large, so it is read off the UI thread.
+    App(String),
 }
 
 /// Room for a `ui/download-file` of an app at its limit.
@@ -155,8 +156,10 @@ const MAX_APP_MESSAGE: usize = 36 * 1024 * 1024;
 /// Reads a message of the page. It is the page's word only, so it is held to
 /// sizes and addresses that make sense.
 pub fn page_event(message: &str) -> Option<PageEvent> {
-    let app = message.starts_with("{\"kind\":\"app\"");
-    if message.len() > if app { MAX_APP_MESSAGE } else { 4096 } {
+    if message.starts_with("{\"kind\":\"app\"") {
+        return (message.len() <= MAX_APP_MESSAGE).then(|| PageEvent::App(message.to_owned()));
+    }
+    if message.len() > 4096 {
         return None;
     }
     let message: Value = serde_json::from_str(message).ok()?;
@@ -168,7 +171,6 @@ pub fn page_event(message: &str) -> Option<PageEvent> {
         "ready" => height().map(PageEvent::Ready),
         "size" => height().map(PageEvent::Size),
         "escape" => Some(PageEvent::Escape),
-        "app" => Some(PageEvent::App(message["message"].clone())),
         "link" => {
             let url = message["url"].as_str()?;
             let web = url.starts_with("https://") || url.starts_with("http://");

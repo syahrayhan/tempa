@@ -21,7 +21,7 @@ use crate::mcp_oauth::{curl, curl_config, destination, read_head};
 
 /// The longest one call may take.
 const CALL_LIMIT: Duration = Duration::from_secs(600);
-/// Calls one agent may have open at once; more wait their turn.
+/// Calls one agent may have open at once; more are refused.
 const MAX_OPEN: usize = 8;
 
 struct Remote {
@@ -89,23 +89,33 @@ pub(super) fn serve(
                 continue;
             }
             open.retain(|call| !call.is_finished());
+            // Never waited for here: a cancel and the agent's end must be read.
             if open.len() >= MAX_OPEN {
-                let _ = open.remove(0).join();
+                let name = &remote.route.config.name;
+                let why = format!("Too many calls to {name} are open; try again when one ends.");
+                remote.error(&message["id"], &why);
+                continue;
             }
             let remote = &remote;
             open.push(scope.spawn(move || remote.serve_call(&message)));
         }
         remote.gone.store(true, Ordering::SeqCst);
-        #[cfg(unix)]
         for pid in lock(&remote.running).iter() {
-            if let Some(pid) = i32::try_from(*pid)
-                .ok()
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-            }
+            kill(*pid);
         }
     });
+}
+
+fn kill(pid: u32) {
+    #[cfg(unix)]
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 enum Outcome {
@@ -139,7 +149,7 @@ impl Remote {
         let remote = Arc::downgrade(self);
         let link = apps::Link {
             tools: self.tools.clone(),
-            call: Box::new(move |mut request| {
+            call: Box::new(move |mut request, cancelled| {
                 let remote = remote.upgrade()?;
                 if remote.gone.load(Ordering::SeqCst)
                     || !remote.engine.still_allowed(&remote.chat, &remote.route)
@@ -151,7 +161,7 @@ impl Remote {
                 request["jsonrpc"] = json!("2.0");
                 request["id"] = json!(format!("perihelion:app:{number}"));
                 let kept = Mutex::new(None);
-                remote.post(&request, false, Some(&kept));
+                remote.post_until(&request, false, Some(&kept), Some(cancelled));
                 lock(&kept).take()
             }),
         };
@@ -172,6 +182,17 @@ impl Remote {
     /// Sends `message`, passes the answers on when `deliver`, and leaves the
     /// answer to it in `kept`.
     fn post(&self, message: &Value, deliver: bool, kept: Option<&Kept>) {
+        self.post_until(message, deliver, kept, None);
+    }
+
+    /// [`Remote::post`], given up once `cancelled` is set.
+    fn post_until(
+        &self,
+        message: &Value,
+        deliver: bool,
+        kept: Option<&Kept>,
+        cancelled: Option<&AtomicBool>,
+    ) {
         let name = &self.route.config.name;
         let request = message.get("id").is_some() && message["method"].is_string();
         if message["method"] == "initialize" {
@@ -210,7 +231,7 @@ impl Remote {
                 Some(hello) if message["method"] == "initialize" => hello,
                 _ => message.clone(),
             };
-            let failed = match self.send(&message, &token, deliver, kept) {
+            let failed = match self.send(&message, &token, deliver, kept, cancelled) {
                 Outcome::Done => return,
                 Outcome::Refused(used) if refused.is_none() => {
                     refused = Some(used);
@@ -241,7 +262,14 @@ impl Remote {
         }
     }
 
-    fn send(&self, message: &Value, token: &str, deliver: bool, kept: Option<&Kept>) -> Outcome {
+    fn send(
+        &self,
+        message: &Value,
+        token: &str,
+        deliver: bool,
+        kept: Option<&Kept>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Outcome {
         let name = &self.route.config.name;
         let unreached = || Outcome::Failed("The MCP server couldn't be reached.".into());
         // Checked before every request, as the address may have been typed by hand.
@@ -286,13 +314,31 @@ impl Remote {
             .stdin
             .take()
             .is_some_and(|mut stdin| stdin.write_all(config.as_bytes()).is_ok());
-        let outcome = match child.stdout.take().filter(|_| written) {
-            Some(stdout) => {
-                let session = session.is_some();
-                self.answers(message, token, session, deliver, kept, stdout)
+        let (pid, stdout) = (child.id(), child.stdout.take().filter(|_| written));
+        let done = AtomicBool::new(false);
+        let outcome = std::thread::scope(|scope| {
+            if let Some(cancelled) = cancelled {
+                let done = &done;
+                // Reading blocks, so a cancel ends the process from beside it.
+                scope.spawn(move || {
+                    while !done.load(Ordering::SeqCst) {
+                        if cancelled.load(Ordering::SeqCst) {
+                            return kill(pid);
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                });
             }
-            None => unreached(),
-        };
+            let outcome = match stdout {
+                Some(stdout) => {
+                    let session = session.is_some();
+                    self.answers(message, token, session, deliver, kept, stdout)
+                }
+                None => unreached(),
+            };
+            done.store(true, Ordering::SeqCst);
+            outcome
+        });
         // An event stream can stay open after its answer.
         let _ = child.kill();
         let _ = child.wait();

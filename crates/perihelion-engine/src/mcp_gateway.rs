@@ -31,7 +31,7 @@ pub(crate) const GATEWAY_ENV: &str = "PERIHELION_GATEWAY";
 /// Longest JSON-RPC line either side may send.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// How long a server gets to answer its handshake.
-const START_LIMIT: Duration = Duration::from_secs(30);
+const START_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 /// How long an app waits for the server's answer.
 const APP_LIMIT: Duration = Duration::from_secs(120);
 /// How often a connection looks at its server and the settings.
@@ -69,6 +69,8 @@ pub(crate) struct Running {
     said: Mutex<HashSet<(String, String)>>,
     /// The connections the apps shown in this run of Perihelion call through.
     apps: Mutex<HashMap<ItemId, Arc<apps::Link>>>,
+    /// Requests of apps running now, by app.
+    app_calls: Mutex<HashMap<ItemId, usize>>,
     closed: std::sync::atomic::AtomicBool,
 }
 
@@ -82,8 +84,9 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Ends the server `pid` and everything it started. `started` is checked before
-/// each signal, so a number that now means another process is left alone.
+/// Ends the server `pid` and everything it started. `pid` is a child not yet
+/// waited for, so its number and group mean nothing else. `started` is also
+/// checked before the signals to the processes it started.
 fn end_tree(pid: u32, started: &str) {
     signal_group(pid, Signal::Interrupt);
     let _ = perihelion_acp::processes::stop_process(pid, started);
@@ -194,7 +197,16 @@ impl Engine {
             return;
         };
         let configs = self.mcp_servers_of(&thread.project_id);
-        let keeps_commands = agent_starts_servers_itself(choice, workdir);
+        let keeps_commands = policy::agent_starts_servers_itself(choice, workdir);
+        let keeps_commands = keeps_commands.unwrap_or_else(|file| {
+            let why = format!(
+                "The agent starts its MCP servers itself: Perihelion couldn't read {}.",
+                file.display()
+            );
+            log::warn!("{why}");
+            launch.problems.push(why);
+            true
+        });
         let mut session = None;
         for server in launch.servers.iter_mut().filter(|server| theirs(server)) {
             let Some(config) = configs.iter().find(|c| c.name == server.name) else {
@@ -211,7 +223,7 @@ impl Engine {
             } else if server.sse || has_own_key {
                 continue;
             } else if !self.mcp_signed_in(config) {
-                self.look_for_sign_in(chat, config);
+                self.look_for_sign_in(chat, config, server.headers.clone());
                 continue;
             }
             if session.is_none() {
@@ -256,10 +268,15 @@ impl Engine {
 
     /// Asks a URL server, off this thread, whether it wants a sign-in, and
     /// says so in the chat.
-    fn look_for_sign_in(&self, chat: &ThreadId, server: &McpServerConfig) {
+    fn look_for_sign_in(
+        &self,
+        chat: &ThreadId,
+        server: &McpServerConfig,
+        headers: Vec<(String, String)>,
+    ) {
         let (engine, chat, server) = (self.clone(), chat.clone(), server.clone());
         std::thread::spawn(move || {
-            if engine.mcp_needs_sign_in(&server) {
+            if engine.mcp_needs_sign_in(&server, &headers) {
                 engine.announce_mcp_sign_in(&chat, &server.name);
             }
         });
@@ -308,61 +325,6 @@ impl Engine {
                 .any(|server| server.enabled && *server == route.config)
         })
     }
-}
-
-/// Whether an administrator's rules match servers by their command, which the
-/// relay would change.
-fn agent_starts_servers_itself(choice: &AgentChoice, workdir: &Path) -> bool {
-    let var = |name: &str| {
-        choice
-            .launch
-            .env
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| PathBuf::from(value))
-            .or_else(|| std::env::var_os(name).map(PathBuf::from))
-    };
-    match choice.provider.as_str() {
-        "claude-code" => {
-            let managed = Path::new(if cfg!(target_os = "macos") {
-                "/Library/Application Support/ClaudeCode"
-            } else {
-                "/etc/claude-code"
-            });
-            let home = var("CLAUDE_CONFIG_DIR")
-                .or_else(|| std::env::home_dir().map(|home| home.join(".claude")));
-            managed.join("managed-mcp.json").exists()
-                || [
-                    Some(managed.join("managed-settings.json")),
-                    home.map(|home| home.join("settings.json")),
-                    Some(workdir.join(".claude/settings.json")),
-                    Some(workdir.join(".claude/settings.local.json")),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|file| names_mcp_rules(&file))
-        }
-        "codex" => [
-            "/etc/codex/managed_config.toml",
-            "/etc/codex/requirements.toml",
-        ]
-        .iter()
-        .any(|file| Path::new(file).exists()),
-        _ => false,
-    }
-}
-
-fn names_mcp_rules(file: &Path) -> bool {
-    let small = std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() <= MAX_LINE);
-    small
-        && std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .is_some_and(|settings| {
-                ["allowedMcpServers", "deniedMcpServers", "managedMcpServers"]
-                    .iter()
-                    .any(|key| settings.get(key).is_some())
-            })
 }
 
 /// The relay, when this `mcp-server` process was handed to an agent in place
@@ -666,6 +628,8 @@ struct Connection {
     pages: HashMap<String, apps::Call>,
     /// Numbers the requests Perihelion itself sends.
     own: u64,
+    /// When the server must have answered the agent's `initialize`.
+    handshake_by: Option<Instant>,
 }
 
 const INIT: &str = "perihelion:init";
@@ -743,6 +707,7 @@ pub(crate) fn serve(
         host: HashMap::new(),
         pages: HashMap::new(),
         own: 0,
+        handshake_by: None,
     };
     if let Some(list) = connection.catalog.pages.get("tools/list") {
         apps::learn(&connection.tools, &list["result"]);
@@ -779,6 +744,12 @@ impl Connection {
             if looked.elapsed() >= TICK * 4 {
                 looked = Instant::now();
                 self.check();
+                if self.handshake_by.is_some_and(|by| Instant::now() >= by) {
+                    self.failed = true;
+                    self.catalog.forget();
+                    self.fail_asked(FAILED);
+                    self.stop();
+                }
                 // A helper can hold the output open after the server left.
                 if self
                     .server
@@ -810,6 +781,7 @@ impl Connection {
         // The apps' requests end with the process that got them.
         self.host.clear();
         self.pages.clear();
+        self.handshake_by = None;
         let Some(mut server) = self.server.take() else {
             return;
         };
@@ -883,10 +855,18 @@ impl Connection {
         let events = self.events.clone();
         let link = apps::Link {
             tools: self.tools.clone(),
-            call: Box::new(move |request| {
+            call: Box::new(move |request, cancelled| {
                 let (reply, answer) = sync_channel(1);
                 events.send(Event::Host(request, reply)).ok()?;
-                answer.recv_timeout(APP_LIMIT).ok()
+                let deadline = Instant::now() + APP_LIMIT;
+                while !cancelled.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    match answer.recv_timeout(TICK / 5) {
+                        Ok(reply) => return Some(reply),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None
             }),
         };
         self.engine
@@ -921,6 +901,7 @@ impl Connection {
                         if self.server.is_none() && !self.spawn() {
                             return self.error(&id, FAILED);
                         }
+                        self.handshake_by = Some(Instant::now() + START_LIMIT);
                         self.forward(message);
                     }
                 }
@@ -970,6 +951,9 @@ impl Connection {
                 return;
             };
             let method = request["method"].as_str().unwrap_or("").to_owned();
+            if method == "initialize" {
+                self.handshake_by = None;
+            }
             if method == "initialize" && message["result"].is_object() {
                 self.catalog.handshake = Some(message["result"].clone());
             }
@@ -1133,6 +1117,7 @@ impl Connection {
 }
 
 pub(crate) mod apps;
+mod policy;
 mod remote;
 #[cfg(all(test, unix))]
 mod tests;

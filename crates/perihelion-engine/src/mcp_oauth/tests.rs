@@ -203,7 +203,7 @@ fn a_sign_in_keeps_the_tokens_in_the_secret_store_only_and_renews_them() {
     let (dir, engine) = engine();
     engine.save_mcp_server(fake.server()).unwrap();
     let server = engine.settings().unwrap().mcp_servers.remove(0);
-    assert!(engine.mcp_needs_sign_in(&server));
+    assert!(engine.mcp_needs_sign_in(&server, &[]));
     assert!(!engine.mcp_signed_in(&server));
 
     engine.dismiss_mcp_sign_in("docs").unwrap();
@@ -466,7 +466,12 @@ fn a_signed_in_server_is_reached_with_a_token_the_agent_never_holds() {
         panic!("a read-only tool runs without a question");
     };
     assert_eq!(
-        engine.mcp_app_run(&item, &request).reply["result"]["content"][0]["text"],
+        engine
+            .mcp_app_start(&item, request)
+            .done
+            .recv_blocking()
+            .unwrap()
+            .reply["result"]["content"][0]["text"],
         "found"
     );
 

@@ -97,6 +97,16 @@ fn expand(
     Ok(out)
 }
 
+/// Perihelion's own server is told apart by its name in approvals and in the
+/// tools an agent lists, so no server of the user's takes it, in any letters.
+fn is_reserved_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(crate::MCP_SERVER_NAME)
+}
+
+fn reserved(name: &str) -> String {
+    format!("The name {name} is Perihelion's own. Rename the server.")
+}
+
 /// The saved server that saving one called `name` replaces.
 pub fn replaced_by<'a>(
     servers: &'a [McpServerConfig],
@@ -210,6 +220,9 @@ impl Engine {
         server.url = server.url.trim().to_owned();
         if server.name.is_empty() {
             return Err(Error::Invalid("Enter a server name.".into()));
+        }
+        if is_reserved_name(&server.name) {
+            return Err(Error::Invalid(reserved(&server.name)));
         }
         if server.url.is_empty() {
             if server.command.is_empty() {
@@ -466,9 +479,19 @@ impl Engine {
                 .cloned()
                 .collect(),
         };
+        // One saved before the name was reserved.
+        for server in servers
+            .iter()
+            .filter(|m| m.enabled && is_reserved_name(&m.name))
+        {
+            let why = reserved(&server.name);
+            launch
+                .problems
+                .push(format!("MCP server {} was left out: {why}", server.name));
+        }
         let loaded: Vec<_> = servers
             .iter()
-            .filter(|m| m.enabled)
+            .filter(|m| m.enabled && !is_reserved_name(&m.name))
             .map(|server| (&server.name, self.mcp_spec(server)))
             .collect();
         // Reading the login shell below can be slow.

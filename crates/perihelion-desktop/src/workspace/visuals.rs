@@ -112,6 +112,8 @@ pub(super) struct FullScreen {
     title: SharedString,
     /// `None` until the page is read, and once it is stopped.
     pub(super) page: Option<FullPage>,
+    /// The requests of the page's app running now; closing ends them.
+    pub(super) calls: HashMap<u64, Task<()>>,
     /// A request of the page's app, waiting for the user.
     pub(super) ask: Option<mcp_apps::AppAsk>,
     /// A link the page asked to open, waiting for the user, and since when.
@@ -281,18 +283,18 @@ mod native {
         engine: &Engine,
         item: &ItemId,
         app: &McpApp,
-        message: serde_json::Value,
+        message: String,
         dark: bool,
         page: &wry::WebView,
         cx: &mut gpui_kit::AsyncWindowContext,
     ) -> Option<u32> {
-        let messages = match engine.mcp_app_hear(item, app, &message, dark, false) {
+        let messages = match mcp_apps::read(engine, item, app, message, dark, false, cx).await? {
             McpAppStep::Send(messages) => messages,
             McpAppStep::Ask(_, request) => vec![request.declined()],
             McpAppStep::Run(request) => {
-                let (engine, item) = (engine.clone(), item.clone());
-                let run = cx.background_spawn(async move { engine.mcp_app_run(&item, &request) });
-                vec![timeout(LIMIT, run, cx).await?.reply]
+                // Given up on time out, as the call is dropped.
+                let call = engine.mcp_app_start(item, request);
+                vec![timeout(LIMIT, call.done.recv(), cx).await?.ok()?.reply]
             }
             McpAppStep::Height(height) => return Some(height),
             McpAppStep::Nothing | McpAppStep::Close => return None,
@@ -412,7 +414,7 @@ mod native {
         item: ItemId,
         css: String,
         dark: bool,
-        app: bool,
+        app: Option<McpApp>,
         cx: &mut gpui_kit::AsyncWindowContext,
     ) {
         let stop = |why: &'static str, cx: &mut gpui_kit::AsyncWindowContext| {
@@ -428,7 +430,7 @@ mod native {
                 }
             });
         };
-        let document = match document(engine, item.clone(), css, app, cx).await {
+        let document = match document(engine.clone(), item.clone(), css, app.is_some(), cx).await {
             Ok(document) => document,
             Err(why) => return stop(why, cx),
         };
@@ -474,9 +476,15 @@ mod native {
                             return;
                         }
                         PageEvent::App(message) => {
-                            let _ = workspace.update_in(cx, |this, window, cx| {
-                                this.hear_app(&item, message, window, cx)
-                            });
+                            let Some(app) = &app else { continue };
+                            // One at a time, so they stay in order.
+                            let step =
+                                mcp_apps::read(&engine, &item, app, message, dark, true, cx).await;
+                            if let Some(step) = step {
+                                let _ = workspace.update_in(cx, |this, window, cx| {
+                                    this.apply_app_step(&item, step, window, cx)
+                                });
+                            }
                         }
                         PageEvent::Ready(_) | PageEvent::Size(_) => {}
                     }
@@ -524,7 +532,7 @@ mod native {
         _: ItemId,
         _: String,
         _: bool,
-        _: bool,
+        _: Option<McpApp>,
         cx: &mut gpui_kit::AsyncWindowContext,
     ) {
         let _ = workspace.update(cx, |this, cx| {
@@ -805,7 +813,7 @@ impl Workspace {
         let before = window.focused(cx);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let app = self.app_of(&item).is_some();
+        let app = self.app_of(&item);
         let run = cx.spawn_in(window, {
             let item = item.clone();
             async move |this, cx| native::run(this, engine, item, css, dark, app, cx).await
@@ -815,6 +823,7 @@ impl Workspace {
             item,
             title,
             page: None,
+            calls: HashMap::new(),
             ask: None,
             link: None,
             stopped: None,
@@ -1235,6 +1244,7 @@ mod tests {
             item: ItemId::generate(),
             title: "Page".into(),
             page: None,
+            calls: HashMap::new(),
             ask: None,
             link: None,
             stopped: None,
@@ -1350,7 +1360,11 @@ mod tests {
         let hear = |cx: &mut TestAppContext, message: serde_json::Value| {
             cx.update_window(window, |_, window, app| {
                 owner.update(app, |view, cx| {
-                    view.hear_app(&app_item, message, window, cx)
+                    let app = view.app_of(&app_item).unwrap();
+                    let step = view
+                        .engine
+                        .mcp_app_hear(&app_item, &app, &message, false, true);
+                    view.apply_app_step(&app_item, step, window, cx)
                 });
                 window.render_frame(app);
             })
