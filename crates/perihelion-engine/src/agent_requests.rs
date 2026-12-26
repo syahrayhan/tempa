@@ -12,6 +12,7 @@ use perihelion_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::delegation::stop_lock;
 use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::settings::RuntimeMode;
@@ -204,6 +205,8 @@ impl Engine {
 
     /// Takes `request` off the queue; false when another process took it.
     pub fn claim_agent_request(&self, request: &AgentRequest) -> Result<bool> {
+        // One step: a stop finds the request queued or claimed, never neither.
+        let _stops = stop_lock();
         let taken = self.inner.store.delete_setting(&request.key)?;
         if taken {
             self.inner
@@ -215,6 +218,7 @@ impl Engine {
 
     /// Puts back a request whose turn couldn't start.
     pub fn requeue_agent_request(&self, request: &AgentRequest) -> Result<()> {
+        let _stops = stop_lock();
         let cancelled = self
             .inner
             .store
@@ -405,7 +409,8 @@ impl Engine {
         text: &str,
         caller: &ThreadId,
     ) -> Result<()> {
-        if !self.claim_agent_request(&request)? {
+        let _stops = stop_lock();
+        if !self.inner.store.delete_setting(&request.key)? {
             return Err(Error::Invalid(
                 "The queued message was not found.".to_owned(),
             ));
@@ -533,5 +538,36 @@ impl Engine {
             reply,
             failed: run.status != perihelion_core::RunStatus::Completed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queued_request_does_not_change_hands_while_a_stop_runs() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let mut request: AgentRequest =
+            serde_json::from_str(r#"{"thread_id":"c","text":"go","created_at":1}"#).unwrap();
+        request.key = format!("{REQUEST_PREFIX}1");
+        engine.save_agent_request(&request).unwrap();
+        let caller = ThreadId::from("p".to_owned());
+
+        let stop = stop_lock();
+        std::thread::scope(|scope| {
+            let claimed = scope.spawn(|| engine.claim_agent_request(&request));
+            let edited = scope.spawn(|| {
+                engine
+                    .edit_agent_request(request.clone(), "other", &caller)
+                    .is_ok()
+            });
+            let back = scope.spawn(|| engine.requeue_agent_request(&request));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(engine.pending_agent_requests().unwrap(), [request.clone()]);
+            assert!(!claimed.is_finished() && !edited.is_finished() && !back.is_finished());
+            drop(stop);
+        });
     }
 }
