@@ -408,4 +408,16 @@ fn the_screen_s_words_find_their_place_in_what_is_read() {
     for cut in ["est, and ship", "rest, an", "est, a", "es"] {
         assert_eq!(from(cut, None), rest, "{cut}");
     }
+    // Whole words win from an earlier word that only has them in it.
+    let text = "The report says this port is 80. She said no. Then he said yes, it calls a helper.";
+    let from = |passage| spoken_offset(text, passage, None).map(|at| &text[at..]);
+    for whole in ["port", "is", "he said", "he said yes"] {
+        let at = text
+            .find(&format!(" {whole} "))
+            .or(text.find(&format!(" {whole},")));
+        assert_eq!(from(whole), at.map(|at| &text[at + 1..]), "{whole}");
+    }
+    // Code that is not read, though the prose has its letters.
+    assert_eq!(from("ls -a"), None);
+    assert_eq!(from("-epor"), None);
 }

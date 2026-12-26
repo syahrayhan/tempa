@@ -65,8 +65,7 @@ impl Engine {
     }
 
     pub fn fresh_session_armed(&self, thread_id: &ThreadId) -> bool {
-        let mut known = self.fresh_armed();
-        if let Some(armed) = known.get(thread_id) {
+        if let Some(armed) = self.fresh_armed().get(thread_id) {
             return *armed;
         }
         // One that can't be read now is asked for again.
@@ -74,8 +73,8 @@ impl Engine {
             return false;
         };
         let armed = armed.as_deref() == Some("1");
-        known.insert(thread_id.clone(), armed);
-        armed
+        // One set since then is the newer one.
+        *(self.fresh_armed().entry(thread_id.clone())).or_insert(armed)
     }
 
     /// Makes every session of `thread_id` forget its native session, so none is resumed.
