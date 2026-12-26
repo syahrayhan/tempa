@@ -741,6 +741,7 @@ pub struct Workspace {
     unseen_saved: HashSet<ThreadId>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
+    idle_compaction: idle_compaction::IdleCompactions,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
     /// Chats whose title is being written again.
@@ -864,6 +865,7 @@ mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
+mod idle_compaction;
 mod settle_sweep;
 pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
@@ -979,6 +981,7 @@ mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
 mod toasts;
+mod tool_pruning;
 mod transcript;
 mod triage;
 mod turn;
@@ -1447,6 +1450,7 @@ impl Workspace {
             unseen_saved: unseen.clone(),
             unseen,
             queue: queue::FollowUpQueue::default(),
+            idle_compaction: Default::default(),
             renaming_thread: None,
             regenerating_titles: HashSet::new(),
             renaming_in_header: false,
@@ -1510,6 +1514,7 @@ impl Workspace {
         this.start_agent_requests(window, cx);
         this.start_ship_watch(window, cx);
         this.start_task_clock(window, cx);
+        this.start_idle_compaction_clock(window, cx);
         this.start_browser_watch(window, cx);
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);

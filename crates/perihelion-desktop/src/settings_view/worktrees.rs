@@ -51,7 +51,7 @@ impl SettingsView {
         } else {
             chosen
         };
-        let mut rows = vec![
+        let rows = vec![
             setting_row(
                 look,
                 "Worktree location",
@@ -65,17 +65,6 @@ impl SettingsView {
                 submodules,
             ),
         ];
-        if cfg!(target_os = "macos") {
-            rows.push(self.switch_row(
-                look,
-                "fast-worktree-checkout",
-                "Fast worktree checkout",
-                "Clone unchanged files from the project's checkout copy-on-write (APFS). Sparse checkouts and repositories with filters check out as usual.",
-                self.settings.fast_worktree_checkout,
-                |s, v| s.fast_worktree_checkout = v,
-                cx,
-            ));
-        }
         rows
     }
 

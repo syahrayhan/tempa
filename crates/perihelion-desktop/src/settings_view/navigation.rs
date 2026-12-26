@@ -466,7 +466,7 @@ impl Group {
             Self::Labs => (
                 SettingsTab::Labs,
                 "Labs",
-                "beta experimental pop out popout thread chat window",
+                "beta experimental pop out popout thread chat window sidebar folders worktree",
             ),
             Self::Licenses => (
                 SettingsTab::About,
@@ -508,7 +508,6 @@ impl Group {
             ],
             Self::Sidebar => &[
                 "Navigation entries",
-                "Group threads by project",
                 "Project order",
                 "Working section",
                 "Sidebar thread rows",
@@ -639,7 +638,11 @@ impl Group {
             ],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
-            Self::Runtime => &["Auto-compact after", "Hidden skills"],
+            Self::Runtime => &[
+                "Auto-compact after",
+                "Compact idle threads",
+                "Hidden skills",
+            ],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",
@@ -680,12 +683,7 @@ impl Group {
                 "Review guide model",
                 "Review guide instructions",
             ],
-            Self::NewWorktrees => &[
-                "Worktree location",
-                "Start from remote",
-                "Submodules",
-                "Fast worktree checkout",
-            ],
+            Self::NewWorktrees => &["Worktree location", "Start from remote", "Submodules"],
             Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
                 "Automatic worktree cleanup",
@@ -715,7 +713,14 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
-            Self::Labs => &["Thread pop-out windows"],
+            Self::Labs => &[
+                "Group threads by project",
+                "Two-line folder rows",
+                "Broadcast mode",
+                "Thread pop-out windows",
+                "Fast worktree checkout",
+                "Delete old tool calls",
+            ],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &[
@@ -761,6 +766,8 @@ impl Group {
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
             "Background activity" => "power profile balanced performance battery saver advanced",
+            "Compact idle threads" => "claude prompt cache expires tokens /compact idle",
+            "Delete old tool calls" => "database size storage disk history prune reasoning output",
             "Provider update checks" => "newer versions available codex claude",
             "Keep awake while agents work" => {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
@@ -896,7 +903,6 @@ impl Group {
             },
             Self::Sidebar => restore! {
                 hidden_navigation => "Navigation entries",
-                project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
                 sidebar_row_layout => "Sidebar thread rows",
@@ -1019,7 +1025,14 @@ impl Group {
                 show_git_actions => "Git actions",
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
-            Self::Labs => restore! { thread_popout_windows => "Thread pop-out windows" },
+            Self::Labs => restore! {
+                project_folders => "Group threads by project",
+                two_line_folder_rows => "Two-line folder rows",
+                broadcast_mode => "Broadcast mode",
+                thread_popout_windows => "Thread pop-out windows",
+                fast_worktree_checkout => "Fast worktree checkout",
+                delete_old_tool_calls => "Delete old tool calls",
+            },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
