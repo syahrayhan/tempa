@@ -373,13 +373,24 @@ impl ManagedPolicy {
             .is_some_and(|u| u.allow_nightly == Some(false))
     }
 
-    /// Whether the setting at `path` is fixed by the policy.
+    /// Whether the policy fixes the setting at `path`, or a part of it.
     pub fn locks(&self, path: &str) -> bool {
-        (path == "check_app_updates" && self.updates_off())
-            || self
-                .settings
-                .iter()
-                .any(|(set, m)| m.locked && (set == path || path.starts_with(&format!("{set}."))))
+        let within = |inner: &str, outer: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        self.locked_paths()
+            .any(|locked| within(path, locked) || within(locked, path))
+    }
+
+    /// The paths the policy fixes.
+    fn locked_paths(&self) -> impl Iterator<Item = &str> {
+        self.settings
+            .iter()
+            .filter(|(_, m)| m.locked)
+            .map(|(path, _)| path.as_str())
+            .chain(self.updates_off().then_some("check_app_updates"))
     }
 
     /// The settings the policy has a say in, and whether each is fixed.
@@ -539,14 +550,13 @@ impl Engine {
         let Some(policy) = self.managed_policy() else {
             return false;
         };
-        let (Ok(Value::Object(before)), Ok(Value::Object(after))) =
-            (serde_json::to_value(before), serde_json::to_value(after))
+        let (Ok(before), Ok(after)) = (serde_json::to_value(before), serde_json::to_value(after))
         else {
             return false;
         };
-        after
-            .iter()
-            .any(|(key, value)| before.get(key) != Some(value) && policy.locks(key))
+        policy
+            .locked_paths()
+            .any(|path| at(&before, path) != at(&after, path))
     }
 
     pub(crate) fn policy_allows_provider(&self, provider: &str) -> bool {
@@ -772,5 +782,38 @@ mod tests {
         let (_dir, path, owner) = file(policy, 0o644);
         engine.load_managed_policy(&path, owner).unwrap();
         assert_eq!(engine.new_chat_project_default(&chat).unwrap(), None);
+    }
+
+    #[test]
+    fn a_lock_on_part_of_a_setting_holds_for_the_whole_of_it() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let defaults = ProjectDefaults {
+            cleanup: Some(crate::ProjectCleanup::Custom(crate::CleanupRules {
+                worktree_on_delete: true,
+                ..crate::CleanupRules::default()
+            })),
+            ..ProjectDefaults::default()
+        };
+        engine
+            .save_project_defaults(&project.id, &defaults)
+            .unwrap();
+        assert!(engine.cleanup_enabled());
+
+        let policy = r#"{"schemaVersion":1,"organization":"x",
+            "settings":{"cleanup.worktree_on_delete":{"value":false,"locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        assert_eq!(engine.project_defaults(&project.id).unwrap().cleanup, None);
+        assert!(!engine.cleanup_enabled());
+        // The rest of the rules stay the user's.
+        let before = engine.settings().unwrap();
+        let mut after = before.clone();
+        after.cleanup.logs_after_days = Some(3);
+        assert!(!engine.policy_locks_change(&before, &after));
+        after.cleanup.worktree_on_delete = true;
+        assert!(engine.policy_locks_change(&before, &after));
     }
 }
