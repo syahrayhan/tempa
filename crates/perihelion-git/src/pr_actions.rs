@@ -38,6 +38,11 @@ pub enum PrAction {
     Approve {
         head: String,
     },
+    /// Lets the workflow runs that wait for a maintainer run, only while the head is still
+    /// `head` (GitHub only). It runs the pull request's code.
+    ApproveWorkflows {
+        head: String,
+    },
     /// Adds a comment; closing or reopening with a comment is this and then that.
     Comment(String),
     SetTitle(String),
@@ -232,6 +237,10 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
         ))
     };
     Ok(match action {
+        // Not one call: see `pr_workflows`.
+        PrAction::ApproveWorkflows { .. } => {
+            return Err(invalid("workflows are approved run by run"));
+        }
         PrAction::Merge { method, head } => {
             check_sha(head)?;
             let mut call = pr(
@@ -448,6 +457,9 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
             None,
         ),
         PrAction::Revert => return Err(invalid("revert is not supported on GitLab")),
+        PrAction::ApproveWorkflows { .. } => {
+            return Err(invalid("only GitHub holds workflows back for approval"));
+        }
         PrAction::DeleteBranch(_) => {
             return Err(invalid("deleting a branch is not supported on GitLab"));
         }
@@ -646,6 +658,13 @@ pub fn run_pr_change_with(
 ) -> Result<()> {
     let dir = absolute(dir)?;
     let github = repository.host == PrHost::GitHub;
+    // Many calls, each after a check of its own.
+    if let PrAction::ApproveWorkflows { head } = action {
+        if !github {
+            return Err(invalid("only GitHub holds workflows back for approval"));
+        }
+        return crate::pr_workflows::approve(&dir, repository, number, head);
+    }
     let mut live = match action {
         PrAction::EnableAutoMerge { .. } if github => Live {
             id: opt_str(&read_live(&dir, repository, number)?, "id"),

@@ -37,6 +37,7 @@ mod pr_diff;
 mod pr_list;
 mod pr_review;
 mod pr_stack;
+mod pr_workflows;
 mod publish;
 mod push_hooks;
 mod reactions;

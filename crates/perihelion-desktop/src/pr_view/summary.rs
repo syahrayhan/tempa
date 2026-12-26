@@ -327,6 +327,7 @@ impl PrView {
             });
         let description = description_open.then(|| self.render_description(detail, cx));
         let checks = checks_open.then(|| self.render_checks(detail, cx));
+        let approve = self.approve_button(detail, cx);
         let controls = comments_open
             .then(|| self.render_comment_controls(cx))
             .flatten();
@@ -354,7 +355,7 @@ impl PrView {
                 "Checks".to_string(),
                 checks_open,
                 |reading| reading.checks_open = !reading.checks_open,
-                None,
+                approve,
                 cx,
             ))
             .children(checks)

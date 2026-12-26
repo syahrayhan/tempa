@@ -58,6 +58,7 @@ fn detail(number: u64, head: &str) -> PrDetail {
         decision: None,
         mergeable: Mergeability::Mergeable,
         behind_base: false,
+        workflows_waiting: 0,
         checks: vec![DetailCheck {
             name: "build".into(),
             status: CheckStatus::Success,
@@ -1426,6 +1427,26 @@ fn discarding_every_line_comment_asks_first(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.update(|app| assert!(shared_of(&view, app).read(app).drafts.comments.is_empty()));
+}
+
+/// Running a fork's code is asked about first, and only offered while runs wait.
+#[gpui_kit::test]
+fn waiting_workflows_are_approved_only_after_a_question(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        let mut waiting = detail(NUMBER, "a");
+        waiting.workflows_waiting = 2;
+        deliver(&view, loaded(Load::Ready(waiting), None), app);
+        window.render_frame(app);
+        window.click("pr-approve-workflows", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("cancel", app);
+    });
+    cx.run_until_parked();
+    cx.update(|app| assert!(view.read(app).pending.is_none()));
 }
 
 #[gpui_kit::test]

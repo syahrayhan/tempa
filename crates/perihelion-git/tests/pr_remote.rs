@@ -32,6 +32,9 @@ case "$*" in
   "pr view 5 -R "*) cat "$dir/live.json" ;;
   "run view"*) head -c 34000000 /dev/zero | tr '\0' 'x'; printf '\nthe end of the log\n' ;;
   "pr view"*) cat "$dir/gh_view.json" ;;
+  *"actions/runs?head_sha"*) cat "$dir/runs.json" ;;
+  *"/pulls?state=open&head="*) cat "$dir/heads.json" ;;
+  *"--method POST"*) ;;
   "pr diff 6 "*) echo 'HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000) too_large' >&2; exit 1 ;;
   *"pulls/6/files?per_page=100") printf '[{"filename":"a","status":"modified","patch":"@@ -1 +1 @@\\n-a\\n+b"}][{"filename":"z","status":"added","additions":30000,"changes":30000}]' ;;
   "pr diff"*) printf 'diff --git a/a b/a\n@@ -1,2 +1,2 @@\n-a\n+b\n \n' ;;
@@ -134,7 +137,9 @@ const THREAD: &str =
 /// What the host says about #5 right before a change.
 fn live(state: &str, head: char) -> String {
     let head = head.to_string().repeat(40);
-    format!(r#"{{"id":"PR_5","state":"{state}","headRefOid":"{head}"}}"#)
+    format!(
+        r#"{{"id":"PR_5","state":"{state}","headRefOid":"{head}","headRefName":"feat/x","headRepositoryOwner":{{"login":"fork"}},"isCrossRepository":true}}"#
+    )
 }
 
 /// The calls made since the last look.
@@ -197,6 +202,27 @@ fn drive(fake: &Path) {
 
     let change = |action: &PrAction| run_pr_change(&t.root, &detail.repository, 5, action);
     let set = |name: &str, answer: &str| std::fs::write(fake.join(name), answer).unwrap();
+    // A fork's waiting runs are approved only for the head that was read.
+    let sha = "a".repeat(40);
+    set(
+        "runs.json",
+        r#"{"workflow_runs":[{"id":11,"pull_requests":[]}]}"#,
+    );
+    set(
+        "heads.json",
+        &format!(r#"[{{"number":5,"head":{{"sha":"{sha}"}}}}]"#),
+    );
+    let approve = PrAction::ApproveWorkflows { head: sha };
+    change(&approve).unwrap();
+    let log = calls(fake);
+    assert!(
+        log.contains("[--method] [POST] [repos/o/r/actions/runs/11/approve]"),
+        "{log}"
+    );
+    set("live.json", &live("OPEN", 'd'));
+    assert!(change(&approve).is_err());
+    assert!(!calls(fake).contains("approve]"));
+    set("live.json", &live("OPEN", 'a'));
     let merge = PrAction::Merge {
         method: MergeMethod::Squash,
         head: head.clone(),

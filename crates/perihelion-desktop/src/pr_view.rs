@@ -1131,6 +1131,9 @@ impl PrView {
                 PrAction::Revert => {
                     note = Some((false, format!("Asked for a revert of #{number}.")));
                 }
+                PrAction::ApproveWorkflows { .. } => {
+                    note = Some((false, "Workflows approved.".to_string()));
+                }
                 _ => {}
             }
         }
@@ -1158,6 +1161,9 @@ impl PrView {
                 ),
                 PrAction::Comment(_) => format!("Could not post the comment. {error}"),
                 PrAction::Approve { .. } => format!("The review could not be submitted. {error}"),
+                PrAction::ApproveWorkflows { .. } => {
+                    format!("Could not approve workflows. {error}")
+                }
                 _ if unsure => format!(
                     "The host gave no clear answer, so this may have been done. Check before you \
                      try again. {error}"
