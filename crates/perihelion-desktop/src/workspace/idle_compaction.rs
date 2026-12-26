@@ -10,7 +10,7 @@ use gpui_kit::base::TestSupportExt as _;
 use perihelion_core::{RunStatus, ThreadStatus, now_ms};
 use perihelion_engine::{
     COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IdleCheck, IdleClaudeChat, IdleCompaction,
-    claude_config_dir,
+    claude_config_dir, idle_compaction_for,
 };
 
 use super::ci::session_hint;
@@ -279,10 +279,14 @@ impl Workspace {
         Some((target, choice))
     }
 
-    /// The compaction offered on `thread`.
+    fn compaction_off(&self, chat: &IdleClaudeChat) -> bool {
+        idle_compaction_for(&self.settings, &chat.scope) == IdleCompaction::Off
+    }
+
+    /// The compaction offered on `thread`, while the setting still allows it.
     fn offered(&self, thread: &ThreadId) -> Option<&IdleClaudeChat> {
         let offer = self.idle_compaction.offer.as_ref()?;
-        (offer.thread == *thread).then_some(&offer.chat)
+        (offer.thread == *thread && !self.compaction_off(&offer.chat)).then_some(&offer.chat)
     }
 
     /// The offered compaction, unless the user keeps the history.
@@ -299,6 +303,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // "Never" may have been chosen since the chat was looked at.
+        if self.compaction_off(chat) {
+            return false;
+        }
         let Some((target, choice)) = self.compaction_target(thread, chat) else {
             return false;
         };
@@ -501,6 +509,34 @@ mod tests {
                 [("First", false), ("/compact", true), ("Second", false)]
             );
             assert!(ws.idle_compaction.offer.is_none());
+        });
+
+        // An offer made before "Never" was chosen compacts nothing.
+        ws.update(cx, |ws, _| {
+            let chat = IdleClaudeChat {
+                run: ws.engine.store().latest_run(&id).unwrap().unwrap().ordinal,
+                finished_at: 0,
+                used_tokens: 250_000,
+                model: ws
+                    .selected_model
+                    .clone()
+                    .unwrap_or_else(|| ws.agents[ws.agent_ix].model.clone()),
+                scope: ws.agents[ws.agent_ix].provider_scope(),
+                native_session_id: "session".into(),
+            };
+            ws.idle_compaction.offer = Some(super::Offer {
+                thread: id.clone(),
+                chat,
+            });
+            assert!(ws.accepted(&id).is_some());
+            ws.settings.idle_compaction = perihelion_engine::IdleCompaction::Off;
+            assert!(ws.offered(&id).is_none());
+        });
+        say(cx, "Third");
+        ws.read_with(cx, |ws, _| {
+            let items = ws.engine.thread_view(&id).unwrap().items;
+            let compactions = items.iter().filter(|item| item.text == "/compact");
+            assert_eq!(compactions.count(), 1);
         });
     }
 
