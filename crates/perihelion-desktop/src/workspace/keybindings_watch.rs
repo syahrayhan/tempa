@@ -65,7 +65,13 @@ impl Workspace {
     pub(super) fn root_key_context(&self, cx: &App) -> KeyContext {
         let open = self.open.as_ref();
         let holds = |name: &str| match name {
-            "composerEmpty" => self.current_draft(cx).is_empty(),
+            // Asked every frame, so without the copy `current_draft` makes.
+            "composerEmpty" => {
+                !self.composer_has_draft(cx)
+                    && [&self.diff_box, &self.file_box]
+                        .iter()
+                        .all(|comment| comment.read(cx).draft(cx).is_none())
+            }
             "draftThreadRoute" => {
                 open.is_some_and(|open| open.items.is_empty() && open.running.is_none())
             }
@@ -98,6 +104,11 @@ mod tests {
             let context = owner.read(app).root_key_context(app);
             assert!(context.contains("composerEmpty") && context.contains("draftThreadRoute"));
             assert!(!context.contains("terminalOpen") && !context.contains("turnRunning"));
+            owner.update(app, |view, cx| {
+                view.composer
+                    .update(cx, |input, cx| input.set_value("x", w, cx));
+                assert!(!view.root_key_context(cx).contains("composerEmpty"));
+            });
             owner.update(app, |view, cx| view.show_terminal(w, cx));
             w.render_frame(app);
             assert!(
