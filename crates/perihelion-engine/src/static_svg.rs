@@ -169,7 +169,7 @@ struct Work {
     /// Pixels painted: more for a gradient, by its stops, and for a canvas that
     /// is laid over what is below it.
     area: f64,
-    /// Rows of pixels the outlines go through.
+    /// Rows, or columns, of pixels the outlines go through.
     rows: f64,
     dashes: f64,
 }
@@ -228,6 +228,8 @@ impl Work {
         };
         let (sx, sy) = path.abs_transform().get_scale();
         let scale = f64::from(sx.max(sy));
+        // Thin lines are drawn by the column where they are flat.
+        let edge = self.width.max(self.height);
         // `turns` are the joins of a stroke: a curve has some inside too.
         let (mut length, mut rows, mut turns) = (0., 0., 0.);
         let (mut at, mut start) = (tiny_skia::Point::zero(), tiny_skia::Point::zero());
@@ -249,7 +251,7 @@ impl Work {
                 at = to;
             }
             length += part;
-            rows += (part * scale).min(self.height);
+            rows += (part * scale).min(edge);
             turns += match segment {
                 PathSegment::LineTo(_) | PathSegment::Close => 1.,
                 _ => 4.,
@@ -275,8 +277,8 @@ impl Work {
             let wide = f64::from(stroke.width().get()) * scale;
             self.rows += shades(stroke.paint())
                 * (24. * rows
-                    + 64. * turns * (wide * miter).min(self.height)
-                    + 64. * dashes * wide.min(self.height));
+                    + 64. * turns * (wide * miter).min(edge)
+                    + 64. * dashes * wide.min(edge));
         }
     }
 }
@@ -397,6 +399,18 @@ mod tests {
             assert!(width < u32::from(edge), "{width}: {body:.80}");
             assert!(took.as_secs() < 20, "{took:?}: {body:.80}");
         }
+
+        // A wide, low picture: lines along it.
+        let stops = "<stop stop-color='red'/>".repeat(10);
+        let flat = format!(
+            "<svg xmlns='{SVG_NS}' width='1600' height='8'>\
+             <radialGradient id='a'>{stops}</radialGradient>\
+             <path fill='none' stroke='url(#a)' stroke-width='.002' d='M0 0{}'/></svg>",
+            "L1600 8L0 0".repeat(20_000)
+        );
+        let started = std::time::Instant::now();
+        svg_to_png(&flat, 1_600, false).unwrap();
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 
         // Numbers the drawing library panics on.
         let odd = format!(
