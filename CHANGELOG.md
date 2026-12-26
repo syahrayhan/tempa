@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
+- Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
+- Add a sent or received picture back to the chat.
 - Settings → Appearance: contrast, sizes for the prompt, code and terminal fonts, chat width, HTML preview width, and one panel width for all threads.
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
