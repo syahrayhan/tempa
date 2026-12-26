@@ -8,7 +8,8 @@ use std::sync::Arc;
 use gpui_kit::{App, Global};
 use perihelion_core::ItemId;
 use perihelion_engine::snapshots::{
-    Bounds, CaptureError, FrontApp, MAX_HEIGHT, MAX_WIDTH, captured_window, front_window,
+    Accessibility, Bounds, CaptureError, FrontApp, MAX_HEIGHT, MAX_WIDTH, captured_window,
+    front_window,
 };
 
 #[cfg(test)]
@@ -43,6 +44,8 @@ pub trait System: Send + Sync {
     fn scale_factor(&self, bounds: &Bounds) -> f64;
     /// The PNG of the window `id`.
     fn screenshot(&self, window: u32) -> Result<Vec<u8>, CaptureError>;
+    /// What the window of `taken` tells screen readers, if it does in time.
+    fn window_text(&self, taken: &Taken) -> Option<Accessibility>;
     /// Looks only: never prompts.
     fn allowed(&self, permission: Permission) -> bool;
     /// Has macOS ask for it. Only the setup's buttons call this.
@@ -63,6 +66,9 @@ impl System for Unsupported {
     }
     fn screenshot(&self, _: u32) -> Result<Vec<u8>, CaptureError> {
         Err(CaptureError::Failed)
+    }
+    fn window_text(&self, _: &Taken) -> Option<Accessibility> {
+        None
     }
     fn allowed(&self, _: Permission) -> bool {
         false
@@ -106,6 +112,18 @@ pub(crate) struct Taken {
     pub(crate) bounds: Bounds,
     /// The picture's size in pixels.
     pub(crate) size: (u32, u32),
+}
+
+/// What the app says about the picture, asked for only when the user wants it
+/// and lets Perihelion read it. Without it the picture goes alone.
+pub(crate) fn app_text(
+    system: &dyn System,
+    taken: &Taken,
+    include: bool,
+) -> Option<Accessibility> {
+    (include && system.allowed(Permission::Accessibility))
+        .then(|| system.window_text(taken))
+        .flatten()
 }
 
 /// `text`, trimmed, without NULs, of at most `max` characters.
@@ -208,6 +226,18 @@ mod tests {
             assert_eq!(mode(&taken.path) & 0o777, 0o600);
             assert_eq!(mode(taken.path.parent().unwrap()) & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn app_text_is_read_only_when_wanted_and_allowed() {
+        let fake = Fake::new(vec![window(1, "Notes", 10., 10.)], (10, 10));
+        let taken = take(&*fake).unwrap();
+        assert_eq!(app_text(&*fake, &taken, false), None);
+        fake.lock().accessibility = false;
+        assert_eq!(app_text(&*fake, &taken, true), None);
+        assert_eq!(fake.lock().text_reads, 0);
+        fake.lock().accessibility = true;
+        assert!(app_text(&*fake, &taken, true).is_some());
     }
 
     #[test]

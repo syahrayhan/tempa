@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use perihelion_engine::snapshots::{Bounds, CaptureError, FrontApp, Window};
+use perihelion_engine::snapshots::{Accessibility, Bounds, CaptureError, FrontApp, Window};
 
-use super::{Permission, System};
+use super::{Permission, System, Taken};
 
 pub(crate) struct State {
     pub(crate) windows: Vec<Window>,
@@ -15,6 +15,9 @@ pub(crate) struct State {
     pub(crate) screen_recording: bool,
     pub(crate) accessibility: bool,
     pub(crate) asked: Vec<Permission>,
+    pub(crate) text: Option<String>,
+    /// How often the app's text was asked for.
+    pub(crate) text_reads: usize,
 }
 
 pub(crate) struct Fake(Mutex<State>);
@@ -43,6 +46,8 @@ impl Fake {
             screen_recording: true,
             accessibility: true,
             asked: Vec::new(),
+            text: Some("Hello from the editor".into()),
+            text_reads: 0,
         })))
     }
 
@@ -78,6 +83,15 @@ impl System for Fake {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
         Ok(bytes.into_inner())
+    }
+
+    fn window_text(&self, _: &Taken) -> Option<Accessibility> {
+        let mut state = self.lock();
+        state.text_reads += 1;
+        state.text.clone().map(|text| Accessibility::FlatText {
+            text,
+            truncated: false,
+        })
     }
 
     fn allowed(&self, permission: Permission) -> bool {

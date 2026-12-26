@@ -10,10 +10,11 @@ use objc2::{Message, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use perihelion_engine::snapshots::{
-    Bounds, CaptureError, FrontApp, SCREENCAPTURE, Window, screenshot,
+    Accessibility, Bounds, CaptureError, Element, ElementState, FrontApp, READ_TIMEOUT,
+    SCREENCAPTURE, WALK_TIME, Window, find_window, read, read_apart, screenshot,
 };
 
-use super::{Permission, System};
+use super::{Permission, System, Taken};
 
 #[repr(C)]
 struct Rect {
@@ -40,6 +41,180 @@ unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: &'static NSString;
     fn AXIsProcessTrusted() -> bool;
     fn AXIsProcessTrustedWithOptions(options: *const AnyObject) -> bool;
+    fn AXUIElementCreateSystemWide() -> *mut AnyObject;
+    fn AXUIElementCreateApplication(pid: i32) -> *mut AnyObject;
+    fn AXUIElementSetMessagingTimeout(element: *const AnyObject, seconds: f32) -> i32;
+    fn AXUIElementCopyAttributeValue(
+        element: *const AnyObject,
+        attribute: *const NSString,
+        value: *mut *mut AnyObject,
+    ) -> i32;
+    fn AXUIElementCopyActionNames(element: *const AnyObject, names: *mut *mut AnyObject) -> i32;
+    fn AXValueGetValue(value: *const AnyObject, kind: u32, out: *mut c_void) -> bool;
+}
+
+/// What one call to an app may take.
+const MESSAGE_TIMEOUT: f32 = 0.5;
+const AX_POINT: u32 = 1;
+const AX_SIZE: u32 = 2;
+/// The errors that say an element has no such attribute.
+const NO_ATTRIBUTE: [i32; 2] = [-25205, -25212];
+
+struct AxElement(Retained<AnyObject>);
+
+impl AxElement {
+    fn copy(&self, attribute: &str) -> Result<Retained<AnyObject>, i32> {
+        let attribute = NSString::from_str(attribute);
+        let mut value = std::ptr::null_mut();
+        // SAFETY: an AXUIElement, a CFString and a place for the result.
+        let error = unsafe { AXUIElementCopyAttributeValue(&*self.0, &*attribute, &mut value) };
+        // SAFETY: returned retained, per the copy rule.
+        match unsafe { Retained::from_raw(value) } {
+            Some(value) if error == 0 => Ok(value),
+            _ => Err(error),
+        }
+    }
+
+    fn string(&self, attribute: &str) -> Option<String> {
+        let value = self.copy(attribute).ok()?.downcast::<NSString>().ok()?;
+        Some(value.to_string())
+    }
+
+    fn flag(&self, attribute: &str) -> Option<bool> {
+        let value = self.copy(attribute).ok()?.downcast::<NSNumber>().ok()?;
+        Some(value.as_bool())
+    }
+
+    fn elements(&self, attribute: &str) -> Vec<AxElement> {
+        let Some(list) = self
+            .copy(attribute)
+            .ok()
+            .and_then(|value| value.downcast::<NSArray>().ok())
+        else {
+            return Vec::new();
+        };
+        list.iter().map(|item| AxElement(item.retain())).collect()
+    }
+
+    fn pair(&self, attribute: &str, kind: u32) -> Option<(f64, f64)> {
+        let value = self.copy(attribute).ok()?;
+        let mut out = [0f64; 2];
+        // SAFETY: AXPosition and AXSize hold two doubles of the kind asked for.
+        unsafe { AXValueGetValue(&*value, kind, out.as_mut_ptr().cast()) }
+            .then_some((out[0], out[1]))
+    }
+}
+
+/// `AXStaticText` as `static_text`.
+fn role_name(role: &str) -> String {
+    let mut name = String::new();
+    for c in role.strip_prefix("AX").unwrap_or(role).chars() {
+        if c.is_uppercase() && !name.is_empty() {
+            name.push('_');
+        }
+        name.extend(c.to_lowercase());
+    }
+    name
+}
+
+impl Element for AxElement {
+    fn role(&self) -> String {
+        role_name(&self.string("AXRole").unwrap_or_default())
+    }
+
+    fn secret(&self) -> bool {
+        let secure = |value: Result<Retained<AnyObject>, i32>| match value {
+            Ok(value) => value
+                .downcast::<NSString>()
+                .is_ok_and(|name| name.to_string() == "AXSecureTextField"),
+            // An app that does not answer may be hiding a password.
+            Err(error) => error != 0 && !NO_ATTRIBUTE.contains(&error),
+        };
+        secure(self.copy("AXRole")) || secure(self.copy("AXSubrole"))
+    }
+
+    fn name(&self) -> Option<String> {
+        self.string("AXTitle").filter(|title| !title.is_empty())
+    }
+
+    fn value(&self) -> Option<String> {
+        let value = self.copy("AXValue").ok()?;
+        match value.downcast::<NSString>() {
+            Ok(text) => Some(text.to_string()),
+            Err(value) => Some(value.downcast::<NSNumber>().ok()?.stringValue().to_string()),
+        }
+    }
+
+    fn description(&self) -> Option<String> {
+        self.string("AXDescription")
+    }
+
+    fn bounds(&self) -> Option<Bounds> {
+        let (x, y) = self.pair("AXPosition", AX_POINT)?;
+        let (width, height) = self.pair("AXSize", AX_SIZE)?;
+        Some(Bounds {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    fn state(&self) -> ElementState {
+        ElementState {
+            enabled: self.flag("AXEnabled").filter(|on| !on),
+            expanded: self.flag("AXExpanded"),
+            focused: self.flag("AXFocused").filter(|on| *on),
+            selected: self.flag("AXSelected").filter(|on| *on),
+        }
+    }
+
+    fn actions(&self) -> Vec<String> {
+        let mut names = std::ptr::null_mut();
+        // SAFETY: an AXUIElement and a place for the array.
+        let error = unsafe { AXUIElementCopyActionNames(&*self.0, &mut names) };
+        // SAFETY: returned retained, per the copy rule.
+        let Some(names) = (unsafe { Retained::from_raw(names) }) else {
+            return Vec::new();
+        };
+        let Ok(names) = names.downcast::<NSArray>() else {
+            return Vec::new();
+        };
+        if error != 0 {
+            return Vec::new();
+        }
+        names
+            .iter()
+            .filter_map(|name| name.retain().downcast::<NSString>().ok())
+            .map(|name| role_name(&name.to_string()))
+            .collect()
+    }
+
+    fn children(&self) -> Vec<Self> {
+        self.elements("AXChildren")
+    }
+}
+
+fn window_text(
+    pid: i32,
+    title: &str,
+    bundle_id: Option<&str>,
+    bounds: Bounds,
+    size: (u32, u32),
+) -> Option<Accessibility> {
+    // SAFETY: both are returned retained, and the timeout takes either.
+    let app = unsafe {
+        let all = Retained::from_raw(AXUIElementCreateSystemWide())?;
+        AXUIElementSetMessagingTimeout(&*all, MESSAGE_TIMEOUT);
+        AxElement(Retained::from_raw(AXUIElementCreateApplication(pid))?)
+    };
+    let mut windows = app.elements("AXWindows");
+    let listed: Vec<_> = windows
+        .iter()
+        .map(|w| (w.name().unwrap_or_default(), w.bounds()))
+        .collect();
+    let at = find_window(&listed, title, bounds, bundle_id)?;
+    read(&windows.swap_remove(at), size, WALK_TIME)
 }
 
 /// Only windows on screen, without the desktop's.
@@ -149,6 +324,20 @@ impl System for Mac {
 
     fn screenshot(&self, window: u32) -> Result<Vec<u8>, CaptureError> {
         screenshot(Path::new(SCREENCAPTURE), window)
+    }
+
+    fn window_text(&self, taken: &Taken) -> Option<Accessibility> {
+        let Taken {
+            pid,
+            title,
+            bundle_id,
+            bounds,
+            size,
+            ..
+        } = taken.clone();
+        read_apart(READ_TIMEOUT, move || {
+            window_text(pid, &title, bundle_id.as_deref(), bounds, size)
+        })
     }
 
     fn allowed(&self, permission: Permission) -> bool {
