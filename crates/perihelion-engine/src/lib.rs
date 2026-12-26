@@ -319,7 +319,7 @@ pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
 pub use keybindings::{
-    KEYBINDINGS_FILE, KeyRule, KeybindingsFile, MAX_KEY_RULES, When, change_keybindings,
+    KEYBINDINGS_FILE, KeyRule, KeybindingsFile, MAX_KEY_RULES, When, WhenEdit, change_keybindings,
     chord_from_key, key_from_chord, keybindings_text, parse_keybindings, read_rule, rule_entry,
 };
 pub use layout::WorktreeLayout;

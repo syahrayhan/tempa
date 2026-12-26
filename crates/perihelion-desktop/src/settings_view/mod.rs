@@ -11,6 +11,7 @@ mod command_line;
 mod device_sources;
 mod devices;
 mod diagnostics;
+mod key_conditions;
 mod keyboard;
 mod licenses;
 mod maintenance;

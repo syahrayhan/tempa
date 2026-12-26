@@ -1893,6 +1893,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_preview_adds_its_file_to_the_chat(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "text").unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(900.), px(700.)), |w, cx| {
+            let files = cx.new(|cx| FileExplorerView::new(dir.path().into(), vec![], w, cx));
+            view = Some(files.clone());
+            Root::new(files, w, cx)
+        });
+        let view = view.unwrap();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let _events = cx.update(|app| {
+            app.subscribe(&view, move |_, event: &FileExplorerEvent, _| {
+                if let FileExplorerEvent::MentionFile(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+        });
+        cx.run_until_parked();
+        for target in ["file-row-a.md", "file-add-to-chat"] {
+            cx.update_window(handle.into(), |_, w, app| {
+                w.render_frame(app);
+                w.click(target, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(*asked.borrow(), ["a.md"]);
+    }
+
+    #[gpui_kit::test]
     fn only_the_discard_button_throws_edits_away(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::base::Root;
         use gpui_kit::test::TestWindowExt as _;

@@ -249,8 +249,25 @@ pub(crate) enum SentPreview {
 }
 
 pub(crate) use sent_local::{
-    bytes as read_sent_bytes, record as record_attachment, view as read_sent_preview,
+    bytes as read_sent_bytes, copy as copy_sent_video, record as record_attachment,
+    view as read_sent_preview,
 };
+
+/// A private copy of a file, for a player that takes a path. It is removed when
+/// dropped, unless a draft was given it.
+pub(crate) struct PrivateCopy {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) keep: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for PrivateCopy {
+    fn drop(&mut self) {
+        if !*self.keep.get_mut() {
+            let _ = fs::remove_file(&self.path);
+            let _ = self.path.parent().map(fs::remove_dir);
+        }
+    }
+}
 
 #[cfg(unix)]
 mod sent_local {
@@ -388,6 +405,34 @@ mod sent_local {
         Ok(fd.into())
     }
 
+    /// A sent video, copied from the file the locator still means.
+    pub(crate) fn copy(
+        locator: &SentAttachmentLocator,
+        workdir: &Path,
+    ) -> PreviewResult<PrivateCopy> {
+        const MAX_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
+        const FAILED: &str = "Couldn't keep a private copy of this video.";
+        let (parent, name, relative, current) = entry(locator, workdir)?;
+        if current.bytes > MAX_VIDEO_BYTES {
+            return Err("Video is too large to play (limit: 512 MB).");
+        }
+        let kept = relative
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(MISSING)?;
+        let file = open(&parent, name, &locator.original)?;
+        let (path, mut out) = crate::snapshot::private_file(kept).map_err(|_| FAILED)?;
+        let copy = PrivateCopy {
+            path,
+            keep: Default::default(),
+        };
+        std::io::copy(&mut (&file).take(current.bytes), &mut out).map_err(|_| FAILED)?;
+        if !unchanged(&file, &locator.original) {
+            return Err(MISSING);
+        }
+        Ok(copy)
+    }
+
     /// A sent picture's file as it is.
     pub(crate) fn bytes(locator: &SentAttachmentLocator, workdir: &Path) -> PreviewResult<Vec<u8>> {
         let (parent, name, relative, _) = entry(locator, workdir)?;
@@ -442,6 +487,10 @@ mod sent_local {
     }
 
     pub(crate) fn bytes(_: &SentAttachmentLocator, _: &Path) -> PreviewResult<Vec<u8>> {
+        Err("The original attachment is no longer available in this chat.")
+    }
+
+    pub(crate) fn copy(_: &SentAttachmentLocator, _: &Path) -> PreviewResult<PrivateCopy> {
         Err("The original attachment is no longer available in this chat.")
     }
 

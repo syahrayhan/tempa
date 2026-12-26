@@ -970,6 +970,7 @@ mod spotlight;
 mod stash;
 mod storage_cleanup;
 mod suggestions;
+mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;
 mod thread_find;

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Add to chat in the menu of a terminal puts the selected lines in the draft.
+- The Keybindings page can add a keybinding, build its condition and warn about clashes.
+- Dragging a selected thread to the composer attaches all selected threads.
+- A file preview has an Add to chat button.
+- A video sent or drafted in a chat opens in the media viewer and plays (macOS).
 - Settings can apply to all projects or to one, with where each value comes from and a reset.
 - A project can turn an agent, an MCP server or a skill off or on, and add its own MCP server.
 - Pull requests on Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: read, create, review and merge them as far as the host allows.

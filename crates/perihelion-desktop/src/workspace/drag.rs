@@ -11,22 +11,38 @@ use perihelion_engine::SidebarList;
 pub(super) struct DraggedThread {
     pub(super) id: ThreadId,
     title: SharedString,
+    /// How many chats go along: the selection, when the row is part of it.
+    count: usize,
 }
 
 impl Render for DraggedThread {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .max_w(px(240.))
+            .flex()
+            .gap_2()
+            .items_center()
             .px_2p5()
             .py_1()
-            .truncate()
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
             .text_sm()
-            .child(self.title.clone())
+            .child(div().min_w_0().truncate().child(self.title.clone()))
+            .when(self.count > 1, |ghost| {
+                ghost.child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(cx.theme().primary)
+                        .text_xs()
+                        .text_color(cx.theme().primary_foreground)
+                        .child(self.count.to_string()),
+                )
+            })
     }
 }
 
@@ -73,6 +89,7 @@ impl Workspace {
         let dragged = DraggedThread {
             id: thread.id.clone(),
             title: thread.title.clone().into(),
+            count: self.dragged_chats(&thread.id).len(),
         };
         let target = thread.id.clone();
         let line = cx.theme().primary;
@@ -102,6 +119,37 @@ impl Workspace {
                 this.drop_on_thread(&dragged.id, &target, cx)
             }))
         })
+    }
+
+    /// What a drag of the row `id` carries, as in T3 Code: every selected chat when the
+    /// row is one of them, top to bottom.
+    fn dragged_chats(&self, id: &ThreadId) -> Vec<ThreadId> {
+        if !self.selection.contains(id) {
+            return vec![id.clone()];
+        }
+        let listed = self.selectable().into_iter();
+        listed.filter(|id| self.selection.contains(id)).collect()
+    }
+
+    /// A chat dropped on the composer becomes its chip, and so does each one that
+    /// goes along.
+    pub(super) fn reference_dragged(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        let chats = self.dragged_chats(id);
+        // Without sharing, each chat asks which quotes to take: one at a time.
+        if !self.settings.share_chats_with_agents && chats.len() > 1 {
+            self.reference_chat(id, cx);
+            self.notice = Some(
+                "Turn on Share chat history with agents to attach several threads at once.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let open = self.open.as_ref().map(|open| open.thread.id.clone());
+        for chat in chats {
+            if Some(&chat) != open.as_ref() && !self.reference_chat(&chat, cx) {
+                break;
+            }
+        }
     }
 
     /// Opens `thread_id` and attaches files dropped on its row to its draft.
@@ -373,6 +421,32 @@ mod tests {
                 assert_eq!(view.settings.pinned_threads, before.0.pinned_threads);
                 assert_eq!(view.list_order(SidebarList::Settled), before.1);
             });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_selected_row_takes_the_selection_to_the_composer(cx: &mut TestAppContext) {
+        let titles = ["One", "Two", "Three", "Four"];
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &titles);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.settings.share_chats_with_agents = true;
+                view.open_thread(&ids[3], window, cx);
+                view.selection.pick(&ids[0]);
+                view.selection.pick(&ids[2]);
+                assert_eq!(view.dragged_chats(&ids[2]), ids_in(&ids, [0, 2, 1])[..2]);
+                assert_eq!(view.dragged_chats(&ids[1]), [ids[1].clone()]);
+            });
+            window.render_frame(app);
+            let row = SharedString::from(format!("thread-{}", ids[2]));
+            window.drag_to(row, "composer", app);
+            window.render_frame(app);
+            let view = owner.read(app);
+            let attached = view.attached_references.iter();
+            let attached: Vec<_> = attached.map(|chip| chip.source.clone()).collect();
+            assert_eq!(attached, [ids[0].clone(), ids[2].clone()]);
+            assert_eq!(view.selection.len(), 2);
         })
         .unwrap();
     }
