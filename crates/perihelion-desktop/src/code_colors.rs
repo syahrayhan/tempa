@@ -728,6 +728,19 @@ mod tests {
         panic!("the views are told to redraw again and again");
     }
 
+    #[gpui_kit::test]
+    fn the_colours_stay_when_only_the_font_size_changes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::set_mode(gpui_kit::component::ThemeMode::Dark, None, cx);
+            // One is held by the highlighter the text views use.
+            let held = |cx: &App| Arc::strong_count(&cx.global::<BlockColors>().blocks);
+            assert_eq!(held(cx), 2);
+            crate::theme::nudge_font_size(cx);
+            assert_eq!(held(cx), 2);
+        });
+    }
+
     #[test]
     fn parts_of_code_get_the_names_a_theme_colours() {
         let rust = named(&parsed("rust", RUST));

@@ -269,26 +269,31 @@ pub fn apply(on: bool, cx: &mut App) {
                 loop {
                     cx.background_executor().timer(SWEEP_EVERY).await;
                     if seen().sweep() {
-                        cx.update(relayout);
+                        cx.update(relayout_whole);
                     }
                 }
             })
         });
         cx.set_global(Switched { _sweeps: sweeps });
     }
-    relayout(cx);
+    relayout_whole(cx);
 }
 
+/// Lays the rows out again, each known by a text that was found.
 fn relayout(cx: &mut App) {
     // Adding no fonts is how GPUI is told to lay every line out again.
     if let Err(error) = cx.text_system().add_fonts(Vec::new()) {
         log::warn!("could not redraw text for broadcast mode: {error}");
     }
-    // The kit keeps the rows of a paragraph with inline code until the font
-    // size changes. Laid out again without their whole line, they would show
-    // the parts of a split key.
-    crate::theme::nudge_font_size(cx);
     cx.refresh_windows();
+}
+
+/// The same when no text on screen is known: whole lines are laid out again.
+/// The kit keeps the rows of a paragraph with inline code until the font size
+/// changes, and rows alone would show the parts of a split key.
+fn relayout_whole(cx: &mut App) {
+    crate::theme::nudge_font_size(cx);
+    relayout(cx);
 }
 
 /// `font`, marked so it is never covered.
@@ -611,9 +616,9 @@ mod tests {
         // Twice before a frame, with the theme set again in between.
         window.update(|_, cx| {
             seen().drawn.clear();
-            super::relayout(cx);
+            super::relayout_whole(cx);
             crate::theme::set_mode(mode, None, cx);
-            super::relayout(cx);
+            super::relayout_whole(cx);
         });
         draw(window);
         covers_every_row("twice");

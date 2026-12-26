@@ -366,7 +366,7 @@ pub(crate) fn nudge_font_size(cx: &mut App) {
     let nudges = cx.default_global::<Nudges>();
     nudges.0 = nudges.0.wrapping_add(1);
     let size = interface_font_size(cx);
-    Theme::update(cx, |theme| theme.font_size = size);
+    update_theme(cx, |theme| theme.font_size = size);
 }
 
 /// The font families the user chose; empty keeps the default.
