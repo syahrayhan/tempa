@@ -50,6 +50,27 @@ pub const POLICY_PATH: &str = "/etc/perihelion/policy.json";
 const MAX_BYTES: u64 = 256 * 1024;
 /// Which defaults of the policy the user has since changed.
 const USER_SET_KEY: &str = "managed_policy_user_set";
+/// What a project may answer for itself, with the settings that answer stands
+/// in for: a lock on one of them takes the project's away. Every field of
+/// [`ProjectDefaults`] is named here, which a test holds to.
+const PROJECT_OVERRIDES: [(&str, &[&str]); 14] = [
+    ("chat", &["default_provider_id", "default_model_id"]),
+    ("shell", &["terminal_shell"]),
+    ("runtime_mode", &["runtime_mode"]),
+    ("review_guide_instructions", &["review_guide_instructions"]),
+    ("agent_browser_access", &["agent_browser_access"]),
+    ("new_worktree", &["new_thread_worktree"]),
+    ("submodules", &["worktree_submodules"]),
+    ("start_from_remote", &["start_worktree_from_remote"]),
+    ("cleanup", &["cleanup"]),
+    ("auto_pull", &["auto_pull"]),
+    ("merge_method", &["merge_method"]),
+    // Only ever turns more agents off.
+    ("disabled_providers", &[]),
+    // MCP servers can't be managed; `limits` can stop the gateway.
+    ("mcp_enabled", &[]),
+    ("disabled_skills", &["disabled_skills"]),
+];
 /// Kept by their own methods, with secrets, so no policy value could be laid
 /// over them.
 const NOT_MANAGEABLE: [&str; 7] = [
@@ -153,6 +174,19 @@ fn holds(got: &Value, wanted: &Value) -> bool {
             .all(|(key, wanted)| got.get(key).is_some_and(|got| holds(got, wanted))),
         wanted => got == wanted,
     }
+}
+
+/// Gives `into` the `fields` of `from`.
+pub(crate) fn copy_fields(into: &mut ProjectDefaults, from: &ProjectDefaults, fields: &[&str]) {
+    let (Ok(mut value), Ok(from)) = (serde_json::to_value(&*into), serde_json::to_value(from))
+    else {
+        return;
+    };
+    for field in fields {
+        value[*field] = from[*field].clone();
+    }
+    // Following Settings for everything is the safe answer to what can't be read.
+    *into = serde_json::from_value(value).unwrap_or_default();
 }
 
 impl ManagedPolicy {
@@ -530,35 +564,23 @@ impl Engine {
         }
     }
 
+    /// The fields of [`ProjectDefaults`] the policy lets no project answer.
+    pub fn locked_overrides(&self) -> Vec<&'static str> {
+        let Some(policy) = self.managed_policy() else {
+            return Vec::new();
+        };
+        PROJECT_OVERRIDES
+            .iter()
+            .filter(|(_, settings)| settings.iter().any(|path| policy.locks(path)))
+            .map(|(field, _)| *field)
+            .collect()
+    }
+
     /// Takes a project's own answers away where the policy locks the setting.
     pub(crate) fn drop_locked_overrides(&self, defaults: &mut ProjectDefaults) {
-        let Some(policy) = self.managed_policy() else {
-            return;
-        };
-        let locked = |path| policy.locks(path);
-        if locked("runtime_mode") {
-            defaults.runtime_mode = None;
-        }
-        if locked("agent_browser_access") {
-            defaults.agent_browser_access = None;
-        }
-        if locked("default_worktree") {
-            defaults.new_worktree = None;
-        }
-        if locked("start_worktree_from_remote") {
-            defaults.start_from_remote = None;
-        }
-        if locked("auto_pull") {
-            defaults.auto_pull = None;
-        }
-        if locked("merge_method") {
-            defaults.merge_method = None;
-        }
-        if locked("cleanup") {
-            defaults.cleanup = None;
-        }
-        if locked("review_guide_instructions") {
-            defaults.review_guide_instructions = None;
+        let locked = self.locked_overrides();
+        if !locked.is_empty() {
+            copy_fields(defaults, &ProjectDefaults::default(), &locked);
         }
     }
 
@@ -680,5 +702,75 @@ mod tests {
         let saved: AppSettings = serde_json::from_str(&raw).unwrap();
         assert!(saved.agent_browser_access && saved.check_app_updates);
         assert_eq!(saved.runtime_mode, RuntimeMode::FullAccess);
+    }
+
+    #[test]
+    fn every_value_a_project_can_override_gives_way_to_a_lock() {
+        let fields = serde_json::to_value(ProjectDefaults::default()).unwrap();
+        let mut named: Vec<&str> = PROJECT_OVERRIDES.iter().map(|(field, _)| *field).collect();
+        named.sort_unstable();
+        let mut all: Vec<&str> = fields
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        all.sort_unstable();
+        assert_eq!(named, all, "decide what a lock does to the new field");
+
+        // A value of each field's own, so that dropping it shows.
+        let own: ProjectDefaults = serde_json::from_value(serde_json::json!({
+            "chat": { "provider": "codex", "account_id": "a", "model": null },
+            "shell": "sh",
+            "runtime_mode": "full-access",
+            "review_guide_instructions": "mine",
+            "agent_browser_access": true,
+            "new_worktree": true,
+            "submodules": "none",
+            "start_from_remote": true,
+            "cleanup": "off",
+            "auto_pull": true,
+            "merge_method": "rebase",
+            "disabled_providers": ["codex"],
+            "mcp_enabled": { "x": true },
+            "disabled_skills": { "x": false },
+        }))
+        .unwrap();
+        let settings = serde_json::to_value(AppSettings::default()).unwrap();
+        for (field, paths) in PROJECT_OVERRIDES {
+            for path in paths {
+                let value = at(&settings, path).unwrap_or_else(|| panic!("no setting {path}"));
+                let policy = serde_json::json!({
+                    "schemaVersion": 1,
+                    "organization": "Example Corp",
+                    "settings": { *path: { "value": value, "locked": true } },
+                });
+                let (_dir, file, owner) = file(&policy.to_string(), 0o644);
+                let data = tempfile::tempdir().unwrap();
+                let engine = Engine::in_memory(data.path()).unwrap();
+                engine.load_managed_policy(&file, owner).unwrap();
+                let mut left = own.clone();
+                engine.drop_locked_overrides(&mut left);
+                let left = serde_json::to_value(&left).unwrap();
+                assert_eq!(left[field], fields[field], "{field} beat a lock on {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_default_agent_beats_the_snapshot_a_chat_already_has() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let chat = perihelion_core::ThreadId::generate();
+        let snapshot = r#"{"provider":"codex","account_id":"a","model":null}"#;
+        let key = format!("new_chat_project_default:{chat}");
+        engine.store().set_setting(&key, snapshot).unwrap();
+        assert!(engine.new_chat_project_default(&chat).unwrap().is_some());
+
+        let policy = r#"{"schemaVersion":1,"organization":"x",
+            "settings":{"default_provider_id":{"value":"claude-code","locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        assert_eq!(engine.new_chat_project_default(&chat).unwrap(), None);
     }
 }

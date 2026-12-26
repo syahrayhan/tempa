@@ -185,6 +185,10 @@ impl Engine {
     }
 
     pub fn new_chat_project_default(&self, id: &ThreadId) -> Result<Option<ProjectChatDefault>> {
+        // A snapshot from before the policy does not outlive it.
+        if self.locked_overrides().contains(&"chat") {
+            return Ok(None);
+        }
         self.store()
             .get_setting(&thread_key(id))?
             .map(|v| {
