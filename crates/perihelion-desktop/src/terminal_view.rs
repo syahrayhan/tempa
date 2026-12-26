@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use futures_lite::future::yield_now;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input as edit;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -41,12 +42,14 @@ actions!(
         ScrollToLatest,
         // Their keys are in the shortcut list.
         NextTerminal,
-        PreviousTerminal
+        PreviousTerminal,
+        SplitTerminal,
+        SplitTerminalVertical
     ]
 );
 
 /// Key context of the terminal's focused region.
-const KEY_CONTEXT: &str = "PerihelionTerminal";
+pub(crate) const KEY_CONTEXT: &str = "PerihelionTerminal";
 
 /// Line height as a multiple of the font's ascent plus descent.
 const LINE_SPACING: f32 = 1.15;
@@ -190,6 +193,8 @@ pub struct TerminalView {
     _url_open_task: Task<()>,
     find: Option<find::Find>,
     focus_handle: FocusHandle,
+    /// Around the screen and its find bar.
+    pane: FocusHandle,
     /// Dropping the task stops listening, which ends it with the view or on
     /// restart.
     _events: Task<()>,
@@ -312,6 +317,7 @@ impl TerminalView {
             _url_open_task: Task::ready(()),
             find: None,
             focus_handle: cx.focus_handle(),
+            pane: cx.focus_handle(),
             _events: Task::ready(()),
         }
     }
@@ -348,6 +354,11 @@ impl TerminalView {
     /// The handle that receives keyboard input.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// Contains the focus while anything of this terminal has it.
+    pub fn pane(&self) -> &FocusHandle {
+        &self.pane
     }
 
     /// Writes `text` to the PTY as if typed, for example to run a command
@@ -507,16 +518,7 @@ impl TerminalView {
         match Terminal::spawn(config) {
             Ok((terminal, events)) => {
                 self.terminal = Some(terminal);
-                self._events = cx.spawn(async move |this, cx| {
-                    while let Ok(event) = events.recv().await {
-                        if this
-                            .update(cx, |this, cx| this.handle_event(event, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
+                self._events = Self::listen(events, cx);
                 self.refresh();
             }
             Err(err) => {
@@ -524,6 +526,22 @@ impl TerminalView {
                 self.status = Status::Failed(format!("{err:#}").into());
             }
         }
+    }
+
+    fn listen(events: async_channel::Receiver<TerminalEvent>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update(cx, |this, cx| this.handle_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                // Output without a pause keeps an event ready at all times: keys
+                // and frames get their turn between two of them.
+                yield_now().await;
+            }
+        })
     }
 
     fn handle_event(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
@@ -1675,6 +1693,7 @@ impl Render for TerminalView {
         div()
             .relative()
             .size_full()
+            .track_focus(&self.pane)
             .child(terminal.context_menu({
                 let view = cx.entity().downgrade();
                 move |menu, window, cx| {
@@ -2221,5 +2240,34 @@ mod tests {
         cx.run_until_parked();
         let url = "https://example.com/x".to_owned();
         assert_eq!(*opened.lock().unwrap(), [(url.clone(), false), (url, true)]);
+    }
+
+    /// Output that never pauses must not hold the UI thread.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn other_work_gets_a_turn_between_two_events(cx: &mut gpui_kit::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let (view, window) = cx.add_window_view(|window, cx| {
+            super::TerminalView::with_command(dir.path().into(), "/bin/cat", &[], window, cx)
+        });
+        let (events, received) = async_channel::unbounded();
+        for _ in 0..50 {
+            events.try_send(super::TerminalEvent::Bell).unwrap();
+        }
+        let (waiting, seen) = (received.clone(), Rc::new(Cell::new(0)));
+        let left = seen.clone();
+        window.update(|_, app| {
+            view.update(app, |view, cx| {
+                view._events = super::TerminalView::listen(received, cx);
+                cx.spawn(async move |_, _| seen.set(waiting.len())).detach();
+            })
+        });
+        window.run_until_parked();
+        assert!(left.get() > 40, "{} events left", left.get());
+        assert!(events.is_empty());
     }
 }

@@ -378,22 +378,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the shell tab `step` places from the active one, wrapping around.
-    pub(super) fn cycle_terminal_tab(
-        &mut self,
-        step: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cwd = self.terminal_dir();
-        let Some(count) = self.terminals.get(&cwd).map(Vec::len).filter(|&n| n > 1) else {
-            return;
-        };
-        let ix = self.active_terminal.get(&cwd).copied().unwrap_or(0);
-        let next = (ix.min(count - 1) as isize + step).rem_euclid(count as isize) as usize;
-        self.select_terminal_tab(next, window, cx);
-    }
-
     /// Closes shell tab `ix`, asking first while its shell runs, when the settings say so.
     pub(super) fn ask_close_terminal(
         &mut self,
@@ -465,27 +449,32 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let shown = cwd == self.terminal_dir();
+        let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
         let Some(tabs) = self.terminals.get_mut(&cwd) else {
             return;
         };
-        if ix < tabs.len() {
-            tabs.remove(ix);
-        }
+        let ids: Vec<_> = tabs.iter().map(Entity::entity_id).collect();
+        let Some(&closed) = ids.get(ix) else {
+            return;
+        };
+        let active = self.active_terminal.get(&cwd).copied().unwrap_or(0);
+        let next = match ids.get(active.min(ids.len() - 1)) {
+            Some(&active) if active != closed => Some(active),
+            _ => groups.after_close(&ids, closed),
+        };
+        tabs.remove(ix);
         if tabs.is_empty() {
             self.terminals.remove(&cwd);
             self.active_terminal.remove(&cwd);
+            self.terminal_groups.remove(&cwd);
             if shown {
                 self.terminal_open = false;
                 self.close_surface(Surface::Terminal, window, cx);
                 self.focus_content(window, cx);
             }
         } else {
-            let last = tabs.len() - 1;
-            let active = self.active_terminal.entry(cwd).or_insert(0);
-            if ix < *active {
-                *active -= 1;
-            }
-            *active = (*active).min(last);
+            let at = tabs.iter().position(|tab| Some(tab.entity_id()) == next);
+            self.active_terminal.insert(cwd, at.unwrap_or(0));
             if shown {
                 self.focus_terminal(window, cx);
             }

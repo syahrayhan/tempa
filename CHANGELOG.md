@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Settings can apply to all projects or to one, with where each value comes from and a reset.
 - A project can turn an agent, an MCP server or a skill off or on, and add its own MCP server.
+- Terminals can be split side by side or stacked, up to four in a group.
+- `Cmd/Ctrl+D` and `Cmd/Ctrl+Shift+D` split the terminal that has the focus.
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
 - New threads can use a fallback model when the default provider is out of usage.
 - Settings → Providers has a health check interval.
@@ -271,6 +273,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Several terminals are listed at the side instead of in a tab bar.
 - Provider handoffs now allow for attachments and unreported context.
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
@@ -350,6 +353,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A terminal whose output never pauses no longer freezes the window.
 - Enter in a text field no longer closes a dialog without saving.
 - Quitting no longer leaves a device hub running that was still starting.
 - Parallel subagents start from the commit of the chat that started them, not from the project checkout.

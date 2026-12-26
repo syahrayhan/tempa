@@ -435,7 +435,10 @@ impl Workspace {
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         let ix = match existing.filter(|ix| *ix < tabs.len()) {
             Some(ix) => {
-                tabs[ix] = view;
+                let old = std::mem::replace(&mut tabs[ix], view);
+                if let Some(groups) = self.terminal_groups.get_mut(&cwd) {
+                    groups.replace(old.entity_id(), tabs[ix].entity_id());
+                }
                 ix
             }
             None => {

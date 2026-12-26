@@ -1706,7 +1706,6 @@ pub mod layout {
     pub const DOCK_TAB_H_PX: f32 = 40.;
     /// Header of each workspace column; replaces a window-wide title bar.
     pub const TOPBAR_H_PX: f32 = 52.;
-    pub const TERMINAL_BAR_H_PX: f32 = 34.;
     pub const INPUT_H_PX: f32 = 36.;
     pub const ROW_H_COMPACT_PX: f32 = 28.;
     pub const ROW_H_COMFORTABLE_PX: f32 = 34.;
@@ -1719,9 +1718,6 @@ pub mod layout {
     }
     pub fn dock_tab_h() -> Pixels {
         px(DOCK_TAB_H_PX)
-    }
-    pub fn terminal_bar_h() -> Pixels {
-        px(TERMINAL_BAR_H_PX)
     }
     pub fn input_h() -> Pixels {
         px(INPUT_H_PX)
