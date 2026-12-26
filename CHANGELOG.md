@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
 - New threads can use a fallback model when the default provider is out of usage.
 - Settings → Providers has a health check interval.
+- Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
+- Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
+- Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
+- Add a sent or received picture back to the chat.
 - Select several chats in the sidebar: `Cmd`-click (`Ctrl`-click on Linux and Windows) adds or removes one, `Shift`-click takes a range, Escape clears.
 - Right-click the selection to unpin, snooze, settle, mark unread, regenerate titles or delete the chats together, with one question and one Undo.
 - Settings → Appearance: contrast, sizes for the prompt, code and terminal fonts, chat width, HTML preview width, and one panel width for all threads.

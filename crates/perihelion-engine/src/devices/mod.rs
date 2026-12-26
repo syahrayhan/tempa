@@ -3,6 +3,7 @@
 //! pinned version and runs it with Node as a child that listens on loopback
 //! only. Everything here blocks: call from a background thread.
 
+mod agent;
 mod capture;
 mod config;
 mod host;
@@ -30,12 +31,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use agent::Request as DeviceRequest;
+pub use agent::{DeviceContext, DeviceOutcome};
 pub use capture::clear_screenshot_files;
 pub use config::{DeviceSource, DeviceSourceKind};
 pub use host::{AndroidSdk, Env, HostReport, MachineGateway};
 pub(crate) use run::{Helper, Tool, Tools};
 pub use sources::{LOCAL_SOURCE, PlatformAvailability, SourceListing, SourceState, SourceStatus};
-pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
+pub use toolchain::{AGENT_DEVICE_VERSION, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
 pub use tools::{
     ColorFilter, Decision, DeviceAction, DeviceDetail, DeviceEventLine, DeviceSettings, Fold,
     Orientation, Permission, ScreenFrame, TextSize, Toggle,
@@ -76,6 +79,13 @@ pub struct Device {
     /// what a hub answers.
     #[serde(skip)]
     pub source: String,
+}
+
+impl Device {
+    /// The same device: ids repeat between sources, as `emulator-5554` does.
+    pub fn same(&self, other: &Device) -> bool {
+        self.id == other.id && self.source == other.source
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -139,6 +149,8 @@ pub struct Devices {
     remotes: Mutex<Vec<(String, Arc<dyn sources::Remote>)>>,
     /// "Test connection" runs under way, by the id of the source tested.
     testing: Mutex<Vec<(String, Arc<ssh::Link>)>>,
+    /// What agents hold of the devices.
+    agents: agent::Agents,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -159,6 +171,7 @@ impl Devices {
             page: Mutex::new(None),
             remotes: Mutex::default(),
             testing: Mutex::default(),
+            agents: agent::Agents::default(),
         }
     }
 
@@ -329,6 +342,7 @@ impl Devices {
     /// waits for, within about [`QUIT_GRACE`]. Nothing starts after it.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.kill_agent_daemon();
         // Their own stop may not have run yet.
         for pid in lock(&self.ending).iter() {
             process::signal_group(*pid, "TERM");
@@ -507,6 +521,15 @@ impl Devices {
     /// Boots the device if it is off and readies its stream. Gives the device
     /// as it runs now: an emulator trades its name for a serial.
     pub fn open(&self, device: &Device) -> Result<Device, String> {
+        self.open_while(device, &|| false)
+    }
+
+    /// [`Devices::open`] that also gives up once `given_up` says so.
+    fn open_while(
+        &self,
+        device: &Device,
+        given_up: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Device, String> {
         let cancel = AtomicBool::new(false);
         // A turn-off must end the wait for an emulator.
         let stops = self.stops.load(Ordering::SeqCst);
@@ -514,7 +537,7 @@ impl Devices {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !done.load(Ordering::SeqCst) {
-                    if self.stops.load(Ordering::SeqCst) != stops {
+                    if self.stops.load(Ordering::SeqCst) != stops || given_up() {
                         cancel.store(true, Ordering::SeqCst);
                         return;
                     }
@@ -539,7 +562,11 @@ impl Devices {
     /// Powers the device off.
     pub fn shutdown(&self, device: &Device) -> Result<(), String> {
         if device.source == LOCAL_SOURCE {
-            hub::shutdown(&self.local_host()?, device)
+            let host = self.local_host()?;
+            // Its agent sessions end first, while the device is still on for
+            // agent-device to close its app: a failed close keeps its claim.
+            self.release_agent_claims(&device.id);
+            hub::shutdown(&host, device)
         } else {
             self.remote(&device.source)?.shutdown(device)
         }

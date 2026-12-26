@@ -23,29 +23,59 @@ type Key = (ThreadId, u8);
 #[derive(Default)]
 pub(super) struct DeviceTabs {
     views: HashMap<Key, (Entity<DeviceView>, Subscription)>,
-    pub(super) floating: Option<Key>,
+    /// The slot of the device floating over each chat.
+    pub(super) floating: HashMap<ThreadId, u8>,
 }
 
 impl DeviceTabs {
     /// Forgets the views of chats that are gone.
     pub(super) fn drop_chats(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.views.retain(|(thread, _), _| !gone(thread));
-        if self.floating.as_ref().is_some_and(|key| gone(&key.0)) {
-            self.floating = None;
-        }
+        self.floating.retain(|thread, _| !gone(thread));
     }
 
     /// Whether a device floats over `chat`.
     pub(super) fn floats_over(&self, chat: &ThreadId) -> bool {
-        self.floating.as_ref().is_some_and(|key| key.0 == *chat)
+        self.floating.contains_key(chat)
     }
 
     /// Forgets the view of a tab that closed.
     pub(super) fn close(&mut self, key: &Key) {
         self.views.remove(key);
-        if self.floating.as_ref() == Some(key) {
-            self.floating = None;
+        if self.floating.get(&key.0) == Some(&key.1) {
+            self.floating.remove(&key.0);
         }
+    }
+
+    pub(super) fn has_view(&self, key: &Key) -> bool {
+        self.views.contains_key(key)
+    }
+
+    /// The tab of `chat` that shows `device`.
+    pub(super) fn slot_of(
+        &self,
+        chat: &ThreadId,
+        device: &perihelion_engine::Device,
+        cx: &App,
+    ) -> Option<u8> {
+        let found = self.views.iter().find(|(key, (view, _))| {
+            key.0 == *chat && view.read(cx).device().is_some_and(|d| d.same(device))
+        });
+        found.map(|(key, _)| key.1)
+    }
+
+    /// The devices the Device tabs of `chat` show.
+    pub(super) fn open_in(&self, chat: &ThreadId, cx: &App) -> Vec<perihelion_engine::Device> {
+        let mut views: Vec<_> = self
+            .views
+            .iter()
+            .filter(|(key, _)| key.0 == *chat)
+            .collect();
+        views.sort_by_key(|(key, _)| key.1);
+        views
+            .into_iter()
+            .filter_map(|(_, (view, _))| view.read(cx).device().cloned())
+            .collect()
     }
 }
 
@@ -61,11 +91,19 @@ impl Workspace {
     }
 
     pub(super) fn ensure_devices(&mut self, slot: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.device_key(slot) else {
-            return;
-        };
-        if self.devices.views.contains_key(&key) {
-            return;
+        if let Some(key) = self.device_key(slot) {
+            self.ensure_device_view(key, window, cx);
+        }
+    }
+
+    pub(super) fn ensure_device_view(
+        &mut self,
+        key: Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DeviceView> {
+        if let Some((view, _)) = self.devices.views.get(&key) {
+            return view.clone();
         }
         let engine = self.engine.clone();
         let dir = self.data_dir.join("screenshots");
@@ -75,7 +113,8 @@ impl Workspace {
             this.on_device_event(&owner, view, event, window, cx);
             cx.notify();
         });
-        self.devices.views.insert(key, (view, subscription));
+        self.devices.views.insert(key, (view.clone(), subscription));
+        view
     }
 
     fn on_device_event(
@@ -89,10 +128,10 @@ impl Workspace {
         match event {
             // Closing the floating box keeps the tab; powering off does not.
             DeviceEvent::Close
-                if self.devices.floating.as_ref() == Some(key)
+                if self.devices.floating.get(&key.0) == Some(&key.1)
                     && view.read(cx).device_id().is_some() =>
             {
-                self.dock_device(cx)
+                self.dock_device(&key.0, cx)
             }
             DeviceEvent::Close => self.close_device_tab(key, window, cx),
             DeviceEvent::AttachScreenshot(path) => {
@@ -107,19 +146,21 @@ impl Workspace {
                     .update(cx, |state, cx| state.focus(window, cx));
             }
             DeviceEvent::Float => {
-                self.dock_device(cx);
-                self.devices.floating = Some(key.clone());
+                self.dock_device(&key.0, cx);
+                self.devices.floating.insert(key.0.clone(), key.1);
                 view.update(cx, |view, cx| view.set_floating(true, cx));
                 self.close_right_panel(window, cx);
             }
             DeviceEvent::Dock => {
-                self.dock_device(cx);
+                self.dock_device(&key.0, cx);
                 self.open_surface(Surface::Device(key.1), window, cx);
             }
             // A device has one tab: show the one that already has it.
-            DeviceEvent::Opened(id) => {
+            DeviceEvent::Opened(device) => {
                 let other = self.devices.views.iter().find(|(other, (view, _))| {
-                    other.0 == key.0 && **other != *key && view.read(cx).device_id() == Some(id)
+                    other.0 == key.0
+                        && **other != *key
+                        && view.read(cx).device().is_some_and(|d| d.same(device))
                 });
                 if let Some(slot) = other.map(|(other, _)| other.1) {
                     self.close_device_tab(key, window, cx);
@@ -130,15 +171,20 @@ impl Workspace {
         }
     }
 
-    fn dock_device(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.devices.floating.take()
-            && let Some((view, _)) = self.devices.views.get(&key)
+    fn dock_device(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+        if let Some(slot) = self.devices.floating.remove(chat)
+            && let Some((view, _)) = self.devices.views.get(&(chat.clone(), slot))
         {
             view.update(cx, |view, cx| view.set_floating(false, cx));
         }
     }
 
-    fn close_device_tab(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_device_tab(
+        &mut self,
+        key: &Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .open
             .as_ref()
@@ -147,7 +193,23 @@ impl Workspace {
             self.close_surface(Surface::Device(key.1), window, cx);
         } else {
             self.forget_tab(&key.0, Surface::Device(key.1));
-            self.devices.close(key);
+            self.drop_device_view(key, cx);
+        }
+    }
+
+    /// Forgets the view of a tab that closed, and releases what the chat's
+    /// agent held of its device.
+    pub(super) fn drop_device_view(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let device = self
+            .devices
+            .views
+            .get(key)
+            .and_then(|(view, _)| view.read(cx).device().cloned());
+        self.devices.close(key);
+        if let Some(device) = device {
+            let (devices, chat) = (self.engine.devices(), key.0.clone());
+            cx.background_spawn(async move { devices.release_agent_device(&chat, &device) })
+                .detach();
         }
     }
 
@@ -156,22 +218,21 @@ impl Workspace {
         let open = self.open.as_ref().map(|open| open.thread.id.clone());
         let surface = self.surface();
         // The panel showing the floating device takes it back.
-        if let Some((thread, slot)) = &self.devices.floating
-            && open.as_ref() == Some(thread)
-            && surface == Some(Surface::Device(*slot))
+        if let Some(thread) = &open
+            && self
+                .devices
+                .floating
+                .get(thread)
+                .is_some_and(|slot| surface == Some(Surface::Device(*slot)))
         {
-            self.dock_device(cx);
+            self.dock_device(thread, cx);
         }
         let uncovered = !self.native_views_covered();
         for ((thread, slot), (view, _)) in &self.devices.views {
             let shown = uncovered
                 && open.as_ref() == Some(thread)
                 && (surface == Some(Surface::Device(*slot))
-                    || self
-                        .devices
-                        .floating
-                        .as_ref()
-                        .is_some_and(|(t, s)| t == thread && s == slot));
+                    || self.devices.floating.get(thread) == Some(slot));
             view.update(cx, |view, cx| view.set_shown(shown, cx));
         }
     }
@@ -180,8 +241,18 @@ impl Workspace {
         for (view, _) in self.devices.views.values() {
             view.update(cx, |view, cx| view.apply_settings(settings, cx));
         }
+        let agents = |s: &AppSettings| s.use_devices && s.agent_device_access;
+        if agents(&self.settings) && !agents(settings) {
+            // What agents hold ends now, not with their next session.
+            let devices = self.engine.devices();
+            cx.background_spawn(async move { devices.end_agents() })
+                .detach();
+        }
         if self.settings.use_devices && !settings.use_devices {
-            self.dock_device(cx);
+            let floating: Vec<ThreadId> = self.devices.floating.keys().cloned().collect();
+            for chat in floating {
+                self.dock_device(&chat, cx);
+            }
             // Cancelled now, so that turning them on again is not undone by it.
             let end = self.engine.devices().begin_stop();
             cx.background_spawn(async move { end() }).detach();
@@ -195,11 +266,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (thread, slot) = self.devices.floating.as_ref()?;
-        if self.panel != Panel::Chat || self.open.as_ref()?.thread.id != *thread {
+        if self.panel != Panel::Chat {
             return None;
         }
-        let view = self.device_view(*slot)?.clone();
+        let slot = *self.devices.floating.get(&self.open.as_ref()?.thread.id)?;
+        let view = self.device_view(slot)?.clone();
         let (right, width) = (dock_w + px(16.), px(300.));
         let viewport = window.viewport_size().height;
         let room = viewport - px(120.) - self.top_under_toasts(dock_w, right, width, window);
@@ -246,6 +317,21 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn turning_agent_access_off_keeps_the_devices_and_the_hub(cx: &mut TestAppContext) {
+        let (owner, _window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let devices = cx.read(|app| owner.read(app).engine.devices());
+        let mut settings = cx.read(|app| owner.read(app).settings.clone());
+        settings.use_devices = true;
+        settings.agent_device_access = true;
+        cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings.clone(), cx)));
+        devices.attach(1, "secret");
+        settings.agent_device_access = false;
+        cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings, cx)));
+        cx.run_until_parked();
+        assert!(devices.access().is_some());
+    }
+
+    #[gpui_kit::test]
     fn quitting_with_the_window_closed_stops_the_hub(cx: &mut TestAppContext) {
         let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
         let engine = cx.read(|app| owner.read(app).engine.clone());
@@ -266,7 +352,7 @@ mod tests {
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
                 view.open_surface(Surface::Device(0), window, cx);
-                view.devices.floating = Some((ids[0].clone(), 1));
+                view.devices.floating.insert(ids[0].clone(), 1);
             });
             window.render_frame(app);
             owner.update(app, |view, _| view.drop_right_panels(|id| *id == ids[0]));
@@ -274,7 +360,7 @@ mod tests {
         .unwrap();
         cx.read(|app| {
             let devices = &owner.read(app).devices;
-            assert!(devices.views.is_empty() && devices.floating.is_none());
+            assert!(devices.views.is_empty() && devices.floating.is_empty());
         });
     }
 
@@ -316,7 +402,9 @@ mod tests {
                 let view = owner.read(app).device_view(slot).unwrap().clone();
                 view.update(app, |view, _| view.show_for_test(id));
             }
-            emit(app, 2, DeviceEvent::Opened("AAA".into()));
+            let view = owner.read(app).device_view(2).unwrap();
+            let opened = view.read(app).device().unwrap().clone();
+            emit(app, 2, DeviceEvent::Opened(opened));
         })
         .unwrap();
         cx.run_until_parked();
