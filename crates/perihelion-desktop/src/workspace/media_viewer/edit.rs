@@ -7,6 +7,7 @@ use std::path::Path;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions, Subscription};
 
+use super::super::snapshot_card::PictureAt;
 use super::draw::{self, Mark, Point, Segment, Shape};
 use super::*;
 
@@ -534,6 +535,10 @@ impl MediaViewer {
                 item.name = crate::workspace::composer_attachments::file_name(&label).into();
                 item.draft = Some(label);
                 item.path = Some((path.clone(), workdir));
+                // "Copy snapshot" must not hand back what the drawing covered.
+                if let Some(snap) = &mut item.snap {
+                    snap.picture = Some(PictureAt::Draft(path.clone()));
+                }
                 item.content = Content::Picture(Arc::new(move || picture_bytes(&path)));
                 this.load(window, cx);
                 window.focus(&this.focus, cx);

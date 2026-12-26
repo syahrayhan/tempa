@@ -409,3 +409,32 @@ fn keep_drawing_keeps_the_label_being_typed(cx: &mut TestAppContext) {
         });
     }
 }
+
+/// The clipboard must not get back what a drawing covered.
+#[gpui_kit::test]
+fn a_drawn_snapshot_is_copied_with_the_drawing(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.workspace.update(cx, |ws, _| {
+        let origin = ws.attachment_origins.get_mut("red.png").unwrap();
+        origin.snap = Some(Arc::new(perihelion_engine::snapshots::SnapShotSource {
+            app_name: "Notes".into(),
+            window_title: "Secrets".into(),
+            captured_at: 0,
+            app_identifier: None,
+            app_icon: None,
+            accessibility: None,
+        }));
+    });
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw", app));
+    frame(cx, &fixture, stroke);
+    frame(cx, &fixture, |w, app| w.click("media-draw-done", app));
+    frame(cx, &fixture, |w, app| w.click("snapshot-copy-viewer", app));
+    let drawn = fixture.checkout.join(&files(cx, &fixture)[0]);
+    let copied = match cx.read_from_clipboard().unwrap().entries().first() {
+        Some(gpui_kit::ClipboardEntry::Image(image)) => image.bytes.clone(),
+        other => panic!("not a picture: {other:?}"),
+    };
+    assert_eq!(copied, std::fs::read(&drawn).unwrap());
+    std::fs::remove_dir_all(drawn.parent().unwrap()).unwrap();
+}
