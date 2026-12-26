@@ -2,8 +2,10 @@
 //! and the secrets Perihelion keeps, by name only. T3 Code has the providers on
 //! a page of the same name. No value is ever read here.
 
+use std::cell::OnceCell;
+
 use gpui_kit::component::input::Input;
-use perihelion_engine::SecretProvider;
+use perihelion_engine::{SavedSecret, SecretProvider};
 
 use super::*;
 
@@ -12,6 +14,8 @@ pub(super) struct SecretsPage {
     name: Entity<InputState>,
     account: Entity<InputState>,
     reference: Entity<InputState>,
+    /// The saved secrets, read at their first draw after [`Self::forget_saved`].
+    saved: OnceCell<std::result::Result<Vec<SavedSecret>, String>>,
     /// What the last Check said.
     checked: Option<SharedString>,
     _check: Task<()>,
@@ -23,9 +27,15 @@ impl SecretsPage {
             name: new_input(window, cx, "Name, such as Work", ""),
             account: new_input(window, cx, "Account, from `op account list`", ""),
             reference: new_input(window, cx, "op://vault/item/field", ""),
+            saved: OnceCell::new(),
             checked: None,
             _check: Task::ready(()),
         }
+    }
+
+    /// Has the next draw read the saved secrets again.
+    pub(super) fn forget_saved(&mut self) {
+        self.saved.take();
     }
 }
 
@@ -126,6 +136,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.secrets.checked = None;
+        self.secrets.forget_saved();
         let done = match self.engine.set_secret_provider(provider) {
             Ok(saved) => {
                 let provider = saved.secret_provider;
@@ -172,18 +183,28 @@ impl SettingsView {
                 .child(text)
                 .into_any_element()
         };
-        match self.engine.saved_secrets() {
+        let saved = self.secrets.saved.get_or_init(|| {
+            self.engine
+                .saved_secrets()
+                .map_err(|error| error.to_string())
+        });
+        match saved {
             Ok(saved) if saved.is_empty() => vec![note("No secrets saved.".into())],
             Ok(saved) => saved
-                .into_iter()
+                .iter()
                 .map(|secret| {
                     h_flex()
                         .px_4()
                         .py_2()
                         .gap_3()
                         .justify_between()
-                        .child(div().text_sm().child(secret.name))
-                        .child(div().text_xs().text_color(look.muted).child(secret.owner))
+                        .child(div().text_sm().child(secret.name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(look.muted)
+                                .child(secret.owner.clone()),
+                        )
                         .into_any_element()
                 })
                 .chain([note(
@@ -191,7 +212,7 @@ impl SettingsView {
                         .into(),
                 )])
                 .collect(),
-            Err(error) => vec![note(error.to_string())],
+            Err(error) => vec![note(error.clone())],
         }
     }
 }
@@ -246,5 +267,49 @@ mod tests {
 
         frame(&|w, app| w.click("remove-secret-provider", app));
         assert_eq!(engine.settings().unwrap().secret_provider, None);
+    }
+
+    #[gpui_kit::test]
+    fn saved_secrets_are_read_when_the_page_opens_and_not_at_every_draw(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(1200.), px(740.)), |window, app| {
+            let settings =
+                app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, app)
+        });
+        let (view, window) = (view.unwrap(), gpui_kit::AnyWindowHandle::from(window));
+        let shown = |cx: &mut gpui_kit::TestAppContext, open: bool| {
+            cx.update_window(window, |_, window, app| {
+                if open {
+                    view.update(app, |view, cx| {
+                        view.select_tab(SettingsTab::Secrets, window, cx)
+                    });
+                } else {
+                    view.update(app, |_, cx| cx.notify());
+                }
+                window.render_frame(app);
+                view.read(app)
+                    .secrets
+                    .saved
+                    .get()
+                    .unwrap()
+                    .clone()
+                    .unwrap()
+                    .len()
+            })
+            .unwrap()
+        };
+        assert_eq!(shown(cx, true), 0);
+        engine
+            .set_otlp_header("Authorization", "Bearer fixture")
+            .unwrap();
+        assert_eq!(shown(cx, false), 0, "a draw reads nothing");
+        assert_eq!(shown(cx, true), 1);
     }
 }

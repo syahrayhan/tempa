@@ -699,6 +699,7 @@ impl SettingsView {
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.picked = 0;
+                    this.secrets.forget_saved();
                     escape_clears(&this.search, cx);
                     cx.notify();
                 }
@@ -1030,6 +1031,7 @@ impl SettingsView {
     }
 
     fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.secrets.forget_saved();
         if !self.search.read(cx).value().is_empty() {
             clear_input(&self.search.clone(), window, cx);
             escape_clears(&self.search, cx);
