@@ -25,7 +25,7 @@ const REMOVED_REASON: &str = "This provider was removed, so nothing here can be 
 /// The row under the providers. No agent has this id.
 const ADD: &str = "add-provider";
 /// T3 Code's order of the providers. What it lacks follows, demos last.
-const ORDER: [&str; 9] = [
+const ORDER: [&str; 10] = [
     "codex",
     "claude-code",
     "cursor",
@@ -34,6 +34,7 @@ const ORDER: [&str; 9] = [
     "antigravity",
     "kiro",
     "pi",
+    "muse",
     "gemini",
 ];
 
@@ -974,7 +975,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let missing = self.auth.get(&facts.key).is_some_and(|p| p.cli.is_none());
-        let vendor = Vendor::from_id(&agent.id).filter(|_| missing && !agent.offline)?;
+        let vendor = Vendor::installer(&agent.id).filter(|_| missing && !agent.offline)?;
         Some(
             v_flex()
                 .gap_1p5()
