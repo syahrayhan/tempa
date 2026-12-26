@@ -41,6 +41,9 @@ pub(crate) struct Inner {
     /// Per Antigravity account: one start at a time, as each may write the
     /// settings the process reads as it starts.
     pub(crate) antigravity_starts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// By process id, the GitHub accounts chosen when each Claude started.
+    pub(crate) claude_github:
+        Mutex<HashMap<u32, std::collections::BTreeMap<String, perihelion_git::HostLogins>>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -214,6 +217,7 @@ impl Engine {
         }
         crate::text_generation::sweep_runs(data_dir);
         engine.sweep_kept_files();
+        engine.apply_github_accounts();
         Ok(engine)
     }
 
@@ -374,6 +378,7 @@ impl Engine {
                 account_runtime: Mutex::default(),
                 enterprise_google: Mutex::default(),
                 antigravity_starts: Mutex::default(),
+                claude_github: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
@@ -820,16 +825,18 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.connect_with(choice, workdir, ClientOptions::default(), None, None)
+        self.connect_with(choice, workdir, ClientOptions::default(), false, None, None)
     }
 
     /// [`Engine::connect`] with the given client capabilities, for `chat` when
-    /// the agent works on one of its own.
+    /// the agent works on one of its own. The agent of a chat (`for_chat`, also
+    /// a side chat) gets the GitHub login chosen for the repository it works in.
     pub(crate) fn connect_with(
         &self,
         choice: &AgentChoice,
         workdir: &Path,
         mut options: ClientOptions,
+        for_chat: bool,
         project: Option<&ProjectId>,
         chat: Option<&ThreadId>,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
@@ -860,7 +867,16 @@ impl Engine {
             // After the rules for asking, which would not know these.
             let off = self.disabled_skills(project);
             crate::skills::switch_off(&choice.provider, &off, &mut launch, &mut options);
+            let github = match for_chat {
+                true => self.hand_github_token(&choice.provider, &mut launch, workdir)?,
+                false => None,
+            };
             let result = self.spawn_agent(choice, launch, workdir, options)?;
+            if let Some(chosen) = github
+                && choice.provider == "claude-code"
+            {
+                self.note_claude_github(result.0.pid(), chosen);
+            }
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());
             }

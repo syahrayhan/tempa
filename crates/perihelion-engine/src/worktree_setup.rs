@@ -380,12 +380,20 @@ impl Engine {
                 &with_env(choice, env),
                 workdir,
                 options,
+                true,
                 project.as_ref(),
                 Some(thread_id),
             ),
             Err(error) => {
                 log::warn!("starting the agent without PERIHELION_* variables: {error}");
-                self.connect_with(choice, workdir, options, project.as_ref(), Some(thread_id))
+                self.connect_with(
+                    choice,
+                    workdir,
+                    options,
+                    true,
+                    project.as_ref(),
+                    Some(thread_id),
+                )
             }
         }
     }
