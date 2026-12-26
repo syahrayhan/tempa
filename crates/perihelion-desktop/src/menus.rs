@@ -165,7 +165,7 @@ pub(crate) fn fill(
         };
         let icon = column.then(|| icon_of(entry.icon, muted));
         if entry.children.is_empty() || entry.disabled {
-            let item = item(entry, column);
+            let item = item(entry);
             return menu.item(item.when_some(icon, |item, icon| item.icon(icon)));
         }
         let children = entry.children.clone();
@@ -185,15 +185,17 @@ fn icon_of(icon: Option<IconName>, color: Hsla) -> Icon {
         None => Icon::empty(),
     }
     .size_4()
+    // The kit's gap after an icon is 4 px, T3 Code's is 8. On the icon, so that a
+    // submenu's row, which the kit draws, lines up with the others.
+    .mr_1()
 }
 
 /// The row of `entry` without its submenu, in a menu that has no icons.
 pub(crate) fn row(entry: &Entry) -> PopupMenuItem {
-    item(entry, false)
+    item(entry)
 }
 
-/// The row of `entry`; `column` when the menu has a column of icons.
-fn item(entry: &Entry, column: bool) -> PopupMenuItem {
+fn item(entry: &Entry) -> PopupMenuItem {
     let (label, detail) = (entry.label.clone(), entry.detail.clone());
     let danger = entry.danger && !entry.disabled;
     // The comma gives a screen reader a pause between the two.
@@ -209,8 +211,6 @@ fn item(entry: &Entry, column: bool) -> PopupMenuItem {
             .h(px(28.))
             .gap_4()
             .items_center()
-            // The kit's gap after an icon is 4 px, T3 Code's is 8.
-            .when(column, |row| row.pl_1())
             .when(danger, |row| row.text_color(cx.theme().danger))
             .child(
                 div()
