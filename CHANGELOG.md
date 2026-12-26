@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
+- New threads can use a fallback model when the default provider is out of usage.
+- Settings → Providers has a health check interval.
 - Pull requests have an Artifacts tab with the files their workflow runs made; pictures and HTML pages can be opened.
 - Approve the waiting workflows of a pull request from a fork, after a question that says whose code runs.
 - React to a pull request and its comments, and edit your own comments.
@@ -247,6 +250,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Provider handoffs now allow for attachments and unreported context.
 - A file marked as viewed reads "Changed" once its diff moves.
 - Watched pull requests are still watched after a restart.
 - The keys that copy a pull request's link and number are about the one on screen.
