@@ -694,3 +694,49 @@ fn a_burst_keeps_twenty_waiting(cx: &mut TestAppContext) {
         )
     );
 }
+
+#[gpui_kit::test]
+fn a_floating_box_keeps_below_the_toasts(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let chat = t.chats[0].clone();
+    // A device first, then an agent's browser tab, both floating.
+    t.open_panel(cx, Surface::Device(0), false);
+    let slot = t.with(cx, |view, window, cx| {
+        view.close_right_panel(window, cx);
+        view.devices.floating = Some((chat.clone(), 1));
+        view.new_agent_tab(&chat, window, cx).unwrap()
+    });
+    for name in ["device-floating", "browser-floating"] {
+        if name == "browser-floating" {
+            t.with(cx, |view, window, cx| {
+                view.devices.floating = None;
+                view.present_agent_tab(&chat, slot, None, window, cx);
+            });
+        }
+        let bounds = |cx: &mut TestAppContext| {
+            t.pass(cx, SECOND);
+            t.draw(cx, |window, _| window.find(name).bounds())
+        };
+        let before = bounds(cx);
+        let reason = "the remote rejected the push ".repeat(12);
+        t.with(cx, |view, _, _| {
+            view.fail_and_keep("Couldn't push", &reason)
+        });
+        let covered = bounds(cx);
+        let id = t.with(cx, |view, _, _| view.toasts.next);
+        let toast = t.draw(cx, |window, _| {
+            window
+                .find(SharedString::from(format!("toast-{id}")))
+                .bounds()
+        });
+        assert!(
+            covered.top() >= toast.bottom(),
+            "{name}: {covered:?} {toast:?}"
+        );
+        t.draw(cx, |window, app| {
+            window.click(SharedString::from(format!("toast-close-{id}")), app)
+        });
+        t.pass(cx, SECOND);
+        assert_eq!(bounds(cx), before, "{name}");
+    }
+}

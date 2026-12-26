@@ -729,7 +729,7 @@ impl Workspace {
 
     /// Shows a tab the agent opened, as `show` and the settings say: floating
     /// over its chat, or else in the chat's panel.
-    fn present_agent_tab(
+    pub(super) fn present_agent_tab(
         &mut self,
         chat: &ThreadId,
         slot: u8,
@@ -878,15 +878,20 @@ impl Workspace {
         };
         let width = px(FLOAT.0).min(window.viewport_size().width - px(32.));
         let dock = chat.clone();
+        let right = dock_w + px(16. + beside);
+        let room = window.viewport_size().height
+            - px(120.)
+            - self.top_under_toasts(dock_w, right, width, window);
+        let height = px(FLOAT.1).min(room).max(px(0.));
         Some(
             v_flex()
                 .id("browser-floating")
                 .test_support()
                 .absolute()
-                .right(dock_w + px(16. + beside))
+                .right(right)
                 .bottom(px(120.))
                 .w(width)
-                .h(px(FLOAT.1))
+                .h(height)
                 .overflow_hidden()
                 .rounded(cx.theme().radius_lg)
                 .border_1()

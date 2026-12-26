@@ -130,6 +130,8 @@ pub(super) struct Toasts {
     heard: HashMap<Source, (SharedString, u64)>,
     told: Option<Told>,
     front_height: Rc<Cell<Pixels>>,
+    /// Where the stack ended in the last frame.
+    bottom: Rc<Cell<Pixels>>,
     /// The toast held by the pointer, where it was taken and how far it is.
     drag: Option<(u64, Point<Pixels>, Point<Pixels>)>,
     /// When the time was last counted.
@@ -150,6 +152,7 @@ impl Toasts {
             heard: HashMap::new(),
             told: None,
             front_height: Rc::default(),
+            bottom: Rc::default(),
             drag: None,
             counted: None,
             timer: None,
@@ -342,6 +345,15 @@ fn motion() -> ToastMotion {
         expanded_gap: px(12.),
         collapsed_scale_step: 0.1,
         collapsed_visible: SHOWN,
+    }
+}
+
+/// T3's margin around the stack.
+fn toast_inset(window: &Window) -> Pixels {
+    if window.viewport_size().width >= px(640.) {
+        px(32.)
+    } else {
+        px(16.)
     }
 }
 
@@ -737,11 +749,41 @@ impl Workspace {
         }
     }
 
-    /// The stack at the top right, under the header; `beside` keeps it clear of
-    /// a native page on the right.
+    /// How far the stack stands from the window's right edge, and its width.
+    /// It keeps left of a native page docked there.
+    fn toast_column(&self, dock_w: Pixels, window: &Window) -> (Pixels, Pixels) {
+        let viewport = window.viewport_size().width;
+        let inset = toast_inset(window);
+        let docked = self.surface().is_some_and(Surface::is_native);
+        let beside = if docked && !self.right_panel_floats(window) {
+            dock_w
+        } else {
+            px(0.)
+        };
+        (inset + beside, WIDTH.min(viewport - inset * 2.))
+    }
+
+    /// How high a floating box may reach and keep below the toasts, which its
+    /// native view would cover. `right` and `width` are the box's own.
+    pub(super) fn top_under_toasts(
+        &self,
+        dock_w: Pixels,
+        right: Pixels,
+        width: Pixels,
+        window: &Window,
+    ) -> Pixels {
+        let (from, column) = self.toast_column(dock_w, window);
+        let beside = right >= from + column || right + width <= from;
+        if beside || self.toasts.shown(&self.chats_on_screen()).is_empty() {
+            return px(0.);
+        }
+        self.toasts.bottom.get() + px(8.)
+    }
+
+    /// The stack at the top right, under the header.
     pub(super) fn render_toasts(
         &self,
-        beside: Pixels,
+        dock_w: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -750,13 +792,8 @@ impl Workspace {
         if shown.is_empty() {
             return None;
         }
-        let viewport = window.viewport_size().width;
-        let inset = if viewport >= px(640.) {
-            px(32.)
-        } else {
-            px(16.)
-        };
-        let width = WIDTH.min(viewport - inset * 2.);
+        let inset = toast_inset(window);
+        let (right, width) = self.toast_column(dock_w, window);
         let expanded = self.toasts.stack.is_expanded();
         let front = self.toasts.front(&open).map(|(id, _)| id);
         let mut stack = ToastStack::new("toasts", self.toasts.stack.clone())
@@ -816,11 +853,17 @@ impl Workspace {
                 });
             },
         );
+        let bottom = self.toasts.bottom.clone();
         Some(
             div()
                 .absolute()
                 .top(px(theme::layout::TOPBAR_H_PX) + inset)
-                .right(inset + beside)
+                .right(right)
+                .on_prepaint(move |bounds, _, cx| {
+                    if bottom.replace(bounds.bottom()) != bounds.bottom() {
+                        cx.refresh_windows();
+                    }
+                })
                 .child(follow.absolute().size_0())
                 .child(stack)
                 .into_any_element(),
