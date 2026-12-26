@@ -158,6 +158,13 @@ fn stop_on_the_parent_stops_its_children_and_their_children() {
         .unwrap();
     assert_eq!(stopped, [grandchild.clone(), child.clone()]);
     assert!(setup.fx.engine.pending_agent_requests().unwrap().is_empty());
+    // The stopped turn does nothing more; the next one reads the result.
+    finish(&setup, &setup.parent.id);
+    setup
+        .fx
+        .engine
+        .begin_turn(&setup.parent.id, &setup.fx.a, "and now?", false)
+        .unwrap();
     let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
     assert_eq!(status["status"], "cancelled");
     assert!(setup.wakes().is_empty());
@@ -524,4 +531,87 @@ fn an_agent_shows_the_user_words_and_returns_data_when_asked() {
         .tool("submit_output", json!({"json": "{}"}))
         .unwrap_err();
     assert!(error.contains("asked for no data"), "{error}");
+}
+
+fn finish(setup: &Setup, chat: &ThreadId) {
+    let store = setup.fx.engine.store();
+    let run = store.latest_run(chat).unwrap().unwrap();
+    store
+        .finish_run(&run.id, perihelion_core::RunStatus::Completed, 1)
+        .unwrap();
+    store
+        .modify_thread(chat, |t| t.status = perihelion_core::ThreadStatus::Idle)
+        .unwrap();
+}
+
+/// Runs `call`, and presses Stop on the parent while the worktree it makes is
+/// being checked out.
+fn stopped_mid_way<T: Send>(setup: &Setup, call: impl FnOnce() -> T + Send) -> T {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = &setup.fx;
+    let (at, go) = (fx._tmp.path().join("at"), fx._tmp.path().join("go"));
+    let hook = fx.project_dir.join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nn=0\nwhile [ ! -e '{}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n",
+            at.display(),
+            go.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::thread::scope(|scope| {
+        let call = scope.spawn(call);
+        for _ in 0..400 {
+            if at.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(at.exists(), "the hook did not run");
+        fx.engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+        std::fs::write(&go, "").unwrap();
+        call.join().unwrap()
+    })
+}
+
+#[test]
+fn stop_while_delegating_leaves_no_child() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let chats = || engine.threads(&setup.fx.project.id).unwrap().len();
+    let before = chats();
+    let error = stopped_mid_way(&setup, || {
+        setup.tool(
+            "delegate_task",
+            json!({"task": "t", "isolation": "worktree"}),
+        )
+    })
+    .unwrap_err();
+    assert!(error.contains("has ended"), "{error}");
+    assert_eq!(chats(), before);
+    assert!(engine.pending_agent_requests().unwrap().is_empty());
+    assert!(engine.delegated_by(&setup.parent.id).unwrap().is_empty());
+    // The stopped turn may do nothing more while it winds down.
+    let late = setup.tool("delegate_task", json!({"task": "t"}));
+    assert!(late.unwrap_err().contains("has ended"));
+}
+
+#[test]
+fn stop_while_handing_off_leaves_no_worktree() {
+    let setup = Setup::new();
+    let error = stopped_mid_way(&setup, || {
+        setup.tool("worktree_handoff", json!({"branch": "feature/x"}))
+    })
+    .unwrap_err();
+    assert!(error.contains("has ended"), "{error}");
+    let engine = &setup.fx.engine;
+    assert!(!engine.worktree_handoff_pending(&setup.parent.id));
+    let out = std::process::Command::new("git")
+        .args(["branch", "--list", "feature/x"])
+        .current_dir(&setup.fx.project_dir)
+        .output()
+        .unwrap();
+    assert!(out.stdout.is_empty(), "the branch is gone too");
 }

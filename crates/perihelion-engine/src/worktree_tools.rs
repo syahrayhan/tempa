@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agent_requests::RequestExtras;
 use crate::agent_tools::AgentAnswer;
+use crate::delegation::{ENDED, stop_lock};
 use crate::engine::Engine;
 use crate::settings::RuntimeMode;
 
@@ -127,6 +128,7 @@ impl Engine {
         if self.worktree_handoff_pending(caller) {
             return Err("A worktree handoff is already in progress for this chat.".into());
         }
+        let run = self.live_run(caller)?.ok_or(ENDED)?;
         if !self.can_have_worktree(&project).map_err(error)? {
             return Err("The project is not a Git repository with a commit.".into());
         }
@@ -170,11 +172,6 @@ impl Engine {
                 started_from_origin = true;
             }
         }
-        let run = self
-            .store()
-            .latest_run(caller)
-            .map_err(error)?
-            .ok_or("This chat has no turn.")?;
         let (dir, _) = self
             .worktree_place(&project, caller, branch)
             .map_err(error)?;
@@ -186,17 +183,30 @@ impl Engine {
         let asked = args["runSetupScript"].as_bool().unwrap_or(true);
         let allowed = self.chat_runtime_mode(caller) == RuntimeMode::FullAccess;
         let handoff = Handoff {
-            run: run.id.to_string(),
+            run: run.as_str().to_owned(),
             path: path.clone(),
             branch: branch.to_owned(),
             setup: asked && allowed,
         };
-        self.store()
-            .set_setting(
-                &format!("{PREFIX}{}", thread.id),
-                &serde_json::to_string(&handoff).map_err(error)?,
-            )
-            .map_err(error)?;
+        let row = serde_json::to_string(&handoff).map_err(error)?;
+        // Making the worktree took a while: Stop may have come since.
+        let written = {
+            let _stops = stop_lock();
+            match self.live_run(caller)? {
+                Some(live) if live == run => self
+                    .store()
+                    .set_setting(&format!("{PREFIX}{}", thread.id), &row)
+                    .map_err(error),
+                _ => Err(ENDED.to_owned()),
+            }
+        };
+        if let Err(error) = written {
+            self.remove_linked_worktrees(&project.id, &path);
+            if let Err(error) = repo.discard_worktree(&path, Some(branch)) {
+                log::warn!("kept worktree {}: {error}", path.display());
+            }
+            return Err(error);
+        }
         let setup = if handoff.setup {
             "scheduled"
         } else {

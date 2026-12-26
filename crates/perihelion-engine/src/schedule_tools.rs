@@ -7,7 +7,7 @@ use perihelion_core::{ProjectId, ThreadId};
 use serde_json::{Value, json};
 
 use crate::agent_tools::{AgentAnswer, AgentEffect};
-use crate::delegation::call_lock;
+use crate::delegation::{ENDED, call_lock, stop_lock};
 use crate::engine::Engine;
 use crate::schedule::Schedule;
 use crate::scheduled_tasks::{
@@ -217,6 +217,11 @@ impl Engine {
 
     fn new_schedule(&self, caller: &ThreadId, args: &Value) -> Result<AgentAnswer, String> {
         let _calls = call_lock();
+        // Waiting for that lock can take a while: Stop may have come since.
+        let _stops = stop_lock();
+        if self.live_run(caller)?.is_none() {
+            return Err(ENDED.into());
+        }
         let retry = args["clientRequestId"]
             .as_str()
             .filter(|id| !id.is_empty())

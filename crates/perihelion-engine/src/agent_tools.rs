@@ -5,7 +5,7 @@
 use perihelion_core::ThreadId;
 use serde_json::{Value, json};
 
-use crate::delegation::{AgentCatalog, AgentEntry, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
+use crate::delegation::{AgentCatalog, AgentEntry, ENDED, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
 use crate::engine::Engine;
 use crate::settings::RuntimeMode;
 use crate::task_clock::TaskDispatch;
@@ -103,13 +103,8 @@ impl Engine {
                 "{tool} is turned off in Perihelion's settings. Ask the user to turn it on."
             ));
         }
-        let running = self
-            .store()
-            .latest_run(caller)
-            .map_err(|e| e.to_string())?
-            .is_some_and(|run| run.finished_at.is_none());
-        if !running {
-            return Err("This turn has ended, so Perihelion did nothing.".into());
+        if self.live_run(caller)?.is_none() {
+            return Err(ENDED.into());
         }
         Ok(())
     }

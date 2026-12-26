@@ -8,7 +8,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::ConfigOption;
-use perihelion_core::{ItemId, RunStatus, Thread, ThreadId, ThreadStatus};
+use perihelion_core::{ItemId, ProjectId, RunId, RunStatus, Thread, ThreadId, ThreadStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -28,6 +28,9 @@ pub(crate) const MAX_PROMPT: usize = 120_000;
 /// Bytes of a result put into the wake itself, as T3 Code's.
 const INLINE_RESULT: usize = 16_000;
 const TASK_PREFIX: &str = "delegated_task:";
+/// The latest run of a chat that was stopped, which may still be winding down.
+const STOPPED_PREFIX: &str = "stopped_run:";
+pub(crate) const ENDED: &str = "This turn has ended, so Perihelion did nothing.";
 const RUNNING_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue \
                             other work, and end your turn when none is left.";
 
@@ -126,6 +129,13 @@ pub(crate) fn call_lock() -> MutexGuard<'static, ()> {
     CALLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held while a stop takes effect, and while something checks that its turn was
+/// not stopped and writes, so nothing is made for a stopped turn in between.
+pub(crate) fn stop_lock() -> MutexGuard<'static, ()> {
+    static STOPS: Mutex<()> = Mutex::new(());
+    STOPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The text of another agent, marked as such where it is handed on.
 pub(crate) fn as_data(text: &str) -> String {
     format!(
@@ -157,6 +167,26 @@ impl Engine {
         let mut tasks = self.delegated_tasks()?;
         tasks.retain(|task| task.parent == *parent);
         Ok(tasks)
+    }
+
+    /// The turn of `chat` that is at work and was not stopped.
+    pub(crate) fn live_run(&self, chat: &ThreadId) -> Result<Option<RunId>, String> {
+        let run = self.store().latest_run(chat).map_err(|e| e.to_string())?;
+        Ok(run
+            .filter(|run| run.finished_at.is_none() && !self.run_stopped(chat, &run.id))
+            .map(|run| run.id))
+    }
+
+    /// Whether the latest turn of `chat` was stopped.
+    pub(crate) fn turn_stopped(&self, chat: &ThreadId) -> bool {
+        let run = self.store().latest_run(chat);
+        run.is_ok_and(|run| run.is_some_and(|run| self.run_stopped(chat, &run.id)))
+    }
+
+    pub(crate) fn run_stopped(&self, chat: &ThreadId, run: &RunId) -> bool {
+        self.store()
+            .get_setting(&format!("{STOPPED_PREFIX}{chat}"))
+            .is_ok_and(|stopped| stopped.as_deref() == Some(run.as_str()))
     }
 
     /// `task_id` as a task of `caller`, with T3 Code's words when it is not.
@@ -340,6 +370,7 @@ impl Engine {
         {
             return self.own_task(caller, &id);
         }
+        let run = self.live_run(caller)?.ok_or(ENDED)?;
         self.delegation_limit(caller)?;
         crate::mcp_server::check_queue(self)?;
         let parent = self.thread_view(caller).map_err(|e| e.to_string())?;
@@ -381,8 +412,15 @@ impl Engine {
             }
             _ => prompt.to_owned(),
         };
-        let queued = self
-            .set_chat_runtime_mode(&child.id, mode)
+        // Making the child took a while: Stop may have come since.
+        let stops = stop_lock();
+        let still = self.live_run(caller)?.filter(|live| *live == run);
+        let queued = still
+            .ok_or_else(|| ENDED.to_owned())
+            .and_then(|_| {
+                self.set_chat_runtime_mode(&child.id, mode)
+                    .map_err(|e| e.to_string())
+            })
             .and_then(|()| {
                 self.queue_request(
                     &child.id,
@@ -396,14 +434,16 @@ impl Engine {
                         ..RequestExtras::default()
                     },
                 )
+                .map_err(|e| e.to_string())
             })
-            .map_err(|e| e.to_string())
             .and_then(|_| {
                 self.save_delegated(&task)?;
                 self.store()
                     .set_setting(&wake_key(&task.id), "1")
                     .map_err(|e| e.to_string())
             });
+        // Deleting the child takes the lock itself.
+        drop(stops);
         if let Err(error) = queued {
             let _ = self.delete_thread(&child.id, true);
             return Err(error);
@@ -648,7 +688,7 @@ impl Engine {
     /// Stops one task and what it delegated. Returns the chats whose turns the
     /// app has to stop.
     fn stop_task(&self, mut task: DelegatedTask) -> Result<Vec<ThreadId>, String> {
-        let mut stop = self.stop_delegated_tasks(&task.child)?;
+        let mut stop = self.stop_tasks_of(&task.child)?;
         self.store()
             .delete_setting(&wake_key(&task.id))
             .map_err(|e| e.to_string())?;
@@ -656,6 +696,7 @@ impl Engine {
             // A finished task keeps its result.
             return Ok(stop);
         }
+        self.mark_stopped(&task.child)?;
         task.cancelled = true;
         self.save_delegated(&task)?;
         self.drop_requests_for(&task.child)?;
@@ -676,6 +717,23 @@ impl Engine {
     /// Stop on a chat: its children stop, and none wakes it. Returns the chats
     /// whose turns the app has to stop.
     pub fn stop_delegated_tasks(&self, parent: &ThreadId) -> Result<Vec<ThreadId>, String> {
+        let _stops = stop_lock();
+        self.mark_stopped(parent)?;
+        self.stop_tasks_of(parent)
+    }
+
+    /// Notes that the turn `chat` runs now was stopped.
+    fn mark_stopped(&self, chat: &ThreadId) -> Result<(), String> {
+        if let Some(run) = self.live_run(chat)? {
+            self.store()
+                .set_setting(&format!("{STOPPED_PREFIX}{chat}"), run.as_str())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// [`Engine::stop_delegated_tasks`] under [`stop_lock`].
+    fn stop_tasks_of(&self, parent: &ThreadId) -> Result<Vec<ThreadId>, String> {
         let tasks = self.delegated_by(parent)?;
         let mut stop = Vec::new();
         for task in tasks {
@@ -703,6 +761,7 @@ impl Engine {
         } else {
             "cancel_requested"
         };
+        let _stops = stop_lock();
         let stop = self.stop_task(task)?;
         Ok((json!({"taskId": task_id, "status": status}), stop))
     }
@@ -761,6 +820,8 @@ impl Engine {
             }
         }
         for (parent, mut done) in parents {
+            // A stop may not land between taking the results and queueing them.
+            let _stops = stop_lock();
             let mut claimed = Vec::new();
             for (task, state) in done.drain(..) {
                 // Another window took it.

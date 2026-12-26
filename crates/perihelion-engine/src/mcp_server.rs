@@ -18,6 +18,7 @@ use perihelion_core::{ItemKind, Project, ThreadId};
 use serde_json::{Value, json};
 
 use crate::agent_requests::ChatProgress;
+use crate::delegation::{ENDED, as_data, stop_lock};
 use crate::engine::Engine;
 use crate::permission_modes::CALLER_CHAT_ENV;
 use crate::secret_requests::REQUEST_SECRET_TOOL;
@@ -723,6 +724,11 @@ fn create_chat(
         return Err(refusal);
     }
     let project = own_project(engine, cwd)?;
+    // A chat with no turn of its own is not one that can be stopped.
+    let turn = match caller {
+        Some(caller) => engine.live_run(caller)?,
+        None => None,
+    };
     let isolation = if worktree {
         Isolation::Worktree
     } else {
@@ -731,12 +737,29 @@ fn create_chat(
     let thread = engine
         .create_thread_from(&project.id, title, isolation, caller)
         .map_err(|e| format!("Couldn't start the chat: {e}"))?;
-    engine
-        .set_chat_runtime_mode(&thread.id, engine.caller_runtime_mode(caller))
-        .map_err(|e| format!("Couldn't start the chat: {e}"))?;
-    engine
-        .request_turn(&thread.id, message, agent.as_deref(), caller)
-        .map_err(|e| e.to_string())?;
+    // Making the chat took a while: Stop may have come since.
+    let stops = stop_lock();
+    let written = caller
+        .map_or(Ok(false), |caller| {
+            let ended = turn.is_some() && engine.live_run(caller)? != turn;
+            Ok::<_, String>(ended || engine.turn_stopped(caller))
+        })
+        .and_then(|ended| {
+            if ended {
+                return Err(ENDED.to_owned());
+            }
+            engine
+                .set_chat_runtime_mode(&thread.id, engine.caller_runtime_mode(caller))
+                .map_err(|e| format!("Couldn't start the chat: {e}"))?;
+            engine
+                .request_turn(&thread.id, message, agent.as_deref(), caller)
+                .map_err(|e| e.to_string())
+        });
+    drop(stops);
+    if let Err(error) = written {
+        let _ = engine.delete_thread(&thread.id, true);
+        return Err(error);
+    }
     let place = match &thread.branch {
         Some(branch) if thread.worktree_path.is_some() => format!(" on its own branch {branch}"),
         _ => " in the project checkout".to_owned(),
@@ -775,6 +798,9 @@ fn send_message(
     }
     if let Some(refusal) = engine.caller_refusal(caller, &id) {
         return Err(refusal);
+    }
+    if caller.is_some_and(|caller| engine.turn_stopped(caller)) {
+        return Err(ENDED.into());
     }
     let asked = engine.expect_output(&id, output)?;
     engine
@@ -1128,5 +1154,49 @@ mod tests {
             replies[2]["result"]["content"][0]["text"],
             "There are no Perihelion chats yet."
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_while_a_chat_is_being_made_leaves_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        allow(&engine, false, true);
+        let dir = tmp.path().join("demo");
+        let project = engine.create_demo_project(&dir).unwrap();
+        let caller = engine
+            .create_thread(&project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let choice = engine.agents().remove(0);
+        engine.begin_turn(&caller, &choice, "go", false).unwrap();
+        let (at, go) = (tmp.path().join("at"), tmp.path().join("go"));
+        let hook = dir.join(".git/hooks/post-checkout");
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\nn=0\nwhile [ ! -e '{}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n",
+            at.display(),
+            go.display()
+        );
+        std::fs::write(&hook, script).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = std::thread::scope(|scope| {
+            let made =
+                scope.spawn(|| create_chat(&engine, &dir, Some(&caller), "t", "m", None, true));
+            for _ in 0..400 {
+                if at.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(at.exists(), "the hook did not run");
+            engine.stop_delegated_tasks(&caller).unwrap();
+            std::fs::write(&go, "").unwrap();
+            made.join().unwrap()
+        })
+        .unwrap_err();
+        assert!(error.contains("has ended"), "{error}");
+        assert_eq!(engine.threads(&project.id).unwrap().len(), 1);
+        assert!(engine.pending_agent_requests().unwrap().is_empty());
     }
 }
