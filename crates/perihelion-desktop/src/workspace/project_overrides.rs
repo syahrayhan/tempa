@@ -30,6 +30,9 @@ pub(crate) const MERGE_METHOD_NOTE: &str =
 pub(crate) const SKILLS_NOTE: &str = "Claude, Codex and OpenCode can hide a skill. \
      Other agents have no way to hide one, so they can still use it.";
 
+/// How many skills the dialog lists before it asks: some people have hundreds.
+const MANY_SKILLS: usize = 12;
+
 /// The methods of "Default merge method" and what each is called.
 pub(crate) const MERGE_METHODS: [(&str, &str); 4] = [
     ("Last selected", ""),
@@ -332,6 +335,13 @@ impl Editor {
                 cx,
             ));
         }
+        rows
+    }
+
+    /// The switches of the project's MCP servers and skills.
+    pub(super) fn tool_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let draft = &self.draft;
+        let mut rows = Vec::new();
         let heading =
             |text: &'static str| div().text_sm().font_medium().child(text).into_any_element();
         if !self.tools.servers.is_empty() {
@@ -362,6 +372,20 @@ impl Editor {
                     .child(SKILLS_NOTE)
                     .into_any_element(),
             );
+        }
+        let count = self.tools.skills.len();
+        if count > MANY_SKILLS && !self.all_skills {
+            rows.push(
+                Button::new("project-skills-all")
+                    .outline()
+                    .label(format!("Show {count} skills"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.all_skills = true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            return rows;
         }
         for name in &self.tools.skills {
             let name = name.clone();
