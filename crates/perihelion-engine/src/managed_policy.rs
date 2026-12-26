@@ -88,8 +88,9 @@ fn locks_rule(policy: &ManagedPolicy, rule: &str) -> bool {
 
 /// Kept by their own methods, with secrets, or in a file of their own, as the
 /// shortcuts are, so no policy value could be laid over them.
-const NOT_MANAGEABLE: [&str; 8] = [
+const NOT_MANAGEABLE: [&str; 9] = [
     "keybindings",
+    "bitbucket",
     "mcp_servers",
     "provider_env",
     "text_generators",

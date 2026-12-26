@@ -298,6 +298,10 @@ pub fn pr_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueReact
 }
 
 fn read(dir: &Path, repo: &RepoId, number: u64, of: Subject) -> Result<IssueReactions> {
+    if let Some(forge) = crate::forge::forge_for(repo) {
+        let dir = crate::git::absolute(dir)?;
+        return forge.reactions(&dir, repo, number, of == Subject::PullRequest);
+    }
     let dir = &absolute(dir)?;
     let hostname = ["api", "--hostname", &repo.domain, "graphql"];
     let (program, variables) = match repo.host {

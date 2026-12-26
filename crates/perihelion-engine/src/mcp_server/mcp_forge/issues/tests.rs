@@ -241,7 +241,11 @@ fn an_unknown_repository_is_refused_and_files_nowhere() {
     let (chat, requests) = chat(Vec::new());
     let file = || chat.call("create_issue", json!({"title": "x", "repository": "x/y"}));
     // Without a remote there is no repository to name.
-    assert!(file().unwrap_err().contains("no GitHub or GitLab remote"));
+    assert!(
+        file()
+            .unwrap_err()
+            .contains("no remote on a host Perihelion reads")
+    );
     for args in [
         vec!["init", "-q"],
         vec!["remote", "add", "origin", "git@github.com:o/r.git"],

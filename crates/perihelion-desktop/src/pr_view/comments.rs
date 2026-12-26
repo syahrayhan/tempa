@@ -371,7 +371,7 @@ impl PrView {
         }
 
         let host = detail.repository.host;
-        let github = host == PrHost::GitHub;
+        let github = perihelion_git::host_caps(host).feedback;
         // Sending keeps a record on the chat, and a page has none; "Fix" still works there.
         let ours = github && self.is_branch_pr() && self.layout == PrLayout::Panel;
         let auto_send = self.auto_send.filter(|_| ours);
@@ -511,7 +511,11 @@ impl PrView {
             );
         }
         let reply = match conversation {
-            Conversation::Thread(thread) => self.render_reply(number, &thread.id, cx),
+            Conversation::Thread(thread)
+                if perihelion_git::host_caps(detail.repository.host).reply =>
+            {
+                self.render_reply(number, &thread.id, cx)
+            }
             _ => None,
         };
         let collapse = settled.map(|word| self.settled_line(id, word.to_string(), true, cx));
@@ -772,14 +776,17 @@ impl PrView {
                     .child(age(&note.at)),
             )
             // GitLab does not say who belongs to the project.
-            .when(host == PrHost::GitHub && !note.trusted, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_color(palette.warning)
-                        .child("Outside the team"),
-                )
-            })
+            .when(
+                perihelion_git::host_caps(host).membership && !note.trusted,
+                |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_color(palette.warning)
+                            .child("Outside the team"),
+                    )
+                },
+            )
     }
 
     pub(super) fn conversation_actions(
@@ -821,8 +828,9 @@ impl PrView {
         };
         let resolve = match conversation {
             Conversation::Thread(thread)
-                if detail.can_write
-                    || (!detail.viewer.is_empty() && detail.viewer == detail.author) =>
+                if perihelion_git::host_caps(detail.repository.host).resolve
+                    && (detail.can_write
+                        || (!detail.viewer.is_empty() && detail.viewer == detail.author)) =>
             {
                 Some((thread.id.clone(), thread.resolved))
             }

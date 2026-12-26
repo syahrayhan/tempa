@@ -225,6 +225,7 @@ impl Engine {
         crate::text_generation::sweep_runs(data_dir);
         engine.sweep_kept_files();
         engine.apply_github_accounts();
+        engine.apply_source_hosts();
         Ok(engine)
     }
 

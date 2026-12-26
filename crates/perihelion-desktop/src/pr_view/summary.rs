@@ -221,9 +221,11 @@ impl PrView {
                     .when(detail.labels.is_empty(), |this| {
                         this.child(div().text_color(muted).child("None"))
                     })
-                    .when(detail.can_write, |this| {
-                        this.child(self.render_picker(Kind::Labels, cx))
-                    }),
+                    .when(
+                        detail.can_write
+                            && perihelion_git::host_caps(detail.repository.host).labels,
+                        |this| this.child(self.render_picker(Kind::Labels, cx)),
+                    ),
             )
             .into_any_element()
     }

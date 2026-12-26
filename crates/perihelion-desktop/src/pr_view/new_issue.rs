@@ -328,7 +328,7 @@ impl PrView {
             None => column = column.child(note("Looking for places to file it\u{2026}")),
             Some(all) if all.is_empty() => {
                 column = column.child(note(
-                    "This project has no GitHub or GitLab repository, Linear team or Jira project to file in.",
+                    "This project has no hosted repository, Linear team or Jira project to file in.",
                 ));
             }
             Some(_) => {}

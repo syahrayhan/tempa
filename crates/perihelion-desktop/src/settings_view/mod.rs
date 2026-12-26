@@ -52,6 +52,7 @@ mod settle_days;
 mod snapshot_recorder;
 mod snapshots;
 mod snooze_options;
+mod source_hosts;
 mod storage;
 mod tabs;
 mod theme_search;
@@ -619,6 +620,7 @@ pub struct SettingsView {
     jira: Entity<InputState>,
     trackers: trackers::TrackerPanel,
     github: github::GithubPanel,
+    hosts: source_hosts::HostsPanel,
     // Storage
     stats: Option<StorageStats>,
     stats_error: Option<SharedString>,
@@ -938,6 +940,7 @@ impl SettingsView {
             jira,
             trackers: trackers::TrackerPanel::new(window, cx),
             github: github::GithubPanel::default(),
+            hosts: source_hosts::HostsPanel::default(),
             stats: None,
             stats_error: None,
             pruning: false,
@@ -1080,6 +1083,7 @@ impl SettingsView {
                 self.refresh_agents();
                 self.refresh_trackers(cx);
                 self.refresh_github(cx);
+                self.refresh_source_hosts(cx);
             }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),

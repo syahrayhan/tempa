@@ -223,7 +223,8 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let own = detail.viewer.is_empty() || detail.viewer == detail.author;
-        if own || detail.state != PrState::Open {
+        let comment = perihelion_git::host_caps(detail.repository.host).comment;
+        if own || detail.state != PrState::Open || !comment {
             return None;
         }
         let approved = detail.reviewers.iter().any(|reviewer| {
@@ -577,11 +578,8 @@ impl PrView {
             _ => return div().into_any_element(),
         };
         let host = detail.repository.host;
-        let host_name = if host == PrHost::GitLab {
-            "GitLab"
-        } else {
-            "GitHub"
-        };
+        let host_name = host.name();
+        let caps = perihelion_git::repo_caps(&detail.repository);
         let open = matches!(detail.state, PrState::Open | PrState::Draft);
         let change = can_change(&detail);
         let control = primary_control(&detail);
@@ -825,23 +823,21 @@ impl PrView {
                     cx,
                 ),
             ),
-            PrState::Closed if change => last.push(self.confirm_row(
+            PrState::Closed if change && caps.reopen => last.push(self.confirm_row(
                 Row::new("pr-menu-reopen", "Reopen pull request", IconName::RotateCcw),
                 "Confirm reopen?",
                 PrAction::Reopen,
                 cx,
             )),
-            PrState::Merged if detail.can_write && host == PrHost::GitHub => {
-                last.push(self.confirm_row(
-                    Row::new("pr-menu-revert", "Revert changes", IconName::RotateCcw).danger(),
-                    "Confirm revert?",
-                    PrAction::Revert,
-                    cx,
-                ))
-            }
+            PrState::Merged if detail.can_write && caps.revert => last.push(self.confirm_row(
+                Row::new("pr-menu-revert", "Revert changes", IconName::RotateCcw).danger(),
+                "Confirm revert?",
+                PrAction::Revert,
+                cx,
+            )),
             _ => {}
         }
-        if host == PrHost::GitHub && !open && !detail.is_fork && detail.can_write {
+        if caps.delete_branch && !open && !detail.is_fork && detail.can_write {
             let branch = detail.info.head_branch.clone();
             if !last.is_empty() {
                 last.push(third.into_any_element());

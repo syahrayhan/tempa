@@ -976,6 +976,7 @@ impl PrView {
         let open = matches!(
             &self.detail,
             Load::Ready(detail) if matches!(detail.state, PrState::Open | PrState::Draft)
+                && perihelion_git::host_caps(detail.repository.host).comment
         );
         let next = guide.stops.get(at + 1).map(|next| next.title.clone());
         column
