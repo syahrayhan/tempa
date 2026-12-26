@@ -469,6 +469,10 @@ impl Engine {
         // A command must stay the whole prompt.
         if !command {
             prompt_text = with_captures(prompt_text, &captures);
+            match self.take_mcp_app_notes(thread_id) {
+                Ok(notes) => prompt_text.push_str(&notes),
+                Err(error) => warnings.push(format!("could not read the apps' notes: {error}")),
+            }
         }
 
         // The user's message shows which memories went with it.

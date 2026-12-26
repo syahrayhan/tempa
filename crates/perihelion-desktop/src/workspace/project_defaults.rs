@@ -3,7 +3,18 @@
 use super::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use perihelion_engine::McpServerConfig;
 use perihelion_engine::{InheritedDefaults, ProjectChatDefault, ProjectDefaults, ProjectShell};
+use std::path::PathBuf;
+
+/// What the project's sessions can be given, before its own switches.
+#[derive(Default)]
+pub(super) struct ProjectTools {
+    pub(super) servers: Vec<McpServerConfig>,
+    pub(super) skills: Vec<String>,
+    /// Those Settings switches off for every project.
+    pub(super) skills_off: Vec<String>,
+}
 
 pub(super) struct Editor {
     pub(super) owner: WeakEntity<Workspace>,
@@ -13,6 +24,10 @@ pub(super) struct Editor {
     pub(super) error: Option<String>,
     /// What the project inherits, read off the UI thread once.
     pub(super) inherited: Option<InheritedDefaults>,
+    /// The project's MCP servers and skills, read with `inherited`.
+    pub(super) tools: ProjectTools,
+    /// More skills than fit were asked for.
+    pub(super) all_skills: bool,
     /// The repository's `gh` login choice, when there is one to make; read off the UI thread.
     pub(super) github: Option<perihelion_engine::GithubProjectAccount>,
     guide: Entity<TextareaState>,
@@ -171,6 +186,8 @@ impl Workspace {
                 saved,
                 error: None,
                 inherited: None,
+                tools: ProjectTools::default(),
+                all_skills: false,
                 github: None,
                 guide,
                 _guide: typed,
@@ -179,6 +196,7 @@ impl Workspace {
         let engine = self.engine.clone();
         let id = editor.read(cx).project.id.clone();
         let path = editor.read(cx).project.root_path.clone();
+        let root = PathBuf::from(&path);
         editor.update(cx, |_, cx| {
             // Tests set it themselves: they must not reach the user's `gh`.
             if !cfg!(test) {
@@ -195,10 +213,18 @@ impl Workspace {
                 .detach();
             }
             cx.spawn(async move |editor, cx| {
-                let inherited = cx
-                    .background_spawn(async move { engine.inherited_defaults(&id) })
+                let (inherited, tools) = cx
+                    .background_spawn(async move {
+                        let tools = ProjectTools {
+                            servers: engine.mcp_project_servers(&id),
+                            skills: engine.skill_names(Some(&root)),
+                            skills_off: engine.disabled_skills(None),
+                        };
+                        (engine.inherited_defaults(&id), tools)
+                    })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
+                    editor.tools = tools;
                     match inherited {
                         Ok(inherited) => editor.inherited = Some(inherited),
                         Err(error) => editor.error = Some(error.to_string()),
@@ -475,7 +501,8 @@ impl Render for Editor {
                                     });
                                 }))
                             })
-                    })));
+                    })))
+            .children(self.tool_rows(cx));
 
         options.into_any_element()
     }
@@ -811,13 +838,15 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
-    fn a_login_picked_for_a_project_is_saved_for_its_repository(cx: &mut gpui_kit::TestAppContext) {
+    /// The dialog of a project of its own, open in a window.
+    fn open_editor(
+        engine: &Engine,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<Editor>) {
         use std::{cell::RefCell, rc::Rc};
 
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let engine = Engine::in_memory(data.path()).unwrap();
         let project = engine.add_project(folder.path()).unwrap();
         cx.update(gpui_kit::init);
         let editor = Rc::new(RefCell::new(None));
@@ -843,6 +872,14 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         let editor = editor.borrow().clone().unwrap();
+        (frame, editor)
+    }
+
+    #[gpui_kit::test]
+    fn a_login_picked_for_a_project_is_saved_for_its_repository(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let (frame, editor) = open_editor(&engine, cx);
         cx.update_window(frame.into(), |_, window, app| {
             editor.update(app, |editor, cx| {
                 // A host nobody else's `gh` has, so the choice this test saves signs nothing in.
@@ -871,5 +908,24 @@ mod tests {
         let settings = engine.settings().unwrap();
         let chosen = &settings.github_logins["project.github.test"];
         assert_eq!(chosen.repositories["acme/app"], "bot");
+    }
+
+    #[gpui_kit::test]
+    fn hundreds_of_skills_wait_behind_one_button(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let (_, editor) = open_editor(&engine, cx);
+        let mut rows = |count: usize, all: bool| {
+            editor.update(cx, |editor, cx| {
+                editor.tools.skills = (0..count).map(|n| format!("skill {n}")).collect();
+                editor.all_skills = all;
+                editor.tool_rows(cx).len()
+            })
+        };
+        // A heading and a note stand above the rows.
+        assert_eq!(rows(0, false), 0);
+        assert_eq!(rows(12, false), 2 + 12);
+        assert_eq!(rows(300, false), 2 + 1);
+        assert_eq!(rows(300, true), 2 + 300);
     }
 }

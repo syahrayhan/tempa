@@ -6,6 +6,7 @@
 //! Set `PERIHELION_THEME=light` for the light theme, and `PERIHELION_PR=ready` for a pull request on the
 //! opened chat's branch (see `pr_fixture` for the other states).
 //! Set `PERIHELION_PAGE=page.html` for a visual reply with that page in the sample chat.
+//! Set `PERIHELION_APP=app.html` for an MCP app with that page there.
 
 mod pr_fixture;
 
@@ -288,6 +289,20 @@ fn seed(engine: &Engine, root: &Path) -> ThreadId {
             store
                 .insert_html_render(&thread_id, "Visual: Page", detail, &page)
                 .expect("publish the page")
+                .expect("a running turn");
+            finish(RunStatus::Completed);
+        }
+        if chat.title.starts_with("Sync offline")
+            && let Ok(page) = std::env::var("PERIHELION_APP")
+        {
+            let page = std::fs::read_to_string(page).expect("read PERIHELION_APP");
+            let finish = |status| store.finish_run(&run_id, status, at).expect("set the run");
+            finish(RunStatus::Running);
+            let detail = json!({"mcp_app": {"server": "charts", "tool": "sales", "input": {},
+                "result": {"content": [{"type": "text", "text": "March: 42 orders"}]}}});
+            store
+                .insert_app_page(&thread_id, "App from charts: sales", detail, &page)
+                .expect("keep the app")
                 .expect("a running turn");
             finish(RunStatus::Completed);
         }
