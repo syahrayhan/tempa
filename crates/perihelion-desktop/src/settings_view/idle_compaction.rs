@@ -57,7 +57,7 @@ impl SettingsView {
             look,
             "Compact idle threads",
             Some(WHAT.into()),
-            managed::managed_note(locked, control),
+            managed_note(locked, control),
         )
     }
 
