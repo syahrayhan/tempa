@@ -1,0 +1,237 @@
+//! The questions agents wait on: their cards, sending the answer, and what
+//! becomes of typed words when a question goes away unanswered.
+
+use perihelion_acp::{AcpError, Answers};
+use perihelion_engine::{AnswerFiles, PendingQuestion, QuestionOutcome};
+
+use super::question_card::{CardEvent, QuestionCard};
+use super::*;
+
+/// Which agent asked.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Asker {
+    /// A chat's turn: its key in `live` and that process.
+    Turn(String, u64),
+    /// A chat's side agent.
+    Side(ThreadId),
+}
+
+/// A question with its card.
+pub(super) struct Card {
+    pub(super) asker: Asker,
+    pub(super) request: String,
+    pub(super) view: Entity<QuestionCard>,
+    _events: Subscription,
+}
+
+impl Workspace {
+    pub(super) fn new_card(
+        &mut self,
+        asker: Asker,
+        thread: &ThreadId,
+        question: PendingQuestion,
+        cx: &mut Context<Self>,
+    ) -> Card {
+        // Only the chat on screen may move the focus to its card.
+        let composer = (self.open.as_ref())
+            .is_some_and(|open| open.thread.id == *thread)
+            .then(|| self.composer.focus_handle(cx));
+        let view =
+            cx.new(|cx| QuestionCard::new(question.message, question.elicitation, composer, cx));
+        let request = question.request_id;
+        let events = {
+            let (asker, request) = (asker.clone(), request.clone());
+            cx.subscribe(&view, move |this, _, event: &CardEvent, cx| {
+                let answers = match event {
+                    CardEvent::Send(answers) => Some(answers.clone()),
+                    CardEvent::Dismiss => None,
+                };
+                this.answer_question(&asker, &request, answers, cx);
+            })
+        };
+        Card {
+            asker,
+            request,
+            view,
+            _events: events,
+        }
+    }
+
+    /// Brings the cards of the turn under `key` in line with its questions.
+    /// Returns the chat when the agent has asked something new.
+    pub(super) fn sync_questions(&mut self, key: &str, cx: &mut Context<Self>) -> Option<ThreadId> {
+        let live = self.live.get(key)?;
+        let asker = Asker::Turn(key.to_owned(), live.generation);
+        let thread = live.thread_id.clone();
+        let open: Vec<PendingQuestion> = live
+            .recorder
+            .as_ref()
+            .map(|recorder| recorder.questions().cloned().collect())
+            .unwrap_or_default();
+        let (kept, gone): (Vec<Card>, Vec<Card>) = std::mem::take(&mut self.cards)
+            .into_iter()
+            .partition(|card| {
+                !matches!(&card.asker, Asker::Turn(other, _) if other == key)
+                    || card.asker == asker && open.iter().any(|q| q.request_id == card.request)
+            });
+        self.cards = kept;
+        self.keep_drafts(&thread, &gone, cx);
+        let mut asked = None;
+        for question in open {
+            let known = self
+                .cards
+                .iter()
+                .any(|card| card.asker == asker && card.request == question.request_id);
+            if !known {
+                let card = self.new_card(asker.clone(), &thread, question, cx);
+                self.cards.push(card);
+                asked = Some(thread.clone());
+            }
+        }
+        asked
+    }
+
+    /// Words typed into questions that went away move to the chat's draft.
+    pub(super) fn keep_drafts(&mut self, thread: &ThreadId, gone: &[Card], cx: &mut Context<Self>) {
+        let typed: Vec<String> = gone
+            .iter()
+            .flat_map(|card| card.view.read(cx).drafts())
+            .collect();
+        if !typed.is_empty() {
+            let draft = drafts::ComposerDraft {
+                text: typed.join("\n\n"),
+                ..Default::default()
+            };
+            self.recover_draft_later(thread.clone(), draft, cx);
+        }
+    }
+
+    /// The card to show for `thread`'s turn: the oldest question first.
+    pub(super) fn question_card_of(&self, thread: &ThreadId) -> Option<Entity<QuestionCard>> {
+        self.cards
+            .iter()
+            .find(|card| match &card.asker {
+                Asker::Turn(key, generation) => self.live.get(key).is_some_and(|live| {
+                    live.thread_id == *thread && live.generation == *generation
+                }),
+                Asker::Side(_) => false,
+            })
+            .map(|card| card.view.clone())
+    }
+
+    /// The card under a pane that only follows its chat.
+    pub(super) fn pane_question(&self, thread: &ThreadId) -> Option<impl IntoElement> {
+        self.question_card_of(thread)
+            .map(|card| div().flex_none().p_2().child(card))
+    }
+
+    /// The card in the composer's place, with the turn's Stop beside it.
+    pub(super) fn render_question_composer(
+        &self,
+        open: &OpenThread,
+        card: Entity<QuestionCard>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .child(card)
+            .when(open.running.is_some(), |this| {
+                this.child(
+                    h_flex().justify_end().child(
+                        Button::new("question-stop")
+                            .ghost()
+                            .small()
+                            .icon(IconName::CircleStop)
+                            .label("Stop")
+                            .tooltip("Stop the turn that asks")
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx))),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Sends the answer, or with `None` the dismissal, and records it.
+    fn answer_question(
+        &mut self,
+        asker: &Asker,
+        request: &str,
+        answers: Option<Answers>,
+        cx: &mut Context<Self>,
+    ) {
+        let connection = match asker {
+            Asker::Turn(key, generation) => self
+                .live
+                .get(key)
+                .filter(|live| live.generation == *generation)
+                .map(|live| live.connection.clone()),
+            Asker::Side(thread) => self.side_connection(thread),
+        };
+        let sent = match connection {
+            Some(connection) => connection.respond_question(request, answers.as_ref()),
+            None => Err(AcpError::UnknownQuestion),
+        };
+        if let Err(error) = sent {
+            self.notice = Some(format!("Couldn't send the answer: {error}").into());
+            if let Some(card) = self.card(asker, request) {
+                card.update(cx, |card, cx| card.retry(cx));
+            }
+            return cx.notify();
+        }
+        match asker {
+            Asker::Turn(key, _) => {
+                // Removed first, so its words do not move to the composer.
+                self.cards
+                    .retain(|card| card.asker != *asker || card.request != request);
+                let Some(live) = self.live.get_mut(key) else {
+                    return;
+                };
+                let thread = live.thread_id.clone();
+                let Some(recorder) = live.recorder.as_mut() else {
+                    return;
+                };
+                let files = AnswerFiles::new();
+                let outcome = match &answers {
+                    Some(answers) => QuestionOutcome::Answered {
+                        answers,
+                        files: &files,
+                    },
+                    None => QuestionOutcome::Dismissed,
+                };
+                let changes = recorder.close_question(request, outcome);
+                self.show_changes(&thread, changes);
+                self.reload_projects();
+            }
+            Asker::Side(thread) => self.close_side_question(thread, request, answers.is_some()),
+        }
+        cx.notify();
+    }
+
+    fn card(&self, asker: &Asker, request: &str) -> Option<Entity<QuestionCard>> {
+        let side = match asker {
+            Asker::Side(thread) => self.side_cards(thread),
+            Asker::Turn(..) => &self.cards,
+        };
+        side.iter()
+            .find(|card| card.asker == *asker && card.request == request)
+            .map(|card| card.view.clone())
+    }
+
+    fn show_changes(&mut self, thread: &ThreadId, changes: Vec<perihelion_engine::ItemChange>) {
+        for split in self.panes_of(thread) {
+            for change in &changes {
+                upsert(&mut split.items, change.item.clone());
+            }
+        }
+        if let Some(open) = &mut self.open
+            && open.thread.id == *thread
+        {
+            for change in changes {
+                let ix = upsert(&mut open.items, change.item);
+                open.transcript.changed(ix);
+            }
+        }
+    }
+}

@@ -217,11 +217,11 @@ impl SettingsView {
             setting_row(
                 &look,
                 "Desktop notifications",
-                Some("System alerts when a thread finishes, fails, or needs approval. Status and approval prompts inside Perihelion always show.".into()),
+                Some("System alerts when a thread finishes, fails, or needs approval or input. Status, approval prompts and questions inside Perihelion always show.".into()),
                 desktop,
             ),
             self.switch_row(&look, "notify-completed", "Completed", "", s.notify_on_completed, |s, v| s.notify_on_completed = v, cx),
-            self.switch_row(&look, "notify-approval", "Approval needed", "", s.notify_on_approval, |s, v| s.notify_on_approval = v, cx),
+            self.switch_row(&look, "notify-approval", "Approval or input needed", "", s.notify_on_approval, |s, v| s.notify_on_approval = v, cx),
             self.switch_row(&look, "notify-failed", "Failed", "", s.notify_on_failed, |s, v| s.notify_on_failed = v, cx),
             self.switch_row(
                 &look,

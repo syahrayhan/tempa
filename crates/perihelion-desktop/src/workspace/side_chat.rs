@@ -57,6 +57,8 @@ pub(super) struct SideChat {
     /// Model the side chat was started with (`None`: the agent's own).
     model: Option<String>,
     scroll: ScrollHandle,
+    /// What the side agent asks, the oldest first.
+    cards: Vec<asking::Card>,
 }
 
 impl SideChat {
@@ -80,6 +82,7 @@ impl SideChat {
             tool_kinds: HashMap::new(),
             model: None,
             scroll: ScrollHandle::new(),
+            cards: Vec::new(),
         }
     }
 
@@ -497,6 +500,33 @@ impl Workspace {
             return;
         };
         match event {
+            AgentEvent::Question {
+                request_id,
+                session_id,
+                message,
+                elicitation,
+            } => {
+                let question = perihelion_engine::PendingQuestion {
+                    request_id,
+                    session_id,
+                    message,
+                    elicitation: *elicitation,
+                };
+                let asker = asking::Asker::Side(thread_id.clone());
+                let card = self.new_card(asker, thread_id, question, cx);
+                if let Some(chat) = self.side_chats.get_mut(thread_id) {
+                    chat.cards.push(card);
+                }
+                return cx.notify();
+            }
+            AgentEvent::QuestionWithdrawn { request_id } => {
+                let (gone, kept) = std::mem::take(&mut chat.cards)
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|card| card.request == request_id);
+                chat.cards = kept;
+                self.keep_drafts(thread_id, &gone, cx);
+                return cx.notify();
+            }
             AgentEvent::SessionConfig { session_id, config } => {
                 chat.config = Some(config.clone());
                 if let Some(model) = chat.model.as_deref().filter(|model| *model != "default")
@@ -614,6 +644,7 @@ impl Workspace {
                 ));
             }
             AgentEvent::Exited { .. } => {
+                chat.cards.clear();
                 if chat.busy {
                     chat.note("The side agent stopped. Ask again to restart it.");
                 }
@@ -629,6 +660,29 @@ impl Workspace {
         }
         chat.scroll.scroll_to_bottom();
         cx.notify();
+    }
+
+    pub(super) fn side_connection(&self, thread: &ThreadId) -> Option<AgentConnection> {
+        self.side_chats.get(thread)?.connection.clone()
+    }
+
+    pub(super) fn side_cards(&self, thread: &ThreadId) -> &[asking::Card] {
+        self.side_chats
+            .get(thread)
+            .map(|chat| chat.cards.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// The side agent's question has its answer; the panel says which way.
+    pub(super) fn close_side_question(&mut self, thread: &ThreadId, request: &str, answered: bool) {
+        if let Some(chat) = self.side_chats.get_mut(thread) {
+            chat.cards.retain(|card| card.request != request);
+            chat.note(if answered {
+                "You answered the agent's question."
+            } else {
+                "You dismissed the agent's question."
+            });
+        }
     }
 
     /// Ends the open thread's side chat and hides the panel.
@@ -858,6 +912,7 @@ impl Workspace {
                 .into_any_element()
         };
 
+        let asks = chat.and_then(|chat| chat.cards.first());
         let composer = h_flex()
             .flex_none()
             .w_full()
@@ -898,7 +953,14 @@ impl Workspace {
                 .children(self.side_source_link(open, cx))
                 .child(body)
                 .children(self.render_side_quote(&open.thread.id, cx))
-                .child(composer)
+                .child(match asks {
+                    Some(card) => div()
+                        .flex_none()
+                        .p_2()
+                        .child(card.view.clone())
+                        .into_any_element(),
+                    None => composer.into_any_element(),
+                })
                 .into_any_element(),
         )
     }

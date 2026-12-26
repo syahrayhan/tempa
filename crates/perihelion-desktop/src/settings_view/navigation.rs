@@ -468,7 +468,7 @@ impl Group {
             Self::System => &[
                 "Desktop notifications",
                 "Completed",
-                "Approval needed",
+                "Approval or input needed",
                 "Failed",
                 "Only when Perihelion is in the background",
                 "Notification sound",
@@ -672,7 +672,7 @@ impl Group {
     /// that only show after a choice in it.
     fn row_words(row: &str) -> &'static str {
         match row {
-            "Approval needed" => "needs approval",
+            "Approval or input needed" => "approval needed needs approval asks a question",
             "perihelion command" => "cli terminal shell path install command line tool",
             "Completed" => "task completed",
             "Failed" => "task failed",
@@ -811,7 +811,7 @@ impl Group {
             Self::System => restore! {
                 desktop_notifications => "Desktop notifications",
                 notify_on_completed => "Completed",
-                notify_on_approval => "Approval needed",
+                notify_on_approval => "Approval or input needed",
                 notify_on_failed => "Failed",
                 notify_only_in_background => "Only when Perihelion is in the background",
                 notification_sound => "Notification sound",

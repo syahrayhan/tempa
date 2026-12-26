@@ -1,0 +1,107 @@
+//! An agent's question, from the request to the answer, in the window.
+
+use super::prompt_tests::Fake;
+use super::*;
+use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+
+/// Asks on its first prompt and ends the turn once it is answered.
+const ASKS: &str = r#"while IFS= read -r line; do
+printf '%s\n' "$line" >> "$0"
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+case "$line" in
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+*'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+  printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Pick","requestedSchema":{"type":"object","properties":{"store":{"type":"string","title":"Store","oneOf":[{"const":"r","title":"Redis"},{"const":"s","title":"SQLite"}]},"why":{"type":"string","title":"Why"}},"required":["store"]}}}' ;;
+*'"id":99,'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$turn" ;;
+*'"method":"session/cancel"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$turn" ;;
+esac
+done"#;
+
+/// A chat whose agent has just asked.
+fn asked(cx: &mut TestAppContext) -> Fake {
+    let fake = Fake::with_agent(cx, ASKS);
+    cx.update(|app| crate::workspace::init(app));
+    let target = TurnTarget {
+        thread_id: fake.thread.clone(),
+        workdir: fake.folder.path().into(),
+        model: None,
+        options: Vec::new(),
+    };
+    let choice = fake.choice.clone();
+    fake.act(cx, |ws, w, cx| {
+        // Sent from the composer, as a user does.
+        ws.composer.update(cx, |composer, cx| composer.focus(w, cx));
+        let message = TurnMessage::Typed("go".into());
+        assert!(ws.launch_turn(target, choice, message, Vec::new(), w, cx));
+    });
+    fake.wait(cx, |ws| !ws.cards.is_empty());
+    fake
+}
+
+fn click(fake: &Fake, cx: &mut TestAppContext, id: &'static str) {
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.click(id, app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn question_item(ws: &Workspace) -> &Item {
+    let items = &ws.open.as_ref().unwrap().items;
+    items
+        .iter()
+        .find(|item| item.kind == ItemKind::Question)
+        .expect("a question item")
+}
+
+#[gpui_kit::test]
+fn a_pick_goes_on_and_the_answers_are_sent_once(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    click(&fake, cx, "question-option-0");
+    // One choice goes on by itself to the second question.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    assert!(fake.answers().is_empty(), "no answer before Submit");
+    click(&fake, cx, "question-submit");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    fake.act(cx, |ws, _, _| {
+        let item = question_item(ws);
+        assert!(item.text.starts_with("Answered questions"), "{}", item.text);
+        assert!(item.text.contains("Answer: Redis"), "{}", item.text);
+    });
+    let sent = fake.answers();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("\"store\":\"r\""), "{sent:?}");
+}
+
+#[gpui_kit::test]
+fn typed_words_of_a_stopped_question_move_to_the_composer(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    click(&fake, cx, "question-option-1");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.input("because it is here", app);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, cx| ws.stop_turn(cx));
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "because it is here");
+        let item = question_item(ws);
+        assert!(
+            item.text.starts_with("Question not answered"),
+            "{}",
+            item.text
+        );
+    });
+}

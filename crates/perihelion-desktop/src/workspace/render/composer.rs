@@ -14,6 +14,9 @@ fn emphasis(button: Button, default: bool) -> Button {
 
 impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(card) = self.question_card_of(&open.thread.id) {
+            return self.render_question_composer(open, card, cx);
+        }
         let palette = theme::palette(cx);
         let mut controls = Controls::new(
             self.preparing_open(),
