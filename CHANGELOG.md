@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `perihelion thread` gains `configure`, `unsettle`, `send --fresh`, answering a waiting question, `--option` and `--worktree BASE`. Unknown commands print the usage instead of opening the app.
+- `perihelion triage`, `perihelion doctor --dry-run` and `perihelion trace summary --since`.
+- `perihelion policy check`, `show`, `settings`, `sign` and `templates`. A managed policy can come from a macOS device profile, or be hosted on the web and signed.
+- Settings → Diagnostics shows the app's log and its recent failures.
+- A pull request link in a chat offers Link to thread and Unlink from thread.
 - Muse Code is available as an agent, with streaming, tool calls, approvals, questions, models and reasoning levels.
 - Settings shows Muse Code's version and can update it when its own launcher installed it.
 - Read aloud can use ElevenLabs, Grok TTS or OpenRouter voices, with a model, voice and preview for each. The reply is sent to the provider you pick, which bills your API key.
@@ -313,6 +318,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Agents and the command line can only set the options of an agent that the composer offers; the permission mode follows the chat's own.
 - Read aloud and dictation share the saved keys. Removing one asks first.
 - Stop on a question card ends the whole turn, with the tasks it handed out.
 - A chat with tasks still running at other agents can't be archived.
