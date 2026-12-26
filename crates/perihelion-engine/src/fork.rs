@@ -2,7 +2,7 @@
 
 use perihelion_core::{
     Item, ItemId, ItemKind, ItemStatus, ProviderSession, ProviderSessionId, Run, RunId, RunStatus,
-    Thread, ThreadId, ThreadStatus, now_ms,
+    SentAttachments, Thread, ThreadId, ThreadStatus, now_ms,
 };
 
 use crate::engine::Engine;
@@ -149,10 +149,14 @@ impl Engine {
             item
         };
         for original in &produced {
+            let mut detail = original.detail.clone();
+            if let Some(detail) = &mut detail {
+                SentAttachments::forget_sources(detail);
+            }
             let copy = next_item(
                 original.kind,
                 original.text.clone(),
-                original.detail.clone(),
+                detail,
                 original.status,
             );
             store.insert_item(&copy)?;

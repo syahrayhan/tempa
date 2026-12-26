@@ -1,5 +1,6 @@
 //! Turn planning: runs, checkpoints and portable context handoff.
 
+use crate::snapshots::{SnapShotSource, with_captures};
 use std::{borrow::Cow, collections::HashSet};
 
 use perihelion_core::{
@@ -27,6 +28,7 @@ pub struct UserMessageContext {
     more_attachments: usize,
     as_typed: bool,
     downgrade_prefix: Option<String>,
+    captures: Vec<SnapShotSource>,
 }
 
 impl UserMessageContext {
@@ -56,6 +58,13 @@ impl UserMessageContext {
             more.saturating_add(files.len().saturating_sub(SENT_ATTACHMENTS_LIMIT));
         files.truncate(SENT_ATTACHMENTS_LIMIT);
         self.attachments = files;
+        self
+    }
+
+    /// The windows pictured in the message's attachments. The agent is told
+    /// about them; the message keeps the words as typed.
+    pub fn with_captures(mut self, captures: Vec<SnapShotSource>) -> Self {
+        self.captures = captures;
         self
     }
 
@@ -335,6 +344,7 @@ impl Engine {
         let reply = context.reply_to.clone();
         let as_typed = context.as_typed;
         let downgrade_prefix = context.downgrade_prefix.clone();
+        let captures = context.captures.clone();
         let user_id = ItemId::generate();
         let user_item = Item {
             detail: context.into_detail(thread_id, &user_id),
@@ -456,7 +466,9 @@ impl Engine {
             }
         }
 
+        // A command must stay the whole prompt.
         if !command {
+            prompt_text = with_captures(prompt_text, &captures);
             match self.take_mcp_app_notes(thread_id) {
                 Ok(notes) => prompt_text.push_str(&notes),
                 Err(error) => warnings.push(format!("could not read the apps' notes: {error}")),

@@ -190,7 +190,11 @@ impl Workspace {
                 let result =
                     std::fs::File::create_new(&path).and_then(|mut file| file.write_all(&bytes));
                 match result {
-                    Ok(()) => self.attach_to_draft(&thread, &[path], &workdir, true, cx),
+                    Ok(()) => {
+                        let pasted = std::slice::from_ref(&path);
+                        self.attach_to_draft(&thread, pasted, &workdir, true, cx);
+                        self.restore_copied(&path, &workdir, &bytes);
+                    }
                     Err(error) => self.fail("Couldn't keep the pasted picture", error),
                 }
             }

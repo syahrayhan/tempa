@@ -14,6 +14,8 @@ const MAX_SIDE: u32 = 8_192;
 const MAX_PIXELS: u64 = 24_000_000;
 pub(crate) const THUMB_EDGE: u32 = 192;
 pub(crate) const VIEW_EDGE: u32 = 2_048;
+/// Twice the width of a captured picture's card.
+pub(crate) const CARD_EDGE: u32 = 416;
 // Limit transient decode memory even when several chats or windows switch.
 static DECODE: Mutex<()> = Mutex::new(());
 
@@ -127,6 +129,10 @@ fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResul
     let _permit = DECODE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scaled_picture(read_bytes(file)?, format, edge)
+}
+
+fn read_bytes(file: File) -> PreviewResult<Vec<u8>> {
     if file.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
         return Err("Image is too large to preview (limit: 16 MB).");
     }
@@ -137,7 +143,12 @@ fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResul
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Image is too large to preview (limit: 16 MB).");
     }
-    scaled_picture(bytes, format, edge)
+    Ok(bytes)
+}
+
+/// The bytes of a picture file as they are, within the preview limits.
+pub(crate) fn picture_bytes(path: &Path) -> PreviewResult<Vec<u8>> {
+    read_bytes(local_file(path)?)
 }
 
 /// [`read_picture`] for bytes already in hand, within the same limits.
@@ -175,6 +186,8 @@ pub(crate) struct PickedAttachment {
     checkout: std::path::PathBuf,
     source: perihelion_core::AttachmentRoot,
     relative: String,
+    /// The window a SnapShot pictured.
+    pub(crate) snap: Option<Arc<perihelion_engine::snapshots::SnapShotSource>>,
 }
 
 pub(crate) fn pasted_root() -> std::path::PathBuf {
@@ -221,6 +234,7 @@ impl PickedAttachment {
             checkout: checkout.to_owned(),
             source,
             relative: relative.to_owned(),
+            snap: None,
         })
     }
 }
@@ -234,7 +248,9 @@ pub(crate) enum SentPreview {
     },
 }
 
-pub(crate) use sent_local::{record as record_attachment, view as read_sent_preview};
+pub(crate) use sent_local::{
+    bytes as read_sent_bytes, record as record_attachment, view as read_sent_preview,
+};
 
 #[cfg(unix)]
 mod sent_local {
@@ -326,10 +342,12 @@ mod sent_local {
         })
     }
 
-    pub(crate) fn view(
-        locator: &SentAttachmentLocator,
+    /// The directory and name of the file `locator` means, if it still is the
+    /// same regular file.
+    fn entry<'a>(
+        locator: &'a SentAttachmentLocator,
         workdir: &Path,
-    ) -> PreviewResult<SentPreview> {
+    ) -> PreviewResult<(File, &'a std::ffi::OsStr, &'a Path, AttachmentVersion)> {
         // Anchor walks to the same opened directories. Never follow child
         // symlinks or reopen a pathname after validating its identity.
         let checkout = directory(workdir).ok_or(MISSING)?;
@@ -345,6 +363,48 @@ mod sent_local {
         if current != locator.original {
             return Err(MISSING);
         }
+        Ok((parent, name, relative, current))
+    }
+
+    fn unchanged(file: &impl std::os::fd::AsFd, original: &AttachmentVersion) -> bool {
+        posix::fstat(file).ok().and_then(version).as_ref() == Some(original)
+    }
+
+    fn open(
+        parent: &File,
+        name: &std::ffi::OsStr,
+        original: &AttachmentVersion,
+    ) -> PreviewResult<File> {
+        let fd = posix::openat(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| MISSING)?;
+        if !unchanged(&fd, original) {
+            return Err(MISSING);
+        }
+        Ok(fd.into())
+    }
+
+    /// A sent picture's file as it is.
+    pub(crate) fn bytes(locator: &SentAttachmentLocator, workdir: &Path) -> PreviewResult<Vec<u8>> {
+        let (parent, name, relative, _) = entry(locator, workdir)?;
+        image_format(relative).ok_or(MISSING)?;
+        let file = open(&parent, name, &locator.original)?;
+        let bytes = read_bytes(file.try_clone().map_err(|_| MISSING)?)?;
+        if !unchanged(&file, &locator.original) {
+            return Err(MISSING);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn view(
+        locator: &SentAttachmentLocator,
+        workdir: &Path,
+    ) -> PreviewResult<SentPreview> {
+        let (parent, name, relative, current) = entry(locator, workdir)?;
         let format = image_format(relative);
         let kind = crate::preview_view::attachment_kind(relative);
         if format.is_none() && kind.is_none() {
@@ -353,18 +413,8 @@ mod sent_local {
                 bytes: current.bytes,
             });
         }
-        let fd = posix::openat(
-            &parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|_| MISSING)?;
-        if posix::fstat(&fd).ok().and_then(version).as_ref() != Some(&locator.original) {
-            return Err(MISSING);
-        }
         // Drop the decoded result if an in-place edit raced the read.
-        let file: File = fd.into();
+        let file = open(&parent, name, &locator.original)?;
         let input = file.try_clone().map_err(|_| MISSING)?;
         let result = match (format, kind) {
             (Some(format), _) => {
@@ -375,7 +425,7 @@ mod sent_local {
             ))),
             _ => unreachable!("only kinds with a verified decoder reach this branch"),
         };
-        if posix::fstat(&file).ok().and_then(version).as_ref() != Some(&locator.original) {
+        if !unchanged(&file, &locator.original) {
             return Err(MISSING);
         }
         result
@@ -389,6 +439,10 @@ mod sent_local {
 
     pub(crate) fn record(_: &PickedAttachment, _: &Path) -> Option<SentAttachmentLocator> {
         None
+    }
+
+    pub(crate) fn bytes(_: &SentAttachmentLocator, _: &Path) -> PreviewResult<Vec<u8>> {
+        Err("The original attachment is no longer available in this chat.")
     }
 
     pub(crate) fn view(_: &SentAttachmentLocator, _: &Path) -> PreviewResult<SentPreview> {

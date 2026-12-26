@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → Devices takes a machine over SSH as a source; its simulators, emulators and phones appear in the device panel.
 - Settings → Devices takes a Simlock pool; its devices can be leased and returned.
 - The device list shows each source's devices, and a source that fails does not hide the others.
+- SnapShots (macOS, off by default): a shortcut that works in any app puts a picture of the window in front into your draft, with the app's name, the window's title and, if you want, its text.
+- A SnapShot shows as a card with the app's icon, its accessibility data and Copy snapshot, in the draft and in the sent message.
+- Settings → SnapShots: setup, a recorder for the shortcut, capture sound, flash and animation.
+- Find in the terminal (`Cmd+F`, elsewhere `Ctrl+Shift+F`) and in PDF previews.
 - Sign in to MCP servers with an address in the browser (OAuth).
 - Settings lists the MCP servers found in your agents' own configurations.
 - MCP servers and skills can be switched per project; a skill can be hidden from Claude, Codex and OpenCode.
@@ -233,6 +237,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Find in thread counts, marks and steps through every occurrence instead of messages.
 - MCP servers started by a command now start at the first tool call. "Start with every session" brings the old way back for one server.
 - Menus have T3 Code's rows, order, icons and shortcuts; the app's further actions are under "More".
 - New worktrees start from the remote's default branch. Turn it off with Settings → Worktrees → "Start from remote".
