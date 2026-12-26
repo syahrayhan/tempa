@@ -342,6 +342,17 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_picture_takes_its_empty_folder_along() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("capture");
+        std::fs::create_dir(&folder).unwrap();
+        let picture = folder.join("window.png");
+        std::fs::write(&picture, b"png").unwrap();
+        discard(&picture);
+        assert!(!folder.exists() && temp.path().exists());
+    }
+
+    #[test]
     fn app_text_is_read_only_when_wanted_and_allowed() {
         let fake = Fake::new(vec![window(1, "Notes", 10., 10.)], (10, 10));
         let taken = take(&*fake).unwrap();
