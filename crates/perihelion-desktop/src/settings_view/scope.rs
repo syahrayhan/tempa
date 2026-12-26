@@ -212,7 +212,12 @@ impl SettingsView {
 
     /// The page as a picked project shows it: what cannot differ per project is
     /// read only and says so.
-    pub(super) fn scoped_page(&self, sections: Sections, look: &Look) -> Sections {
+    pub(super) fn scoped_page(
+        &self,
+        sections: Sections,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Sections {
         if self.scoped().is_none() {
             return sections;
         }
@@ -227,6 +232,9 @@ impl SettingsView {
             .map(|(group, body)| {
                 if !gone && rows_per_project(group) {
                     return (group, body);
+                }
+                if !gone && group == Group::Providers {
+                    return (group, self.project_agents_section(look, cx));
                 }
                 let notice = div()
                     .px_4()

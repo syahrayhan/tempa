@@ -463,6 +463,8 @@ pub struct Workspace {
     composer_scopes: HashSet<String>,
     /// Providers the open chat's project turned off.
     off_providers: Vec<String>,
+    /// The providers the open project turns on although Settings turns them off.
+    project_agents: std::collections::BTreeSet<String>,
     agent_ix: usize,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
@@ -1249,6 +1251,7 @@ impl Workspace {
             agents,
             composer_scopes,
             off_providers: Vec::new(),
+            project_agents: Default::default(),
             agent_ix,
             blocked_named_scope: None,
             projects: Vec::new(),
@@ -1672,6 +1675,7 @@ impl Workspace {
             .engine
             .providers_off(&view.thread.project_id)
             .unwrap_or_default();
+        self.sync_project_agents(&view.thread.project_id);
         self.agent_ix = default_agent_ix(&self.settings, &self.agents, &self.off_providers);
         self.selected_model = None;
         self.selected_options.clear();

@@ -692,6 +692,15 @@ impl Engine {
     /// accounts emit their default terminal login plus one choice per added
     /// Perihelion account.
     pub fn workspace_agents(&self) -> Vec<AgentChoice> {
+        self.workspace_agents_with(&Default::default())
+    }
+
+    /// [`Engine::workspace_agents`] with the providers in `on` turned on, also
+    /// those Settings turns off.
+    pub(crate) fn workspace_agents_with(
+        &self,
+        on: &std::collections::BTreeSet<String>,
+    ) -> Vec<AgentChoice> {
         let demo = |id: &str, label: &str, model: &str| {
             let launch = perihelion_acp::mock_launch();
             AgentChoice {
@@ -759,7 +768,7 @@ impl Engine {
                     account.as_ref().map(|a| a.id.as_str()),
                 );
                 apply_override(&mut own, settings.override_of(&instance));
-                let enabled = !settings.is_off(&instance);
+                let enabled = !settings.is_off(&instance) || on.contains(&preset.id);
                 let available = enabled && perihelion_acp::is_preset_available(&own);
                 let mut launch = own.launch;
                 let account_dir = account
@@ -813,7 +822,7 @@ impl Engine {
                 }
                 let launch = cfg.to_launch();
                 let default_model = cfg.default_model.clone();
-                let enabled = cfg.enabled && !settings.is_off(&cfg.id);
+                let enabled = cfg.enabled && !settings.is_off(&cfg.id) || on.contains(&cfg.id);
                 choices.push(AgentChoice {
                     enabled,
                     available: enabled && perihelion_acp::is_available(&launch),
@@ -869,7 +878,9 @@ impl Engine {
             }
             self.ensure_current_account(choice)?;
             // Read now: the choice may be older than the switch.
-            if self.settings()?.is_off(&choice.provider_scope()) || !choice.enabled {
+            let off = self.settings()?.is_off(&choice.provider_scope())
+                && !project.is_some_and(|p| self.project_agents_on(p).contains(&choice.provider));
+            if off || !choice.enabled {
                 return Err(Error::Invalid(disabled_message(&choice.label)));
             }
             if choice.needs_account {

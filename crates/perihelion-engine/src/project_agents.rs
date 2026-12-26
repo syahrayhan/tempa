@@ -1,0 +1,114 @@
+//! Agents a project turns on or off for itself. Off is in its defaults; on,
+//! for an agent Settings turns off, is kept apart, so that an older Perihelion
+//! saving the defaults cannot lose it.
+
+use std::collections::BTreeSet;
+
+use perihelion_core::ProjectId;
+
+use crate::engine::{AgentChoice, Engine};
+use crate::error::{Error, Result};
+
+fn key(id: &ProjectId) -> String {
+    format!("project_agents_on:{id}")
+}
+
+impl Engine {
+    /// The providers the project turns on although Settings turns them off. A
+    /// damaged entry is dropped alone.
+    pub fn project_agents_on(&self, id: &ProjectId) -> BTreeSet<String> {
+        let saved = self.store().get_setting(&key(id)).ok().flatten();
+        saved
+            .and_then(|v| serde_json::from_str::<Vec<serde_json::Value>>(&v).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// The agents to choose from in a chat of `project`.
+    pub fn agents_in(&self, project: &ProjectId) -> Vec<AgentChoice> {
+        self.workspace_agents_with(&self.project_agents_on(project))
+    }
+
+    /// Turns `provider` on or off for `project` alone. A turn that runs
+    /// finishes; [`Engine::check_agent_on`] refuses the next one.
+    ///
+    /// # Errors
+    /// When the project is gone, or the value cannot be saved.
+    pub fn set_project_agent(&self, project: &ProjectId, provider: &str, on: bool) -> Result<()> {
+        let mut defaults = self.project_defaults(project)?;
+        defaults.disabled_providers.retain(|id| id != provider);
+        if !on {
+            defaults.disabled_providers.push(provider.to_owned());
+        }
+        self.save_project_defaults(project, &defaults)?;
+        let mut kept = self.project_agents_on(project);
+        kept.remove(provider);
+        // Only an agent that is off everywhere needs to be turned on here.
+        let off_everywhere = |agents: Vec<AgentChoice>| {
+            let mut of = agents.iter().filter(|a| a.provider == provider).peekable();
+            of.peek().is_some() && of.all(|a| !a.enabled)
+        };
+        if on && off_everywhere(self.workspace_agents()) && self.policy_allows_provider(provider) {
+            kept.insert(provider.to_owned());
+        }
+        if kept.is_empty() {
+            self.store().delete_setting(&key(project))?;
+        } else {
+            let value = serde_json::to_string(&kept)
+                .map_err(|_| Error::Invalid("Couldn't serialize project agents".into()))?;
+            self.store().set_setting(&key(project), &value)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Isolation;
+
+    #[test]
+    fn a_project_turns_an_agent_off_or_on_without_touching_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let [one, two] = ["one", "two"].map(|name| dir.path().join(name));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let [a, b] = [&one, &two].map(|at| engine.add_project(at).unwrap().id);
+        let chat = engine
+            .create_thread(&a, "t", Isolation::ProjectRoot)
+            .unwrap();
+        let demo = |agents: Vec<AgentChoice>| {
+            agents
+                .into_iter()
+                .find(|x| x.provider == "perihelion-demo")
+                .unwrap()
+        };
+        let choice = demo(engine.workspace_agents());
+
+        engine
+            .set_project_agent(&a, "perihelion-demo", false)
+            .unwrap();
+        let refused = engine.begin_turn(&chat.id, &choice, "no", false);
+        assert!(refused.unwrap_err().to_string().contains("turned off"));
+        assert!(engine.providers_off(&b).unwrap().is_empty());
+        engine
+            .set_project_agent(&a, "perihelion-demo", true)
+            .unwrap();
+        assert!(engine.providers_off(&a).unwrap().is_empty());
+        assert!(engine.project_agents_on(&a).is_empty());
+
+        // Off in Settings, on in one project.
+        engine.set_instance_enabled("codex", false).unwrap();
+        let codex =
+            |agents: Vec<AgentChoice>| agents.into_iter().find(|x| x.provider == "codex").unwrap();
+        engine.set_project_agent(&a, "codex", true).unwrap();
+        assert!(codex(engine.agents_in(&a)).enabled);
+        assert!(!codex(engine.agents_in(&b)).enabled);
+        assert!(!codex(engine.workspace_agents()).enabled);
+        engine.set_project_agent(&a, "codex", false).unwrap();
+        assert!(!codex(engine.agents_in(&a)).enabled);
+    }
+}

@@ -147,6 +147,26 @@ impl Workspace {
         self.off_providers.contains(&agent.provider)
     }
 
+    /// The agents Settings turns off and the open project turns on.
+    pub(super) fn turn_on_for_project(&self, agents: &mut [AgentChoice]) {
+        for agent in agents {
+            if !agent.enabled && self.project_agents.contains(&agent.provider) {
+                agent.enabled = true;
+                agent.available = perihelion_acp::is_available(&agent.launch);
+            }
+        }
+    }
+
+    /// Takes the agents `project` turns on for itself, and lets go of those
+    /// of the project left.
+    pub(super) fn sync_project_agents(&mut self, project: &ProjectId) {
+        let on = self.engine.project_agents_on(project);
+        if on != self.project_agents {
+            self.project_agents = on;
+            self.set_agents(self.engine.workspace_agents());
+        }
+    }
+
     pub(super) fn reload_off_providers(&mut self) {
         self.off_providers = self
             .open
@@ -600,6 +620,33 @@ mod tests {
     use perihelion_acp::ModelOption;
 
     use crate::settings_view::choose_menu_item;
+
+    #[gpui_kit::test]
+    fn a_project_that_turns_an_agent_on_offers_it_until_another_is_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, window, _ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, _| {
+                let project = ws.open.as_ref().unwrap().project.id.clone();
+                ws.engine.set_instance_enabled("codex", false).unwrap();
+                ws.engine
+                    .set_project_agent(&project, "codex", true)
+                    .unwrap();
+                let codex = |ws: &Workspace| {
+                    (ws.agents.iter())
+                        .find(|agent| agent.provider == "codex")
+                        .is_some_and(|agent| agent.enabled)
+                };
+                ws.reload_agents();
+                assert!(codex(ws));
+                ws.sync_project_agents(&ProjectId::generate());
+                assert!(!codex(ws));
+            });
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn the_project_dialog_renames_on_enter_and_refuses_an_empty_name(

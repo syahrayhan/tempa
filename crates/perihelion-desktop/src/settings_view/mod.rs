@@ -43,6 +43,7 @@ mod registry;
 mod row_layout;
 mod scheduled_tasks;
 mod scope;
+mod scope_agents;
 mod scope_rows;
 mod secrets;
 mod settle_days;
@@ -1613,7 +1614,7 @@ impl Render for SettingsView {
             self.settings = shared;
         }
         let body = self
-            .scoped_page(page, &look)
+            .scoped_page(page, &look, cx)
             .into_iter()
             .map(|(_, body)| body);
         h_flex()
