@@ -1163,8 +1163,8 @@ fn only_the_cancelled_request_is_refused_not_words_that_hold_it() {
     assert!(why.contains("cancelled"), "{why}");
 }
 
-/// Perihelion compacts the idle `chat` by itself.
-fn compacted(setup: &Setup, chat: &ThreadId) {
+/// Perihelion begins to compact the idle `chat` by itself.
+fn compacting(setup: &Setup, chat: &ThreadId) {
     let engine = &setup.fx.engine;
     let last = engine.store().latest_run(chat).unwrap().unwrap();
     let mut session = engine
@@ -1181,34 +1181,55 @@ fn compacted(setup: &Setup, chat: &ThreadId) {
         .begin_turn_with_context(chat, &setup.fx.a, "/compact", true, context)
         .unwrap();
     assert_eq!(engine.chat_progress(chat).unwrap(), ChatProgress::Working);
-    finish(setup, chat);
 }
 
 #[test]
 fn a_compaction_does_not_replace_what_the_chat_answered() {
     let setup = Setup::new();
     let engine = &setup.fx.engine;
-    let schema = json!({"type": "object"});
-    let args = json!({"task": "count", "outputSchema": schema});
-    let reply = setup.tool("delegate_task", args).unwrap();
-    let child = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    let (task, child) = setup.delegate("count");
     setup.run_child(&child);
-    let task = json!({"taskId": reply["taskId"]});
+    let task = json!({"taskId": task});
     let before = setup.tool("task_status", task.clone()).unwrap();
     assert_eq!(before["status"], "completed");
     assert!(before["summary"].is_string());
 
-    compacted(&setup, &child);
-    let after = setup.tool("task_status", task).unwrap();
-    assert_eq!(after, before);
+    // The user stops the compaction, which ends the chat's turn, not the task.
+    compacting(&setup, &child);
+    let store = engine.store();
+    let run = store.latest_run(&child).unwrap().unwrap();
+    store
+        .finish_run(&run.id, perihelion_core::RunStatus::Interrupted, 1)
+        .unwrap();
+    store
+        .modify_thread(&child, |t| t.status = perihelion_core::ThreadStatus::Idle)
+        .unwrap();
+    assert_eq!(setup.tool("task_status", task).unwrap(), before);
+}
 
-    // What waits for the end of a turn still knows that turn.
-    let made = setup.tool("worktree_handoff", json!({"branch": "feature/x"}));
-    made.unwrap();
-    finish(&setup, &setup.parent.id);
-    compacted(&setup, &setup.parent.id);
-    assert_eq!(engine.apply_worktree_handoffs().unwrap().len(), 1);
-    assert_eq!(engine.pending_agent_requests().unwrap().len(), 1);
+#[test]
+fn what_waits_for_the_end_of_a_turn_knows_it_after_a_compaction() {
+    for way in ["move", "archive"] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let parent = &setup.parent.id;
+        let (tool, args) = match way {
+            "move" => ("worktree_handoff", json!({"branch": "feature/x"})),
+            _ => ("organize_chat", json!({"action": "archive"})),
+        };
+        setup.tool(tool, args).unwrap();
+        finish(&setup, parent);
+        compacting(&setup, parent);
+        assert!(engine.apply_worktree_handoffs().unwrap().is_empty());
+        assert!(!engine.close_finished_chats().unwrap());
+        finish(&setup, parent);
+        if way == "move" {
+            assert_eq!(engine.apply_worktree_handoffs().unwrap().len(), 1);
+            assert_eq!(engine.pending_agent_requests().unwrap().len(), 1);
+        } else {
+            assert!(engine.close_finished_chats().unwrap());
+        }
+    }
 }
 
 #[test]
@@ -1220,6 +1241,51 @@ fn a_queued_message_taken_back_ends_the_wait_for_it() {
     engine.cancel_agent_request(&request).unwrap();
     let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
     assert_eq!(status["status"], "failed");
+}
+
+#[test]
+fn a_follow_up_taken_back_leaves_the_task_before_it() {
+    // The follow-up comes before the task begins, while it runs, and after it.
+    for when in ["claimed", "running", "done"] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let (task, child) = setup.delegate("count");
+        let first = engine.pending_agent_requests().unwrap().remove(0);
+        engine.claim_agent_request(&first).unwrap();
+        let begin = || {
+            engine
+                .begin_turn(&child, &setup.fx.a, &first.text, false)
+                .unwrap();
+        };
+        if when != "claimed" {
+            begin();
+        }
+        if when == "done" {
+            finish(&setup, &child);
+        }
+        engine
+            .request_turn(&child, "and more", None, Some(&setup.parent.id))
+            .unwrap();
+        let second = engine.pending_agent_requests().unwrap().remove(0);
+        engine.cancel_agent_request(&second).unwrap();
+        let status = || {
+            let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+            status["status"].as_str().unwrap().to_owned()
+        };
+        match when {
+            "claimed" => {
+                assert_eq!(status(), "queued");
+                begin();
+                finish(&setup, &child);
+            }
+            "running" => {
+                assert_eq!(status(), "running");
+                finish(&setup, &child);
+            }
+            _ => {}
+        }
+        assert_eq!(status(), "completed", "{when}");
+    }
 }
 
 #[test]

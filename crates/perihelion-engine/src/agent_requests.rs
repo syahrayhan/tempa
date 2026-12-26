@@ -236,14 +236,27 @@ impl Engine {
     /// Takes `request` off the queue for good, so nobody waits for its answer.
     pub fn cancel_agent_request(&self, request: &AgentRequest) -> Result<()> {
         let _stops = stop_lock();
+        let store = &self.inner.store;
         let chat = &request.thread_id;
-        if self.inner.store.delete_setting(&request.key)?
-            && !self
-                .pending_agent_requests()?
-                .iter()
-                .any(|other| other.thread_id == *chat)
-        {
-            self.agent_turn_failed(chat, "This message was cancelled before it started.");
+        if !store.delete_setting(&request.key)? {
+            return Ok(());
+        }
+        // One that still waits, or that the app is about to begin, answers later.
+        let another = self
+            .pending_agent_requests()?
+            .iter()
+            .any(|other| other.thread_id == *chat);
+        if another || store.get_setting(&claimed_key(chat))?.is_some() {
+            return Ok(());
+        }
+        match self.latest_asked_run(chat)? {
+            // The chat stands where it stood without the message.
+            Some(run) => {
+                store.set_setting(&last_request_key(chat), &run.started_at.to_string())?;
+            }
+            None => {
+                self.agent_turn_failed(chat, "This message was cancelled before it started.");
+            }
         }
         Ok(())
     }
@@ -457,6 +470,10 @@ impl Engine {
         {
             log::warn!("couldn't note that the turn of {thread_id} failed: {error}");
         }
+        // Nothing is about to begin any more.
+        if let Err(error) = self.inner.store.delete_setting(&claimed_key(thread_id)) {
+            log::warn!("couldn't note that the turn of {thread_id} failed: {error}");
+        }
     }
 
     /// Takes `request` off the queue without running it and says `reason` in
@@ -487,9 +504,7 @@ impl Engine {
             run_status: None,
             created_at: now_ms(),
         })?;
-        self.inner
-            .store
-            .set_setting(&refused_key(thread_id), reason)?;
+        self.agent_turn_failed(thread_id, reason);
         Ok(true)
     }
 
