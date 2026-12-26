@@ -282,7 +282,7 @@ impl Workspace {
             window.focus(focus, cx);
         }
         let declined = std::mem::take(&mut self.usage_overview.page.declined);
-        let unasked = self.usage_overview.page.settings.unasked();
+        let unasked = self.usage_overview.page.settings.unasked(&self.agents);
         self.change_usage_settings(
             |settings| {
                 for provider in unasked {
@@ -309,7 +309,7 @@ impl Workspace {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        let question = !page.settings.unasked().is_empty();
+        let question = !page.settings.unasked(&self.agents).is_empty();
         let body = if let Some(error) = &page.unreadable {
             muted(format!("Usage settings could not be read: {error}"), cx).into_any_element()
         } else if question {
@@ -458,7 +458,7 @@ impl Workspace {
     /// Nothing is read for an agent before this is answered.
     fn render_usage_question(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = &self.usage_overview.page;
-        let unasked = page.settings.unasked();
+        let unasked = page.settings.unasked(&self.agents);
         let none = unasked.iter().all(|p| page.declined.contains(p));
         let rows: Vec<_> = unasked
             .into_iter()
@@ -1044,7 +1044,7 @@ mod tests {
             w.render_frame(app);
             w.click("open-usage-overview", app);
             w.render_frame(app);
-            assert!(engine.settings().unwrap().usage.unasked().len() == 4);
+            assert!(engine.settings().unwrap().usage.unasked(&[]).len() == 4);
             w.click("usage-deny", app);
         })
         .unwrap();
@@ -1052,7 +1052,7 @@ mod tests {
         cx.update_window(window.into(), |_, w, app| {
             w.render_frame(app);
             let usage = engine.settings().unwrap().usage;
-            assert!(usage.unasked().is_empty());
+            assert!(usage.unasked(&[]).is_empty());
             assert!(!usage.allowed(UsageProvider::Claude));
             let page = |app: &App| {
                 let page = &workspace.read(app).usage_overview.page;

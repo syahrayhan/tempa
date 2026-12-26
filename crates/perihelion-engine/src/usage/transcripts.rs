@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Record, Speed, Tokens, UsageProvider};
+use super::{Record, Speed, Tokens, UsageProvider, pricing};
 
 pub(super) fn count(value: &Value) -> u64 {
     value
@@ -189,7 +189,8 @@ struct Pending {
 }
 
 /// Codex counters carry no model or service tier, so both are carried forward
-/// from earlier lines. Saved with the scan so a grown file resumes.
+/// from earlier lines. Saved with the scan so a grown file resumes. Pi uses its
+/// `session` for the same.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct CodexState {
@@ -551,6 +552,326 @@ pub(super) fn parse_codex(line: &str, state: &mut CodexState, out: &mut Vec<Reco
     state.last_signature = Some(last);
     out.extend(bridged.iter().map(|p| state.record(p.usage, p)));
     out.push(state.record(last, &state.here(time, last)));
+}
+
+// Pi ----------------------------------------------------------------------
+
+/// pi-ai's scripted provider for tests and demos: its usage is made up.
+const PI_FAUX: &str = "faux";
+
+#[derive(Deserialize)]
+struct PiLine {
+    #[serde(rename = "type", default)]
+    kind: Value,
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    timestamp: Value,
+    #[serde(default)]
+    provider: Value,
+    #[serde(default)]
+    model: Value,
+    #[serde(default)]
+    usage: Value,
+    message: Option<PiMessage>,
+}
+
+#[derive(Deserialize)]
+struct PiMessage {
+    #[serde(default)]
+    role: Value,
+    #[serde(default)]
+    provider: Value,
+    #[serde(default)]
+    model: Value,
+    #[serde(rename = "responseModel")]
+    response_model: Option<Value>,
+    #[serde(default)]
+    usage: Value,
+}
+
+/// One line of a Pi session, ported from T3 Code's `provider-pi/usage.ts`
+/// (MIT). The session's id comes from its first line, kept in `state`.
+pub(super) fn parse_pi(line: &str, state: &mut CodexState, out: &mut Vec<Record>) {
+    if !line.contains("\"usage\"") && !line.contains("\"session\"") {
+        return;
+    }
+    let Ok(entry) = serde_json::from_str::<PiLine>(line) else {
+        return;
+    };
+    let kind = entry.kind.as_str().unwrap_or_default();
+    if kind == "session" {
+        if let Some(id) = text(&entry.id) {
+            state.session = id.to_owned();
+        }
+        return;
+    }
+    let (Some(id), Some(at)) = (text(&entry.id), entry.timestamp.as_str()) else {
+        return;
+    };
+    let Some(time) = time_ms(at) else {
+        return;
+    };
+    // Who billed it and on what model, where the entry says.
+    let (usage, billed) = match (kind, &entry.message) {
+        ("message", Some(message)) => match message.role.as_str() {
+            Some("assistant") => {
+                let (Some(provider), Some(model)) = (text(&message.provider), text(&message.model))
+                else {
+                    return;
+                };
+                let answered = match &message.response_model {
+                    Some(value) => match text(value) {
+                        Some(model) => model,
+                        None => return,
+                    },
+                    None => model,
+                };
+                (&message.usage, Some((provider, answered)))
+            }
+            Some("toolResult") => (&message.usage, None),
+            _ => return,
+        },
+        ("usage", _) => {
+            let (Some(provider), Some(model)) = (text(&entry.provider), text(&entry.model)) else {
+                return;
+            };
+            (&entry.usage, Some((provider, model)))
+        }
+        // These name no model.
+        ("compaction" | "branch_summary", _) => (&entry.usage, None),
+        _ => return,
+    };
+    if !usage.is_object() || billed.is_some_and(|(provider, _)| provider == PI_FAUX) {
+        return;
+    }
+    let model = billed.map_or_else(
+        || PI_UNATTRIBUTED.to_owned(),
+        |(provider, model)| format!("{provider}/{model}"),
+    );
+    let output = count(&usage["output"]);
+    // Pi's input and cache counts do not overlap.
+    let tokens = Tokens {
+        input: count(&usage["input"]),
+        cached: count(&usage["cacheRead"]),
+        cache_write: count(&usage["cacheWrite"]),
+        output,
+        reasoning: count(&usage["reasoning"]).min(output),
+    };
+    // Rates Pi does not know are zero: price those from the table.
+    let cost = usage["cost"]["total"]
+        .as_f64()
+        .filter(|c| c.is_finite() && *c > 0.);
+    if tokens.total() == 0 && cost.is_none() {
+        return;
+    }
+    out.push(Record {
+        rate_model: billed.map(|(_, model)| model.to_owned()),
+        session: state.session.clone(),
+        hour_writes: count(&usage["cacheWrite1h"]).min(tokens.cache_write),
+        tokens,
+        cost,
+        // A fork keeps ids and times. The short random ids need the time and
+        // model too, to tell sessions apart.
+        key: Some(format!("pi:{}", serde_json::json!([id, at, model]))),
+        model,
+        ..Record::empty(UsageProvider::Pi, time)
+    });
+}
+
+/// The model of Pi's tool results and summaries.
+pub(super) const PI_UNATTRIBUTED: &str = "Tools/summaries";
+
+// GitHub Copilot ----------------------------------------------------------
+
+/// Input, cache read, cache write, output and reasoning, where input holds
+/// both cache counts and output holds the reasoning.
+fn inclusive_tokens(input: u64, cached: u64, write: u64, output: u64, reasoning: u64) -> Tokens {
+    let cached = cached.min(input);
+    let cache_write = write.min(input - cached);
+    Tokens {
+        input: input - cached - cache_write,
+        cached,
+        cache_write,
+        output,
+        reasoning: reasoning.min(output),
+    }
+}
+
+#[derive(Deserialize)]
+struct CopilotLine {
+    #[serde(rename = "type", default)]
+    kind: Value,
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    timestamp: Value,
+    data: Option<CopilotData>,
+}
+
+#[derive(Deserialize)]
+struct CopilotData {
+    #[serde(default)]
+    usage: Value,
+}
+
+/// One event of a Copilot session, ported from T3 Code's
+/// `provider-copilot/usage.ts` (MIT).
+pub(super) fn parse_copilot(line: &str, out: &mut Vec<Record>) {
+    if !line.contains("\"session.usage_record\"") {
+        return;
+    }
+    let Ok(entry) = serde_json::from_str::<CopilotLine>(line) else {
+        return;
+    };
+    if entry.kind.as_str() != Some("session.usage_record") {
+        return;
+    }
+    let (Some(id), Some(data)) = (text(&entry.id), entry.data) else {
+        return;
+    };
+    let usage = &data.usage;
+    let (Some(time), Some(session), Some(model)) = (
+        entry.timestamp.as_str().and_then(time_ms),
+        text(&usage["accounting"]["sourceSessionId"]),
+        usage["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|m| !m.is_empty()),
+    ) else {
+        return;
+    };
+    let of = |key: &str| count(&usage[key]);
+    let tokens = inclusive_tokens(
+        of("inputTokens"),
+        of("cacheReadTokens"),
+        of("cacheWriteTokens"),
+        of("outputTokens"),
+        of("reasoningTokens"),
+    );
+    if tokens.total() == 0 {
+        return;
+    }
+    out.push(Record {
+        model: model.to_owned(),
+        rate_model: pricing::rate_model(UsageProvider::Copilot, model),
+        session: session.to_owned(),
+        tokens,
+        // Its own cost is in premium requests: the tokens are priced instead.
+        // A fork copies events, subagents' included, with their ids.
+        key: Some(format!("copilot:{id}")),
+        ..Record::empty(UsageProvider::Copilot, time)
+    });
+}
+
+// Muse Code ---------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct MuseLine {
+    #[serde(default)]
+    schema_version: Value,
+    #[serde(default)]
+    record_type: Value,
+    #[serde(default)]
+    payload_type: Value,
+    #[serde(default)]
+    payload_schema_version: Value,
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    recorded_at: Value,
+    #[serde(default)]
+    stream: Value,
+    payload: Option<MusePayload>,
+}
+
+#[derive(Deserialize)]
+struct MusePayload {
+    source_run_record_id: Option<Value>,
+    event: Option<MuseEvent>,
+}
+
+#[derive(Deserialize)]
+struct MuseEvent {
+    #[serde(default)]
+    kind: Value,
+    #[serde(default)]
+    model: Value,
+    #[serde(default)]
+    usage: Value,
+}
+
+/// One record of a Muse Code session, ported from T3 Code's
+/// `provider-muse/usage.ts` (MIT).
+pub(super) fn parse_muse(line: &str, out: &mut Vec<Record>) {
+    if !line.contains("\"model_completed\"") && !line.contains("\"automated_review_completed\"") {
+        return;
+    }
+    let Ok(entry) = serde_json::from_str::<MuseLine>(line) else {
+        return;
+    };
+    // Automated review completions use payload version 3.
+    if entry.schema_version != 1
+        || entry.record_type != "event"
+        || entry.payload_type != "runtime.session"
+        || !(entry.payload_schema_version == 1 || entry.payload_schema_version == 3)
+        || entry.stream["kind"] != "session"
+    {
+        return;
+    }
+    let (Some(id), Some(session), Some(microseconds), Some(payload)) = (
+        text(&entry.id),
+        text(&entry.stream["id"]),
+        entry.recorded_at.as_u64(),
+        entry.payload,
+    ) else {
+        return;
+    };
+    let Some(event) = payload.event.filter(|e| {
+        matches!(
+            e.kind.as_str(),
+            Some("model_completed" | "automated_review_completed")
+        ) && e.usage.is_object()
+    }) else {
+        return;
+    };
+    let Some(model) = text(&event.model).or_else(|| text(&event.model["model_id"])) else {
+        return;
+    };
+    let source = match &payload.source_run_record_id {
+        Some(value) => match text(value) {
+            Some(source) => source,
+            None => return,
+        },
+        None => id,
+    };
+    let usage = &event.usage;
+    let cached = ["cache_read_tokens", "cached_input_tokens", "cached_tokens"]
+        .iter()
+        .map(|key| &usage[*key])
+        .find(|value| !value.is_null());
+    let tokens = inclusive_tokens(
+        count(&usage["input_tokens"]),
+        cached.map_or(0, count),
+        count(&usage["cache_write_tokens"]),
+        count(&usage["output_tokens"]),
+        count(&usage["reasoning_tokens"]),
+    );
+    if tokens.total() == 0 {
+        return;
+    }
+    out.push(Record {
+        model: model.to_owned(),
+        session: session.to_owned(),
+        tokens,
+        // Envelopes can be copied into another session; the source record
+        // names the request.
+        key: Some(format!("muse:{source}")),
+        ..Record::empty(
+            UsageProvider::Muse,
+            i64::try_from(microseconds / 1000).unwrap_or(i64::MAX),
+        )
+    });
 }
 
 #[cfg(test)]

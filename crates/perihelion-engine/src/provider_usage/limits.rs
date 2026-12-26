@@ -1,6 +1,6 @@
-//! Limits of Claude, Antigravity and OpenCode, each by the route T3 Code uses:
-//! `claudeUsageLimits.ts`, `antigravityUsageLimits.ts` and OpenCode's
-//! `usageLimits.ts` (MIT). Only reached once the user allowed usage access.
+//! Limits of Claude, Antigravity, OpenCode and Cursor, each by the route T3
+//! Code uses: `claudeUsageLimits.ts`, `antigravityUsageLimits.ts` and OpenCode's
+//! and Cursor's `usageLimits.ts` (MIT). Only reached once the user allowed usage access.
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -603,6 +603,117 @@ impl OpenCodeAuth {
             }
         }
         keys
+    }
+}
+
+/// Where Cursor's dashboard answers; an API key goes nowhere else.
+const CURSOR: &str = "https://api2.cursor.sh";
+
+/// The answer of Cursor's `GetCurrentPeriodUsage`, as T3 Code's
+/// `provider-cursor/usageLimits.ts` (MIT) shows it.
+pub(super) fn parse_cursor(body: &str) -> ProviderUsage {
+    let body: Value = serde_json::from_str(body).unwrap_or_default();
+    // Milliseconds, as a number or a string.
+    let time = |key: &str| {
+        let value = &body[key];
+        let ms = value.as_f64().or_else(|| value.as_str()?.parse().ok())?;
+        (ms.is_finite() && ms > 0.).then_some(ms)
+    };
+    let end = time("billingCycleEnd");
+    let minutes = end
+        .zip(time("billingCycleStart"))
+        .map(|(end, start)| ((end - start) / 60_000.).round())
+        .filter(|minutes| *minutes > 0.)
+        .map(|minutes| minutes as u64);
+    let windows = [
+        ("totalPercentUsed", "Overall"),
+        ("autoPercentUsed", "Cursor Models"),
+        ("apiPercentUsed", "Other Models"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| {
+        let used = body["planUsage"][key].as_f64()?;
+        Some(UsageWindow {
+            resets_at: end.map(|ms| (ms / 1000.) as i64),
+            ..window(label, used, minutes)
+        })
+    })
+    .collect::<Vec<_>>();
+    if windows.is_empty() && body.is_object() {
+        ProviderUsage::Unsupported
+    } else {
+        reported("Cursor account usage", windows)
+    }
+}
+
+/// A secret that can go into one header line.
+fn header_safe(secret: &str) -> bool {
+    !secret.is_empty() && secret.len() <= 8192 && !secret.chars().any(char::is_control)
+}
+
+/// One `POST` of `{}` with the system `curl`: the status and the body. The
+/// headers, and so the secret, go through stdin; redirects stay off.
+fn post(curl: &Path, timeout: Duration, url: &str, headers: &str) -> Option<(String, String)> {
+    let mut command = Command::new(curl);
+    // `-q` must come first: it stops curl reading `.curlrc`.
+    command
+        .args(["-q", "--silent", "--proto", "=https", "--max-time"])
+        .arg(timeout.as_secs().max(1).to_string())
+        .args(["--data-raw", "{}", "--header", "@-"])
+        .args(["--write-out", "\n%{http_code}", url]);
+    let input = format!("Content-Type: application/json\n{headers}");
+    let limit = timeout + Duration::from_secs(1);
+    let run = run(command, &input, limit, |c| c.spawn().ok())?;
+    let (body, status) = run.stdout.rsplit_once('\n')?;
+    Some((status.to_owned(), body.to_owned()))
+}
+
+/// The limits of the account of the `CURSOR_API_KEY` in `set`, the variables of
+/// the login in Settings. Cursor's own CLI sign-in cannot be read. The key is
+/// traded for a token, as Cursor's SDK does; neither is kept.
+pub(super) fn cursor(set: &[(String, String)], curl: &Path, timeout: Duration) -> ProviderUsage {
+    let var = |key: &str| {
+        let own = set.iter().find(|(name, _)| name == key);
+        own.map(|(_, value)| value.trim()).filter(|v| !v.is_empty())
+    };
+    let Some(key) = var("CURSOR_API_KEY").filter(|key| header_safe(key)) else {
+        return ProviderUsage::Unavailable {
+            reason: "Cursor limits need CURSOR_API_KEY set for Cursor in Settings → Providers.",
+        };
+    };
+    let endpoint = var("CURSOR_API_ENDPOINT")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("CURSOR_API_ENDPOINT").ok())
+        .filter(|v| !v.trim().is_empty());
+    if endpoint.is_some_and(|v| v.trim().trim_end_matches('/') != CURSOR) {
+        return ProviderUsage::Unavailable {
+            reason: "Cursor usage for an API key requires the default Cursor endpoint.",
+        };
+    }
+    const REFUSED: ProviderUsage = ProviderUsage::Unavailable {
+        reason: "Cursor did not accept the API key.",
+    };
+    let url = format!("{CURSOR}/auth/exchange_user_api_key");
+    let authorization = format!("Authorization: Bearer {key}\n");
+    let token = match post(curl, timeout, &url, &authorization) {
+        Some((status, body)) if status == "200" => serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["accessToken"].as_str().map(str::to_owned))
+            .filter(|token| header_safe(token)),
+        Some((status, _)) if status == "401" || status == "403" => return REFUSED,
+        _ => None,
+    };
+    let Some(token) = token else {
+        return UNAVAILABLE;
+    };
+    let url = format!("{CURSOR}/aiserver.v1.DashboardService/GetCurrentPeriodUsage");
+    let headers = format!(
+        "Authorization: Bearer {token}\nconnect-protocol-version: 1\nx-cursor-client-type: cli\n"
+    );
+    match post(curl, timeout, &url, &headers) {
+        Some((status, body)) if status == "200" => parse_cursor(&body),
+        Some((status, _)) if status == "401" || status == "403" => REFUSED,
+        _ => UNAVAILABLE,
     }
 }
 

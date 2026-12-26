@@ -220,7 +220,7 @@ impl Engine {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(database_path(data_dir))?;
-        let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
+        let engine = Engine::with_store(store, data_dir, Secrets::for_data(data_dir));
         engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
         engine.recover_interrupted_runs()?;
         if let Err(error) = engine.settle_lost_turns() {
@@ -339,14 +339,12 @@ impl Engine {
         Ok(settled)
     }
 
-    /// Opens the engine on a private in-memory database. `data_dir` is only
-    /// used for worktrees and is created on demand.
     /// Opens the database in `data_dir` for a helper process that runs next
     /// to the app, such as the MCP server: unlike [`Engine::open`] it leaves
     /// runs the app may still be recording alone.
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(database_path(data_dir))?;
-        let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
+        let engine = Engine::with_store(store, data_dir, Secrets::for_data(data_dir));
         engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
         Ok(engine)
     }
@@ -372,6 +370,8 @@ impl Engine {
             .clone()
     }
 
+    /// Opens the engine on a private in-memory database. `data_dir` is only
+    /// used for worktrees and is created on demand.
     pub fn in_memory(data_dir: &Path) -> Result<Engine> {
         Ok(Engine::with_store(
             Store::open_in_memory()?,

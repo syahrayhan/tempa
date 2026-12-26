@@ -71,6 +71,13 @@ impl AppSettings {
         })
     }
 
+    /// Whether limits the agent of `scope` reports may be shown. One whose
+    /// limits Perihelion never reads itself is not held back.
+    pub fn shows_limits(&self, scope: &str) -> bool {
+        UsageProvider::from_id(scope_provider(scope)).is_some_and(|p| !p.has_limits())
+            || self.reads_usage(scope)
+    }
+
     /// The binary path and arguments `scope` starts with.
     pub fn override_of(&self, scope: &str) -> Option<&ProviderOverride> {
         if self.managed_launch {
