@@ -29,6 +29,7 @@ pub(super) enum Group {
     Diffs,
     PullRequests,
     Keybindings,
+    SnapShots,
     Providers,
     AgentUpdates,
     Accounts,
@@ -56,6 +57,7 @@ pub(super) enum Group {
     Titles,
     Browser,
     Devices,
+    DeviceSources,
     Wifi,
     ScheduledTasks,
     Workflows,
@@ -215,6 +217,11 @@ impl Group {
                 "Workspace Keybindings",
                 "keybindings keyboard shortcut hotkey mapping rebind command palette new chat terminal reset unassign",
             ),
+            Self::SnapShots => (
+                SettingsTab::SnapShots,
+                "SnapShots",
+                "snapshots screenshot capture window screen recording accessibility app text shortcut sound flash animation",
+            ),
             Self::Providers => (
                 SettingsTab::Providers,
                 "Providers",
@@ -345,6 +352,11 @@ impl Group {
                 "Devices",
                 "simulator emulator ios android xcode adb ffmpeg device hub agents versions",
             ),
+            Self::DeviceSources => (
+                SettingsTab::Devices,
+                "Device sources",
+                "add source machine over ssh remote mac linux host phone simulator simlock pool",
+            ),
             Self::Wifi => (
                 SettingsTab::Devices,
                 "Android over Wi-Fi",
@@ -452,6 +464,13 @@ impl Group {
     /// The titles of its rows, each a search result of its own.
     fn rows(self) -> &'static [&'static str] {
         match self {
+            Self::SnapShots => &[
+                "Include app text",
+                "Capture shortcut",
+                "Capture sound",
+                "Capture flash",
+                "Capture animations",
+            ],
             Self::System => &[
                 "Desktop notifications",
                 "Completed",
@@ -592,6 +611,7 @@ impl Group {
                 "iOS",
                 "Android",
             ],
+            Self::DeviceSources => &["Local simulators"],
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Github => &["GitHub token", "GitHub account"],
@@ -731,6 +751,7 @@ impl Group {
         Self::Diffs,
         Self::PullRequests,
         Self::Keybindings,
+        Self::SnapShots,
         Self::Providers,
         Self::AgentUpdates,
         Self::Accounts,
@@ -757,6 +778,7 @@ impl Group {
         Self::Titles,
         Self::Browser,
         Self::Devices,
+        Self::DeviceSources,
         Self::Wifi,
         Self::ScheduledTasks,
         Self::Workflows,
@@ -977,6 +999,26 @@ impl Group {
             },
             Self::NewWorktrees => restore! { start_worktree_from_remote => "Start from remote" },
             Self::Cleanup => restore! { cleanup => "Cleanup rules" },
+            // Whether capture is on at all is consent, not a preference.
+            Self::SnapShots => {
+                macro_rules! snap {
+                    ($($field:ident => $label:literal),*) => {$(
+                        if current.snap_shot.$field != default.snap_shot.$field {
+                            current.snap_shot.$field.clone_from(&default.snap_shot.$field);
+                            labels.push($label);
+                        }
+                    )*};
+                }
+                snap!(
+                    include_app_text => "Include app text",
+                    shortcut => "Capture shortcut",
+                    play_sound => "Capture sound",
+                    sound => "Capture sound",
+                    flash => "Capture flash",
+                    animations => "Capture animations"
+                );
+                labels.dedup();
+            }
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
@@ -1084,6 +1126,9 @@ mod tests {
             assert_eq!(titles(query), ["Providers"]);
         }
         assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
+        for query in ["simlock", "device pool"] {
+            assert_eq!(titles(query), ["Device sources"], "{query}");
+        }
         for (query, first) in [
             ("Custom search URL", "Search engine"),
             ("Terminal font", "Separate fonts"),

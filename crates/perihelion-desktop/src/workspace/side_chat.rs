@@ -4,6 +4,7 @@
 //! or added to the thread; closing the panel's chat ends that process.
 
 use super::*;
+use perihelion_core::ReplyContext;
 use perihelion_engine::{SideGate, side_chat_gate};
 
 /// One line of the side chat.
@@ -14,6 +15,13 @@ pub(super) enum SideEntry {
     Answer(String),
     /// A tool call, a turned-down request or an error, shown small.
     Note(String),
+}
+
+/// The last message of `items`, which a side chat without a quoted passage is opened from.
+fn last_message(items: &[Item]) -> Option<ItemId> {
+    (items.iter().rev())
+        .find(|item| ReplyContext::can_reply_to(item))
+        .map(|item| item.id.clone())
 }
 
 /// The side chat about one thread.
@@ -247,6 +255,7 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
+        let last = last_message(&open.items);
         if self.side_chat_busy() {
             self.notice = Some("The side chat is still answering. Ask again after that.".into());
             cx.notify();
@@ -254,6 +263,12 @@ impl Workspace {
         }
         if self.held_by_cleanup(&workdir, cx) {
             return false;
+        }
+        // Opened by `/btw` or the panel: from where the thread stood then.
+        if !self.side_chats.contains_key(&thread_id)
+            && let Some(last) = last
+        {
+            self.side_sources.entry(thread_id.clone()).or_insert(last);
         }
 
         let supported = self
@@ -620,6 +635,7 @@ impl Workspace {
     pub(super) fn close_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             self.side_quotes.remove(&open.thread.id);
+            self.side_sources.remove(&open.thread.id);
             if let Some(connection) = self
                 .side_chats
                 .remove(&open.thread.id)
@@ -635,6 +651,7 @@ impl Workspace {
     /// Ends the side chats of threads that are gone.
     pub(super) fn drop_side_chats(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.side_quotes.retain(|thread_id, _| !gone(thread_id));
+        self.side_sources.retain(|thread_id, _| !gone(thread_id));
         self.side_chats.retain(|thread_id, chat| {
             let keep = !gone(thread_id);
             if !keep && let Some(connection) = &chat.connection {
@@ -642,6 +659,53 @@ impl Workspace {
             }
             keep
         });
+    }
+
+    /// T3 Code's "Context from": the way back to the message the side chat was opened from.
+    fn side_source_link(&self, open: &OpenThread, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.side_chats.get(&open.thread.id)?;
+        let source = self.side_sources.get(&open.thread.id)?.clone();
+        Some(
+            h_flex()
+                .flex_none()
+                .min_w_0()
+                .px_3()
+                .pt_2()
+                .gap_1()
+                .justify_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(IconName::MessagesSquare).xsmall())
+                .child(div().flex_none().child("Context from"))
+                .child(
+                    Button::new("side-chat-source")
+                        .link()
+                        .xsmall()
+                        .min_w_0()
+                        .label(open.thread.title.clone())
+                        .accessibility_label("Open parent thread")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.jump_to_side_source(&source, window, cx)
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn jump_to_side_source(
+        &mut self,
+        source: &ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else { return };
+        let found = open.items.iter().find(|item| item.id == *source);
+        let Some(source) = found.and_then(ReplyContext::from_source) else {
+            self.notice = Some("That message is no longer in the thread.".into());
+            return cx.notify();
+        };
+        let thread = open.thread.id.clone();
+        self.smooth_scroll_to(scroll::Destination::Message { thread, source }, window, cx);
     }
 
     /// The side chat panel for the open thread.
@@ -831,6 +895,7 @@ impl Workspace {
                 .overflow_hidden()
                 .bg(cx.theme().background)
                 .child(header)
+                .children(self.side_source_link(open, cx))
                 .child(body)
                 .children(self.render_side_quote(&open.thread.id, cx))
                 .child(composer)
@@ -953,5 +1018,55 @@ mod tests {
             });
         });
         ran.unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn context_from_leads_back_to_the_message(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["Parent"]);
+        let reply = Item {
+            id: ItemId::generate(),
+            thread_id: ids[0].clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: "First answer".into(),
+            detail: None,
+            status: perihelion_core::ItemStatus::Completed,
+            run_status: None,
+            created_at: 1,
+        };
+        let marker = Item {
+            id: ItemId::generate(),
+            kind: ItemKind::HandoffMarker,
+            created_at: 2,
+            ..reply.clone()
+        };
+        // A marker is not a message.
+        assert_eq!(
+            last_message(&[reply.clone(), marker]),
+            Some(reply.id.clone())
+        );
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.engine.store().insert_item(&reply).unwrap();
+                view.open_thread(&ids[0], w, cx);
+                view.side_chats
+                    .insert(ids[0].clone(), SideChat::new("Agent".into()));
+                view.side_sources.insert(ids[0].clone(), reply.id.clone());
+                view.open_surface(Surface::SideChat, w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            w.click("side-chat-source", app);
+            assert!(owner.read(app).notice.is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
     }
 }

@@ -384,7 +384,7 @@ impl Workspace {
                     .on_link_click(Workspace::link_click(cx));
                 let run = (!streaming)
                     .then(|| (text.clone(), Workspace::command_runner(&open.thread.id, cx)));
-                this.child(code_block::with_bar(view, run))
+                this.child(self.read_on_click(item, code_block::with_bar(view, run), cx))
                     .children(self.ask_in_side_chat_action(
                         item,
                         state.read(cx).selected_text(),

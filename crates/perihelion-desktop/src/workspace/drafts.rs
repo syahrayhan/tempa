@@ -82,7 +82,8 @@ pub(super) enum TurnMessage {
     Composer(ComposerDraft),
     /// The user decided to send earlier, but automatic dispatch is not a fresh
     /// scroll gesture and must not move a reader who has since navigated.
-    Queued(ComposerDraft),
+    /// `true` when it was sent with `/clear` armed.
+    Queued(ComposerDraft, bool),
 }
 
 impl From<String> for TurnMessage {
@@ -103,7 +104,7 @@ impl TurnMessage {
             Self::Text(text) | Self::Typed(text) => (text, None, true),
             Self::Task(dispatch) => (dispatch.task.prompt, None, false),
             Self::Composer(draft) => (draft.prompt(), Some(draft), true),
-            Self::Queued(draft) => (draft.prompt(), Some(draft), false),
+            Self::Queued(draft, _) => (draft.prompt(), Some(draft), false),
         }
     }
 }
@@ -253,7 +254,10 @@ impl Workspace {
                 .map(|file| {
                     let path = workdir.join(file);
                     let fleeting = self.may_not_last(&path, &workdir);
-                    self.engine.draft_file(path, fleeting)
+                    let mut saved = self.engine.draft_file(path, fleeting);
+                    saved.snap = (draft.attachment_origins.get(file))
+                        .and_then(|origin| serde_json::to_string(origin.snap.as_deref()?).ok());
+                    saved
                 })
                 .collect();
         }
@@ -285,6 +289,12 @@ impl Workspace {
                     &file.path,
                     &workdir,
                     file.path.starts_with(&pasted),
+                );
+                composer_attachments::set_source(
+                    &mut draft.attachment_origins,
+                    &file.path,
+                    &workdir,
+                    file.snap.as_deref(),
                 );
             }
         }

@@ -325,6 +325,9 @@ fn split_row(
                 ))
                 .into_any_element()
         }
+        ItemKind::HandoffMarker if perihelion_engine::is_new_session(item) => {
+            fresh_session::divider(cx)
+        }
         ItemKind::Reasoning | ItemKind::HandoffMarker => return None,
         ItemKind::Error => div()
             .w_full()

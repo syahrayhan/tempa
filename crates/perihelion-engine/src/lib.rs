@@ -65,6 +65,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod fresh_session;
 mod github_accounts;
 mod history_import;
 mod history_swipe;
@@ -136,6 +137,7 @@ mod ship;
 mod side_chat;
 mod sidebar;
 mod skills;
+pub mod snapshots;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -175,7 +177,8 @@ pub use app_socket::{
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
-    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkWants, LinkedPrompt, new_chat_link,
+    parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use mcp_config::{McpLaunch, replaced_by};
@@ -225,7 +228,7 @@ pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
     MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
     apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
-    speech_only, wav,
+    speech_only, spoken_offset, wav,
 };
 
 pub use accounts::{
@@ -269,15 +272,20 @@ pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
     AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
     Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
-    DeviceSettings, Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess, Listing,
-    Orientation as DeviceOrientation, Permission as DevicePermission, Platform, ScreenFrame,
-    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
+    DeviceSettings, DeviceSource, DeviceSourceKind, Devices, Env as DeviceEnv, Fold as DeviceFold,
+    HostReport, HubAccess, LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing,
+    MachineGateway as DeviceMachineGateway, Orientation as DeviceOrientation,
+    Permission as DevicePermission, Platform, PlatformAvailability, ScreenFrame,
+    SourceListing as DeviceSourceListing, SourceState as DeviceSourceState,
+    SourceStatus as DeviceSourceStatus, TextSize as DeviceTextSize, Toggle as DeviceToggle,
+    ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use fresh_session::is_new_session;
 pub use history_import::{
     FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
 };
@@ -371,6 +379,7 @@ pub use side_chat::{
     side_chat_permission,
 };
 pub use sidebar::{Placement, SidebarList, order_key};
+pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use snooze::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozeDay, SnoozeMark, SnoozePreset,
     SnoozePresetSetting, clock_time, default_snooze_presets, next_snooze_preset,

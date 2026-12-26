@@ -103,6 +103,11 @@ gpui_kit::actions!(
         CloseTab,
         QuitApp,
         ToggleSideChat,
+        ToggleThemeEditor,
+        SendAlternate,
+        SendInBackground,
+        SendAndNewThread,
+        SendAndNextThread,
         MinimizeWindow,
         ZoomWindow,
         CloseWindow,
@@ -182,7 +187,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         },
         Some("PerihelionComposer"),
     )]);
-    crate::keybindings::install(&settings.keybindings, cx);
+    crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -777,6 +782,8 @@ pub struct Workspace {
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
     /// A passage quoted into a chat's side chat and not asked yet.
     side_quotes: HashMap<ThreadId, String>,
+    /// The message each side chat was opened from.
+    side_sources: HashMap<ThreadId, ItemId>,
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
@@ -821,6 +828,7 @@ mod composer_rich;
 mod conflicts;
 mod cross_review;
 mod devices;
+mod snapshot_card;
 pub use devices::stop_devices_on_quit;
 mod cite;
 mod dictation;
@@ -834,6 +842,7 @@ mod file_links;
 mod file_tabs;
 mod focus;
 mod folders;
+mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
@@ -844,6 +853,7 @@ mod import;
 mod incoming;
 mod outside_calls;
 mod popout;
+pub(crate) use incoming::incoming_window;
 pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
@@ -870,6 +880,7 @@ mod next_prompt;
 mod onward;
 pub(crate) mod open_in;
 mod opened_pages;
+mod palette_extras;
 mod panels;
 mod plan;
 mod proactive;
@@ -912,6 +923,7 @@ mod scratch;
 mod scripts;
 mod scroll;
 mod send_keys;
+use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
 mod ship;
@@ -921,6 +933,7 @@ mod side_chat;
 mod sidebar;
 mod sidebar_edge;
 mod sidebar_search;
+mod snapshots;
 mod snooze;
 mod spec;
 mod split;
@@ -1422,6 +1435,7 @@ impl Workspace {
             last_quit_press: None,
             side_chats: HashMap::new(),
             side_quotes: HashMap::new(),
+            side_sources: HashMap::new(),
             side_chat_input,
             split: None,
             popouts: HashMap::new(),
@@ -1459,6 +1473,7 @@ impl Workspace {
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
+        crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
         this.start_auto_pull(cx);
         this.start_cleanup(cx);

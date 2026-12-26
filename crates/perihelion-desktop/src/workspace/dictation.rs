@@ -754,6 +754,10 @@ impl Workspace {
 
     /// A send while dictating waits for the words: ends the recording, or
     /// marks what is being worked on. `true` when the caller must not send.
+    pub(super) fn is_dictating(&self) -> bool {
+        self.dictating().is_some()
+    }
+
     pub(super) fn dictation_takes_send(&mut self, how: SendAs, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.dictating().map(|s| s.id) else {
             return false;

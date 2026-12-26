@@ -1,9 +1,13 @@
 //! One local viewer for composer chips and explicitly selected sent files.
 //! Opening a preview never changes a message, sends a turn or uploads data.
+use super::snapshot_card::{
+    Copied, PictureAt, Shown, card_picture, clean, data_view, details, sent_source, sent_thumbnail,
+    snapshot_card,
+};
 use super::*;
 use crate::attachment_preview::{
-    PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE, file_size,
-    image_format, read_picture, read_sent_preview, record_attachment,
+    CARD_EDGE, PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE,
+    file_size, image_format, read_picture, read_sent_preview, record_attachment,
 };
 use crate::preview_view::PreviewView;
 use gpui_kit::{
@@ -12,10 +16,12 @@ use gpui_kit::{
     component::{WindowExt as _, dialog::DialogId},
 };
 use perihelion_core::{
-    SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
+    CapturedFrom, SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
 };
+use perihelion_engine::snapshots::SnapShotSource;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) type AttachmentOrigins = HashMap<String, PickedAttachment>;
 
@@ -40,11 +46,28 @@ pub(super) fn add_attachment(
     }
 }
 
+/// Puts back the source a saved captured picture had.
+pub(super) fn set_source(
+    origins: &mut AttachmentOrigins,
+    path: &Path,
+    workdir: &Path,
+    saved: Option<&str>,
+) {
+    let source = saved.and_then(|json| serde_json::from_str(json).ok());
+    if let (Some(source), Some(origin)) =
+        (source, origins.get_mut(&attachment_label(path, workdir)))
+    {
+        origin.snap = Some(std::sync::Arc::new(source));
+    }
+}
+
 /// Copy just the bounded chip selection for background validation; never
 /// tokenize the provider prompt or clone the whole composer draft.
 pub(super) struct AttachmentSelection {
     entries: Vec<(String, Option<PickedAttachment>)>,
     more: usize,
+    /// Of every captured picture, listed or not.
+    pub(super) captures: Vec<perihelion_engine::snapshots::SnapShotSource>,
 }
 
 impl AttachmentSelection {
@@ -62,6 +85,10 @@ impl AttachmentSelection {
                 })
                 .collect(),
             more: draft.files.len().saturating_sub(SENT_ATTACHMENTS_LIMIT),
+            captures: (draft.files.iter())
+                .filter_map(|file| draft.attachment_origins.get(file)?.snap.as_deref())
+                .cloned()
+                .collect(),
         }
     }
 
@@ -71,6 +98,14 @@ impl AttachmentSelection {
             .into_iter()
             .map(|(name, origin)| SentAttachment {
                 name,
+                captured: origin.as_ref().and_then(|input| {
+                    let source = input.snap.as_deref()?;
+                    Some(perihelion_core::CapturedFrom {
+                        app_name: safe_label(&source.app_name),
+                        window_title: clean(&source.window_title),
+                        source: serde_json::to_string(source).ok(),
+                    })
+                }),
                 locator: origin
                     .as_ref()
                     .and_then(|input| record_attachment(input, checkout)),
@@ -81,13 +116,7 @@ impl AttachmentSelection {
 }
 
 fn safe_label(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .filter(|c| {
-            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-        .take(160)
-        .collect();
+    let name = clean(name);
     if name.trim().is_empty() {
         "Attachment".to_owned()
     } else {
@@ -95,7 +124,20 @@ fn safe_label(name: &str) -> String {
     }
 }
 
+/// The app and its window's title, on a captured picture.
+fn captured_label(app: &str, title: &str) -> String {
+    let (app, title) = (safe_label(app), safe_label(title));
+    if title == app || title == "Attachment" {
+        app
+    } else {
+        format!("{app} · {title}")
+    }
+}
+
 const THUMB_LIMIT: usize = 12;
+
+/// A capture, and its app's icon when it has one.
+type CardIcon = (Arc<SnapShotSource>, Option<Arc<gpui_kit::Image>>);
 
 #[derive(Default)]
 pub(super) struct DraftAttachmentPreviews {
@@ -103,10 +145,19 @@ pub(super) struct DraftAttachmentPreviews {
     thumbnails: HashMap<String, PreviewResult<Picture>>,
     thumbnail_load: Option<Task<()>>,
     viewer: Option<ActiveViewer>,
+    /// The sources of the chat's sent captures, each read once: a card is drawn
+    /// in every frame.
+    sent: RefCell<HashMap<(ItemId, usize), Arc<SnapShotSource>>>,
+    /// The icons of the captures on screen.
+    pub(super) icons: RefCell<Vec<CardIcon>>,
+    pub(super) copied: Option<Copied>,
+    pub(super) copied_mark: Rc<RefCell<Option<SharedString>>>,
 }
 
 struct ViewerState {
     closed: Cell<bool>,
+    /// A captured picture's data is shown in its place.
+    data: Cell<bool>,
     content: RefCell<Option<PreviewResult<SentPreview>>>,
     rich: RefCell<Option<Entity<PreviewView>>>,
 }
@@ -244,6 +295,10 @@ impl Workspace {
             .as_ref()
             .zip(scope.as_ref())
             .is_some_and(|(old, new)| old.0 == new.0);
+        if !same_thread {
+            previews.sent.borrow_mut().clear();
+            previews.icons.borrow_mut().clear();
+        }
         previews.thumbnail_load = None;
         previews.thumbnails.retain(|file, result| {
             let keep = same_thread
@@ -264,16 +319,21 @@ impl Workspace {
             .1
             .iter()
             .filter(|file| !previews.thumbnails.contains_key(*file))
-            .cloned()
+            .map(|file| {
+                let captured =
+                    (self.attachment_origins.get(file)).is_some_and(|origin| origin.snap.is_some());
+                let edge = if captured { CARD_EDGE } else { THUMB_EDGE };
+                (file.clone(), edge)
+            })
             .collect();
         if missing.is_empty() {
             return;
         }
         previews.thumbnail_load = Some(cx.spawn(async move |this, cx| {
-            for file in missing {
+            for (file, edge) in missing {
                 let path = workdir.join(&file);
                 let result = cx
-                    .background_spawn(async move { read_picture(&path, THUMB_EDGE) })
+                    .background_spawn(async move { read_picture(&path, edge) })
                     .await;
                 let applied = this.update(cx, |this, cx| {
                     let previews = &mut this.attachment_previews;
@@ -304,7 +364,12 @@ impl Workspace {
                 .flex_wrap()
                 .gap_2()
                 .children(self.attached_files.iter().enumerate().map(|(ix, file)| {
-                    let name = file_name(file);
+                    let snap =
+                        (self.attachment_origins.get(file)).and_then(|origin| origin.snap.clone());
+                    let name = snap.as_deref().map_or_else(
+                        || file_name(file),
+                        |s| captured_label(&s.app_name, &s.window_title),
+                    );
                     let path = file.clone();
                     let to_remove = file.clone();
                     let thumb = self.attachment_previews.thumbnails.get(file);
@@ -322,6 +387,38 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_attachment_preview(&path, window, cx)
                             }));
+                    let remove = Button::new(SharedString::from(format!("detach-{ix}")))
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label(format!("Remove {name}"))
+                        .tooltip(format!("Remove {name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.attached_files.retain(|file| file != &to_remove);
+                            this.attachment_origins.remove(&to_remove);
+                            if let Some(open) = &this.open {
+                                let removed = std::slice::from_ref(&to_remove);
+                                this.drop_recordings(&open.thread.id, removed);
+                            }
+                            this.schedule_composer_draft_save(cx);
+                            cx.notify();
+                        }));
+                    if let Some(source) = snap {
+                        let picture = preview.p_0().max_w_full().w_full().h_full().when_some(
+                            thumb.and_then(|thumb| thumb.as_ref().ok()),
+                            |button, picture| button.child(card_picture(picture.frame.clone())),
+                        );
+                        let at = (self.open.as_ref())
+                            .map(|open| PictureAt::Draft(open.workdir.join(file)));
+                        let shown = self.snapshot_shown(source, at, cx);
+                        return snapshot_card(
+                            &format!("draft-{ix}"),
+                            picture.into_any_element(),
+                            &shown,
+                            cx,
+                        )
+                        .child(div().absolute().top_1().right_1().child(remove))
+                        .into_any_element();
+                    }
                     if let Some(Ok(picture)) = thumb {
                         preview = preview.h(px(62.)).px_1().child(
                             img(picture.frame.clone())
@@ -346,24 +443,8 @@ impl Workspace {
                         .rounded(cx.theme().radius)
                         .bg(palette.inset)
                         .child(preview)
-                        .child(
-                            Button::new(SharedString::from(format!("detach-{ix}")))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .accessibility_label(format!("Remove {name}"))
-                                .tooltip(format!("Remove {name}"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.attached_files.retain(|file| file != &to_remove);
-                                    this.attachment_origins.remove(&to_remove);
-                                    if let Some(open) = &this.open {
-                                        let removed = std::slice::from_ref(&to_remove);
-                                        this.drop_recordings(&open.thread.id, removed);
-                                    }
-                                    this.schedule_composer_draft_save(cx);
-                                    cx.notify();
-                                })),
-                        )
+                        .child(remove.ghost())
+                        .into_any_element()
                 }))
                 .into_any_element(),
         )
@@ -403,7 +484,46 @@ impl Workspace {
         };
         let row = row.children(saved.entries.into_iter().enumerate().map(|(ix, entry)| {
             let name = safe_label(&entry.name);
+            let name = entry.captured.as_ref().map_or(name, |from| {
+                captured_label(&from.app_name, &from.window_title)
+            });
             let tag = SharedString::from(format!("sent-attachment-{}-{ix}", item.id));
+            if let Some(from) = &entry.captured {
+                let source = self.sent_capture(&item.id, ix, from);
+                let key = format!("{}-{ix}", item.id);
+                let picture = match &entry.locator {
+                    Some(locator) => {
+                        let item_id = item.id.clone();
+                        let thread = open.thread.id.clone();
+                        let created_at = item.created_at;
+                        Button::new(tag)
+                            .ghost()
+                            .p_0()
+                            .size_full()
+                            .accessibility_label(format!("Preview sent attachment {name}"))
+                            .tooltip(format!("Preview {name} from this message"))
+                            .child(card_picture(sent_thumbnail(locator, &open.workdir)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_sent_attachment(
+                                    &thread, &item_id, created_at, ix, window, cx,
+                                );
+                            }))
+                            .into_any_element()
+                    }
+                    None => div()
+                        .id(tag)
+                        .test_support()
+                        .p_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Preview unavailable")
+                        .into_any_element(),
+                };
+                let at = (entry.locator.clone())
+                    .map(|locator| PictureAt::Sent(locator, open.workdir.clone()));
+                let shown = self.snapshot_shown(source, at, cx);
+                return snapshot_card(&key, picture, &shown, cx).into_any_element();
+            }
             let Some(locator) = entry.locator else {
                 return div()
                     .id(tag)
@@ -428,7 +548,7 @@ impl Workspace {
                 .ghost()
                 .small()
                 .icon(icon)
-                .max_w(px(180.))
+                .max_w(px(260.))
                 .min_w_0()
                 .accessibility_label(format!("Preview sent attachment {name}"))
                 .tooltip(format!("Preview {name} from this message"))
@@ -461,17 +581,24 @@ impl Workspace {
                 file: file.to_owned(),
             },
         };
-        self.show_attachment_viewer(
-            scope,
-            file_name(file),
-            ViewerLoad::Draft(
-                open.workdir.join(file),
-                self.attachment_origins.get(file).cloned(),
-                open.workdir.clone(),
-            ),
-            window,
-            cx,
+        let load = ViewerLoad::Draft(
+            open.workdir.join(file),
+            self.attachment_origins.get(file).cloned(),
+            open.workdir.clone(),
         );
+        let at = PictureAt::Draft(open.workdir.join(file));
+        let snapshot = (self.attachment_origins.get(file))
+            .and_then(|origin| origin.snap.clone())
+            .map(|source| self.snapshot_shown(source, Some(at), cx));
+        self.show_attachment_viewer(scope, file_name(file), load, snapshot, window, cx);
+    }
+
+    /// The source of capture `ix` in the sent message `item`, read once.
+    fn sent_capture(&self, item: &ItemId, ix: usize, from: &CapturedFrom) -> Arc<SnapShotSource> {
+        (self.attachment_previews.sent.borrow_mut())
+            .entry((item.clone(), ix))
+            .or_insert_with(|| Arc::new(sent_source(from)))
+            .clone()
     }
 
     fn open_sent_attachment(
@@ -503,13 +630,13 @@ impl Workspace {
                 created_at,
             },
         };
-        self.show_attachment_viewer(
-            scope,
-            safe_label(&entry.name),
-            ViewerLoad::Sent(locator, open.workdir.clone()),
-            window,
-            cx,
-        );
+        let snapshot = entry.captured.as_ref().map(|from| {
+            let at = PictureAt::Sent(locator.clone(), scope.workdir.clone());
+            (self.sent_capture(item, ix, from), at)
+        });
+        let load = ViewerLoad::Sent(locator, scope.workdir.clone());
+        let snapshot = snapshot.map(|(source, at)| self.snapshot_shown(source, Some(at), cx));
+        self.show_attachment_viewer(scope, safe_label(&entry.name), load, snapshot, window, cx);
     }
 
     fn show_attachment_viewer(
@@ -517,6 +644,7 @@ impl Workspace {
         scope: ViewerScope,
         name: String,
         source: ViewerLoad,
+        snapshot: Option<Shown>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -527,6 +655,7 @@ impl Workspace {
         let sent = matches!(scope.source, ViewerSource::Sent { .. });
         let state = Rc::new(ViewerState {
             closed: Cell::new(false),
+            data: Cell::new(false),
             content: RefCell::new(None),
             rich: RefCell::new(None),
         });
@@ -566,11 +695,54 @@ impl Workspace {
                 None => div().text_sm().child("Loading local preview…").into_any_element(),
             }
             };
+            let (bar, content) = match &snapshot {
+                None => (None, content),
+                Some(shown) => {
+                    let toggle = match details(&shown.source) {
+                        Some((_, json)) => {
+                            let data = view.data.get();
+                            let label = match (data, json) {
+                                (true, _) => "Show screenshot",
+                                (false, true) => "Show accessibility JSON",
+                                (false, false) => "Show extracted text",
+                            };
+                            let view = view.clone();
+                            Button::new("snapshot-view-toggle")
+                                .outline()
+                                .small()
+                                .icon(if data {
+                                    IconName::Image
+                                } else {
+                                    IconName::FileText
+                                })
+                                .label(label)
+                                .on_click(move |_, window, _| {
+                                    view.data.set(!view.data.get());
+                                    window.refresh();
+                                })
+                                .into_any_element()
+                        }
+                        None => shown.contents_button("viewer").into_any_element(),
+                    };
+                    let bar = h_flex()
+                        .gap_2()
+                        .child(toggle)
+                        .children(shown.copy_button("viewer"));
+                    let content = if view.data.get() {
+                        data_view("viewer", &shown.source, height, window, cx)
+                            .h(height)
+                            .into_any_element()
+                    } else {
+                        content
+                    };
+                    (Some(bar), content)
+                }
+            };
             let close = view.clone();
             let dismiss = view.clone();
             form.title(name.clone())
                 .width(width)
-                .child(content)
+                .child(v_flex().gap_2().children(bar).child(content))
                 .on_close(move |_, window, cx| {
                     close.closed.set(true);
                     #[cfg(target_os = "macos")]
@@ -674,7 +846,7 @@ mod tests {
                 (perihelion_core::SENT_ATTACHMENTS_DETAIL_KEY): SentAttachments {
                     thread_id: thread.id.clone(),
                     message_id: id.clone(),
-                    entries: vec![SentAttachment { name: name.into(), locator }],
+                    entries: vec![SentAttachment { name: name.into(), locator, captured: None }],
                     more: 0,
                 }
             });
