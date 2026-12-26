@@ -65,6 +65,7 @@ pub(super) enum Group {
     Workflows,
     Git,
     Github,
+    Hosts,
     Repositories,
     Writing,
     Trackers,
@@ -384,6 +385,11 @@ impl Group {
                 "Workflows",
                 "slash command trigger schedule automation prompt run",
             ),
+            Self::Hosts => (
+                SettingsTab::SourceControl,
+                "Source control providers",
+                "host github gitlab forgejo gitea codeberg fj gt glab gh switch off rescan sign in",
+            ),
             Self::Github => (
                 SettingsTab::SourceControl,
                 "GitHub",
@@ -634,6 +640,7 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Github => &["GitHub token", "GitHub account"],
+            Self::Hosts => &["Sign-ins", "GitHub", "GitLab", "Forgejo / Gitea"],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[
@@ -808,6 +815,7 @@ impl Group {
         Self::Workflows,
         Self::Git,
         Self::Github,
+        Self::Hosts,
         Self::Repositories,
         Self::Writing,
         Self::Trackers,

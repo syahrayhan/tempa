@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{PoisonError, RwLock};
 
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
+use crate::pr::run_cli;
 use crate::pr::{PrHost, PullRequestInfo};
 use crate::pr_actions::PrAction;
 use crate::pr_activity::PrActivity;
@@ -44,6 +45,66 @@ pub(crate) fn is_off(host: PrHost) -> bool {
 pub(crate) fn host_of_server(domain: &str) -> Option<PrHost> {
     source_hosts()?;
     crate::forgejo::knows_server(domain).then_some(PrHost::Forgejo)
+}
+
+/// The hosts that can be read today, in the order Settings shows them.
+pub const SOURCE_HOSTS: [PrHost; 3] = [PrHost::GitHub, PrHost::GitLab, PrHost::Forgejo];
+
+/// Whether the program a host is read through is there, and who it is signed in as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostSignIn {
+    Missing,
+    SignedOut,
+    SignedIn(Vec<String>),
+    /// The program could not say.
+    Unknown(String),
+}
+
+/// Asks `host`'s program who is signed in, so run it off the UI thread.
+pub fn host_sign_in(host: PrHost) -> HostSignIn {
+    let accounts = |accounts: Vec<String>| {
+        if accounts.is_empty() {
+            HostSignIn::SignedOut
+        } else {
+            HostSignIn::SignedIn(accounts)
+        }
+    };
+    let dir = std::env::temp_dir();
+    match host {
+        PrHost::GitHub => match crate::gh_logins() {
+            Ok(Some(logins)) => accounts(
+                logins
+                    .into_iter()
+                    .filter(|login| login.ok)
+                    .map(|login| format!("{} on {}", login.login, login.host))
+                    .collect(),
+            ),
+            Ok(None) => HostSignIn::Missing,
+            Err(error) => HostSignIn::Unknown(error.to_string()),
+        },
+        // It fails as a whole when one host's sign-in does, so the words are read, not the exit.
+        PrHost::GitLab => match run_cli(&dir, "glab", &["auth".into(), "status".into()]) {
+            Ok(Some(out)) => accounts(glab_accounts(&format!("{}\n{}", out.stdout, out.stderr))),
+            Ok(None) => HostSignIn::Missing,
+            Err(error) => HostSignIn::Unknown(error.to_string()),
+        },
+        PrHost::Forgejo => crate::forgejo::sign_in(),
+        _ => HostSignIn::Missing,
+    }
+}
+
+/// The accounts in what `glab auth status` prints; nothing else of it is kept.
+fn glab_accounts(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let (_, said) = line.split_once("Logged in to ")?;
+            let mut words = said.split_whitespace();
+            let host = words.next()?;
+            // "as USER" or "account USER".
+            let user = words.nth(1)?;
+            Some(format!("{user} on {host}"))
+        })
+        .collect()
 }
 
 /// A pull request to open.
@@ -140,4 +201,20 @@ pub(crate) fn forge(host: PrHost) -> Option<&'static dyn Forge> {
 
 pub(crate) fn unsupported(why: &str) -> Error {
     Error::InvalidInput(why.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glab_status_names_the_accounts_and_never_the_token() {
+        let said = "gitlab.com\n  \u{2713} Logged in to gitlab.com as ana (/h/config.yml)\n  \
+                    \u{2713} Token: glpat-secret\ncode.example\n  x gitlab: 401\n  \
+                    \u{2713} Logged in to code.example account bo (keyring)\n";
+        assert_eq!(
+            glab_accounts(said),
+            ["ana on gitlab.com", "bo on code.example"]
+        );
+    }
 }

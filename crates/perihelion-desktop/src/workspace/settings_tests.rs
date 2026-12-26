@@ -292,6 +292,36 @@ fn a_login_picked_for_a_host_is_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_source_host_is_switched_off_and_on_in_settings(cx: &mut TestAppContext) {
+    use perihelion_git::{HostSignIn, PrHost};
+
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    frame(window, cx, |w, app| w.press(&key(","), app));
+    frame(window, cx, |w, app| w.press("/", app));
+    frame(window, cx, |w, app| w.input("forgejo", app));
+    frame(window, cx, |w, app| w.press("enter", app));
+    frame(window, cx, |_, app| {
+        let settings = owner.read(app).settings_view.as_ref().unwrap().0.clone();
+        let signed_in = HostSignIn::SignedIn(vec!["ana on codeberg.org".into()]);
+        settings.update(app, |view, cx| {
+            view.show_source_hosts(vec![(PrHost::Forgejo, signed_in)], cx)
+        });
+    });
+    frame(window, cx, |w, app| {
+        w.click("source-host-Forgejo", app);
+    });
+    frame(window, cx, |w, app| {
+        let off = owner.read(app).engine.settings().unwrap().source_hosts_off;
+        assert_eq!(off, [PrHost::Forgejo]);
+        w.click("source-host-Forgejo", app);
+    });
+    frame(window, cx, |_, app| {
+        let off = owner.read(app).engine.settings().unwrap().source_hosts_off;
+        assert!(off.is_empty());
+    });
+}
+
+#[gpui_kit::test]
 fn a_page_of_every_project_trades_the_links_for_back(cx: &mut TestAppContext) {
     let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
     frame(window, cx, |window, app| {

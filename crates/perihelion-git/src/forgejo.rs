@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::forge::HostSignIn;
 use crate::forge::{Forge, NewPull, unsupported};
 use crate::git::Git;
 use crate::http::{self, Auth, Reply};
@@ -200,6 +201,30 @@ fn logins() -> Vec<Login> {
     all.extend(gt_logins(&std::env::temp_dir()));
     *found = Some((Instant::now(), all.clone()));
     all
+}
+
+/// Who `fj` and `gt` are signed in as, for Settings.
+pub(crate) fn sign_in() -> HostSignIn {
+    let mut accounts: Vec<String> = logins()
+        .into_iter()
+        .map(|login| {
+            let server = login.url.split_once("://").map_or("", |(_, rest)| rest);
+            if login.user.is_empty() {
+                server.to_owned()
+            } else {
+                format!("{} on {server}", login.user)
+            }
+        })
+        .collect();
+    accounts.sort();
+    accounts.dedup();
+    if !accounts.is_empty() {
+        HostSignIn::SignedIn(accounts)
+    } else if installed("fj") || installed("gt") {
+        HostSignIn::SignedOut
+    } else {
+        HostSignIn::Missing
+    }
 }
 
 /// Whether a sign-in names the server `domain`.

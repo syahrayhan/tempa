@@ -1000,6 +1000,8 @@ pub struct AppSettings {
     pub github_tokens: Vec<crate::EnvVar>,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
+    /// Source hosts switched off in Settings; see [`Engine::apply_source_hosts`].
+    pub source_hosts_off: Vec<perihelion_git::PrHost>,
     /// Per provider scope; see [`Engine::set_instance`].
     pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
@@ -1186,6 +1188,7 @@ impl Default for AppSettings {
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
             github_logins: BTreeMap::new(),
+            source_hosts_off: Vec::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,

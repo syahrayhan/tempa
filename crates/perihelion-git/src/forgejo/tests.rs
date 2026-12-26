@@ -116,7 +116,7 @@ mod fakes {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{DraftComment, ReviewSubmission, SourceHosts};
+    use crate::{DraftComment, HostSignIn, ReviewSubmission, SourceHosts};
 
     const CHILD: &str = "PERIHELION_FAKE_FORGE";
     const TOKEN: &str = "secret-token";
@@ -409,6 +409,17 @@ mod fakes {
         }));
         assert_eq!(crate::detect_pr_host(&dir), PrHost::Other);
         assert!(crate::pr_detail_in(&dir, Some(&id), 3).is_err());
+
+        // `gh` and `glab` are not started for a host that is switched off.
+        crate::set_source_hosts(Some(SourceHosts {
+            off: vec![PrHost::GitLab],
+        }));
+        assert_eq!(
+            crate::host_sign_in(PrHost::GitLab),
+            HostSignIn::Unknown(
+                "invalid input: GitLab is switched off in Settings \u{2192} Source control.".into()
+            )
+        );
     }
 
     #[test]
@@ -443,6 +454,10 @@ esac"#;
         assert_eq!(crate::detect_pr_host(&dir), PrHost::Forgejo);
         let id = crate::origin_repo(&dir).unwrap();
         assert_eq!(id.path, "forge/o/r");
+        assert_eq!(
+            crate::host_sign_in(PrHost::Forgejo),
+            HostSignIn::SignedIn(vec!["me on code.test/forge".into()])
+        );
         assert_eq!(crate::issue_detail(&dir, &id, 4).unwrap().author, "bo");
         let lost =
             crate::change_issue(&dir, &id, 4, &IssueAction::Comment("--body".into())).unwrap_err();
