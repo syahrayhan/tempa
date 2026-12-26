@@ -168,6 +168,9 @@ impl Workspace {
                 cx.stop_propagation();
             }
         }))
+        // GPUI still gives a key that an interceptor stopped to the first listener on
+        // the path: this one, so the next does not see a key that ran a user's rule.
+        .capture_key_down(|_, _, _| {})
         .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
         .on_modifiers_changed(
             cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
