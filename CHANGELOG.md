@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The page also says which account each GitHub host uses and why, with Rescan.
 - With several `gh` logins, choose the one for a host, for an owner, or in the project's settings for one repository.
 - Agents working on github.com and GHE.com repositories use the chosen login.
+- A Tools drawer for the open simulator or emulator: apps, appearance, text size, accessibility, location, permissions, push messages and an event log.
+- Fold and unfold foldable Android emulators.
 - Right-click menus for the terminal, picture and video previews, a pull request's number, an archived chat, a branch and the workspace path.
 - Pull requests and Issues are now separate pages listing every project's items, with filters, sorting and saved views.
 - What you open from these pages stands in tabs in the right panel.
@@ -294,6 +296,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Quitting no longer leaves a device hub running that was still starting.
 - Parallel subagents start from the commit of the chat that started them, not from the project checkout.
 - A page dropped on the app or opened with it shows also when no chat is open.
 - Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
