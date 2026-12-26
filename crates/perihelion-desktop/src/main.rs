@@ -293,6 +293,7 @@ fn main() {
             move |_| {
                 engine.stop_usage_reads();
                 engine.stop_review_guides();
+                engine.stop_secret_reads();
                 engine.stop_mcp_servers();
                 std::future::ready(())
             }

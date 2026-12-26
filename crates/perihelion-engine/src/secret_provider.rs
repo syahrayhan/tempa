@@ -11,8 +11,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::PoisonError;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,8 @@ use crate::text_generation::{brief, run};
 const PREFIX: &str = "op://";
 /// T3 Code's limit on one read; an unlock prompt counts.
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long quitting waits for the running reads to end.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 const VALUE_BYTES: u64 = 64 * 1024;
 const TEXT_LIMIT: usize = 500;
 
@@ -42,13 +45,16 @@ pub(crate) struct OnePassword {
     /// `None` runs nothing: the in-memory engine of tests.
     program: Option<PathBuf>,
     read: HashMap<(String, String), String>,
+    /// Set when the app quits: running reads end and none starts.
+    quitting: Arc<AtomicBool>,
+    running: Arc<AtomicUsize>,
 }
 
 impl OnePassword {
     pub(crate) fn real() -> Self {
         Self {
             program: Some("op".into()),
-            read: HashMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -117,6 +123,19 @@ impl Engine {
         self.onepassword().read.clear();
     }
 
+    /// Ends every running `op`. Call it when the app quits.
+    pub fn stop_secret_reads(&self) {
+        let (quitting, running) = {
+            let op = self.onepassword();
+            (op.quitting.clone(), op.running.clone())
+        };
+        quitting.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + QUIT_WAIT;
+        while running.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Reads `reference` now to see that it works, and keeps nothing. Blocks.
     pub fn check_secret_reference(&self, reference: &str) -> Result<()> {
         self.read_secret_reference(reference.trim()).map(|_| ())
@@ -153,11 +172,12 @@ impl Engine {
     fn read_secret_reference(&self, reference: &str) -> Result<String> {
         check_reference(reference)?;
         let account = self.account_for_references()?;
-        let program = self
-            .onepassword()
-            .program
-            .clone()
-            .ok_or_else(|| Error::Invalid("The 1Password CLI is not set up.".into()))?;
+        let (program, quitting, running) = {
+            let op = self.onepassword();
+            (op.program.clone(), op.quitting.clone(), op.running.clone())
+        };
+        let program =
+            program.ok_or_else(|| Error::Invalid("The 1Password CLI is not set up.".into()))?;
         let mut command = Command::new(program);
         // The reference names a secret and is none; the value never is an argument.
         command
@@ -170,14 +190,18 @@ impl Engine {
                 reference,
             ])
             .env("PATH", perihelion_acp::login_path());
-        let out = run(
-            "The 1Password CLI (op)",
-            &mut command,
-            None,
-            READ_TIMEOUT,
-            VALUE_BYTES,
-        )
-        .map_err(Error::Invalid)?;
+        running.fetch_add(1, Ordering::SeqCst);
+        let out = perihelion_git::cancellable(quitting, || {
+            run(
+                "The 1Password CLI (op)",
+                &mut command,
+                None,
+                READ_TIMEOUT,
+                VALUE_BYTES,
+            )
+        });
+        running.fetch_sub(1, Ordering::SeqCst);
+        let out = out.map_err(Error::Invalid)?;
         if !out.status.success() {
             return Err(Error::Invalid(format!(
                 "1Password couldn't read {reference}: {}",
@@ -272,5 +296,46 @@ mod tests {
                 assert!(!bytes.windows(VALUE.len()).any(|w| w == VALUE.as_bytes()));
             }
         }
+    }
+
+    #[test]
+    fn quitting_ends_a_running_read_and_starts_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let program = dir.path().join("op");
+        let started = dir.path().join("pid");
+        let script = format!(
+            "#!/bin/sh\necho $$ >> '{}'\nexec sleep 30\n",
+            started.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        engine.set_onepassword_program(program);
+        engine
+            .set_secret_provider(Some(SecretProvider {
+                name: "Work".into(),
+                account: "my".into(),
+            }))
+            .unwrap();
+        let reading = engine.clone();
+        let read = std::thread::spawn(move || reading.check_secret_reference("op://v/item/field"));
+        let pid = loop {
+            let pid = std::fs::read_to_string(&started).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break pid.trim().to_owned();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let quit = Instant::now();
+        engine.stop_secret_reads();
+        assert!(quit.elapsed() < QUIT_WAIT);
+        assert!(read.join().unwrap().is_err());
+        let alive = Command::new("kill").args(["-0", &pid]).output().unwrap();
+        assert!(!alive.status.success(), "op is still running");
+        assert!(engine.check_secret_reference("op://v/item/field").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&started).unwrap().lines().count(),
+            1
+        );
     }
 }
