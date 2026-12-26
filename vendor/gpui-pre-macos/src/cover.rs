@@ -10,10 +10,11 @@ use std::sync::{Arc, RwLock};
 use anyhow::Result;
 use gpui::{
     Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, LineLayout,
-    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, Size, TextRenderingMode,
+    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyph, Size,
+    TextRenderingMode,
 };
 
-/// The byte ranges of a line to cover.
+/// The byte ranges of a line to cover, sorted and not overlapping.
 pub type FindCovered = fn(&str) -> Vec<Range<usize>>;
 
 static COVER: RwLock<Option<FindCovered>> = RwLock::new(None);
@@ -62,18 +63,22 @@ impl Covering {
             else {
                 continue;
             };
-            run.glyphs = std::mem::take(&mut run.glyphs)
-                .into_iter()
-                .map(|mut glyph| {
-                    if ranges.iter().any(|range| range.contains(&glyph.index)) {
-                        glyph.id = mask;
-                        glyph.is_emoji = false;
-                    }
-                    glyph
-                })
-                .collect();
+            let glyphs = std::mem::take(&mut run.glyphs).into_iter().collect();
+            run.glyphs = paint(glyphs, &ranges, mask).into_iter().collect();
         }
     }
+}
+
+fn paint(mut glyphs: Vec<ShapedGlyph>, ranges: &[Range<usize>], mask: GlyphId) -> Vec<ShapedGlyph> {
+    for glyph in &mut glyphs {
+        // A long line can hold thousands of ranges, so each glyph searches them.
+        let next = ranges.partition_point(|range| range.end <= glyph.index);
+        if ranges.get(next).is_some_and(|range| range.start <= glyph.index) {
+            glyph.id = mask;
+            glyph.is_emoji = false;
+        }
+    }
+    glyphs
 }
 
 impl PlatformTextSystem for Covering {
@@ -145,5 +150,31 @@ impl PlatformTextSystem for Covering {
 
     fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
         self.inner.glyph_dilation_for_color(color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_long_line_full_of_matches_is_painted_quickly() {
+        let glyphs: Vec<ShapedGlyph> = (0..200_000)
+            .map(|index| ShapedGlyph {
+                id: GlyphId(1),
+                position: Default::default(),
+                index,
+                is_emoji: false,
+            })
+            .collect();
+        let ranges: Vec<_> = (0..20_000).map(|n| n * 10 + 2..n * 10 + 5).collect();
+        let started = Instant::now();
+        let painted = paint(glyphs, &ranges, GlyphId(9));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let ids: Vec<u32> = painted[..11].iter().map(|glyph| glyph.id.0).collect();
+        assert_eq!(ids, [1, 1, 9, 9, 9, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(painted.iter().filter(|g| g.id == GlyphId(9)).count(), 60_000);
     }
 }
