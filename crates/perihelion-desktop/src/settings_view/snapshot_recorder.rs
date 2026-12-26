@@ -247,6 +247,10 @@ impl Render for ShortcutRecorder {
         };
         let changed = self.candidate.as_ref().is_some_and(|c| *c != saved);
         let muted = cx.theme().muted_foreground;
+        let fixed = self
+            .engine
+            .managed_policy()
+            .is_some_and(|policy| policy.locks("snap_shot.shortcut"));
         v_flex()
             .items_end()
             .gap_1()
@@ -264,6 +268,7 @@ impl Render for ShortcutRecorder {
                                     .min_w(px(160.))
                                     .accessibility_label(format!("Capture shortcut: {shown}"))
                                     .label(shown)
+                                    .disabled(fixed)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.start(window, cx)),
                                     ),

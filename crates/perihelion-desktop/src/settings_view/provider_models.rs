@@ -352,7 +352,9 @@ impl SettingsView {
                         .outline()
                         .small()
                         .label("Add")
-                        .disabled(self.form_removed())
+                        .disabled(
+                            self.form_removed() || self.locked_by(&["custom_models"]).is_some(),
+                        )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save_custom_models(None, window, cx)
                         })),
@@ -471,6 +473,7 @@ impl SettingsView {
                     look.muted
                 })
                 .accessibility_label(label)
+                .disabled(self.locked_by(&["favorite_models"]).is_some())
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(&scope, &id, cx)))
         };
         let arrow = |up: bool, off: bool| {
@@ -484,7 +487,7 @@ impl SettingsView {
                 .ghost()
                 .xsmall()
                 .icon(icon)
-                .disabled(off)
+                .disabled(off || self.locked_by(&["instances"]).is_some())
                 .accessibility_label(format!("Move {name} {way}"))
                 .on_click(cx.listener(move |this, _, _, cx| this.move_model(&scope, &id, up, cx)))
         };
@@ -541,7 +544,7 @@ impl SettingsView {
                     .xsmall()
                     .icon(IconName::Trash)
                     .accessibility_label("Remove custom model")
-                    .disabled(self.form_removed())
+                    .disabled(self.form_removed() || self.locked_by(&["custom_models"]).is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.save_custom_models(Some(&id), window, cx)
                     }))
@@ -561,7 +564,7 @@ impl SettingsView {
                 .accessibility_label(format!("Show {name} in the model picker"))
                 .tooltip(tip)
                 .checked(!hidden)
-                .disabled(model.custom)
+                .disabled(model.custom || self.locked_by(&["instances"]).is_some())
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                     let (on, id) = (*on, toggled.clone());
                     this.change_models(

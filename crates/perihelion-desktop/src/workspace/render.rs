@@ -553,6 +553,8 @@ impl Workspace {
             out.push(queue);
         }
 
+        out.extend(self.render_secret_cards(open, cx));
+
         if let Some(plan) = self.render_plan_approval(open, cx) {
             out.push(plan);
         }

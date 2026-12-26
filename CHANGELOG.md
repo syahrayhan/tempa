@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
 - New threads can use a fallback model when the default provider is out of usage.
 - Settings → Providers has a health check interval.
+- Agents can ask for a secret in a private card; the value never enters the chat.
+- Pasted API keys can be saved to a private file instead of being sent.
+- 1Password `op://` references work in key and token fields.
+- Settings → Secrets lists the saved secrets by name and the 1Password account.
+- Administrators can lock settings and limit agents with a policy file.
+- Local diagnostics can be exported to your own OpenTelemetry receiver.
 - Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
 - Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
 - Draw on a picture in your draft: freehand, arrows, text labels and an eraser.

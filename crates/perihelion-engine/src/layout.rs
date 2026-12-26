@@ -257,6 +257,12 @@ fn run(command: &str, project_root: &Path, env: &[(String, String)]) -> Result<(
 impl Engine {
     /// The layout the project's `perihelion.json` declares.
     pub(crate) fn project_layout(&self, project: &Project) -> Option<WorktreeLayout> {
+        if self
+            .managed_policy()
+            .is_some_and(|p| !p.allows_layout_commands())
+        {
+            return None;
+        }
         ProjectConfig::load(Path::new(&project.root_path))
             .ok()?
             .layout()
@@ -264,6 +270,12 @@ impl Engine {
 
     /// The layout as the file holds it now, if the user allowed exactly this.
     fn approved_layout(&self, project: &Project) -> Result<Option<WorktreeLayout>> {
+        if self
+            .managed_policy()
+            .is_some_and(|p| !p.allows_layout_commands())
+        {
+            return Ok(None);
+        }
         let config = ProjectConfig::load(Path::new(&project.root_path))?;
         let Some(layout) = config.layout() else {
             return Ok(None);

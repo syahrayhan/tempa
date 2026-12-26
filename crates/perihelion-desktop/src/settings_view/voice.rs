@@ -21,6 +21,7 @@ use perihelion_engine::{
     ShortcutMode, pick_microphone, wav,
 };
 
+use super::managed_note;
 use super::pages::SettingsTab;
 use super::{
     Group, Look, Sections, SettingsEvent, SettingsView, labeled_field, read_text, setting_row,
@@ -532,6 +533,15 @@ impl SettingsView {
     }
 
     /// The entries of the personal dictionary, or of the current project's.
+    fn words_locked(&self, project: bool) -> bool {
+        let path = if project {
+            "voice.project_words"
+        } else {
+            "voice.words"
+        };
+        self.locked_by(&[path]).is_some()
+    }
+
     fn words(&self, project: bool) -> &[CustomWord] {
         let voice = &self.settings.voice;
         if !project {
@@ -619,6 +629,7 @@ impl SettingsView {
                         .xsmall()
                         .icon(IconName::Close)
                         .accessibility_label(format!("Remove {}", word.term))
+                        .disabled(self.words_locked(project))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut words = this.words(project).to_vec();
                             if ix < words.len() {
@@ -636,14 +647,18 @@ impl SettingsView {
                 .py_3()
                 .gap_2()
                 .child(
-                    div()
-                        .flex_1()
-                        .child(Input::new(&form.term).aria_label("Term").px_3()),
+                    div().flex_1().child(
+                        Input::new(&form.term)
+                            .aria_label("Term")
+                            .px_3()
+                            .disabled(self.words_locked(project)),
+                    ),
                 )
                 .child(
                     div().flex_1().child(
                         Input::new(&form.aliases)
                             .aria_label("Often heard as")
+                            .disabled(self.words_locked(project))
                             .px_3(),
                     ),
                 )
@@ -656,6 +671,7 @@ impl SettingsView {
                     .outline()
                     .small()
                     .label("Add")
+                    .disabled(self.words_locked(project))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.add_word(project, window, cx)),
                     ),
@@ -700,17 +716,28 @@ impl SettingsView {
                 look,
                 "Cleanup instructions",
                 Some("Leave blank for the built-in instructions.".into()),
-                div().w(px(320.)).child(
-                    Textarea::new(&self.voice.instructions).aria_label("Cleanup instructions"),
+                managed_note(
+                    self.locked_by(&["voice.cleanup_instructions"]),
+                    div().w(px(320.)).child(
+                        Textarea::new(&self.voice.instructions)
+                            .aria_label("Cleanup instructions")
+                            .disabled(self.locked_by(&["voice.cleanup_instructions"]).is_some()),
+                    ),
                 ),
             ),
             setting_row(
                 look,
                 "Correction cue",
                 Some("The phrase you say to fix a mistake, like “scratch that”.".into()),
-                div()
-                    .w(px(220.))
-                    .child(Input::new(&self.voice.cue).aria_label("Correction cue").px_3()),
+                managed_note(
+                    self.locked_by(&["voice.correction_cue"]),
+                    div().w(px(220.)).child(
+                        Input::new(&self.voice.cue)
+                            .aria_label("Correction cue")
+                            .px_3()
+                            .disabled(self.locked_by(&["voice.correction_cue"]).is_some()),
+                    ),
+                ),
             ),
         ]
     }
@@ -964,6 +991,7 @@ impl SettingsView {
                     .xsmall()
                     .icon(IconName::ChevronUp)
                     .accessibility_label(format!("Move {} up", microphone.label))
+                    .disabled(self.locked_by(&["voice.microphones"]).is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let mut order = this.microphone_order();
                         if ix < order.len() {
@@ -978,6 +1006,7 @@ impl SettingsView {
                     .xsmall()
                     .icon(IconName::Close)
                     .accessibility_label(format!("Remove {}", microphone.label))
+                    .disabled(self.locked_by(&["voice.microphones"]).is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let mut order = this.settings.voice.microphones.clone();
                         if ix < order.len() {

@@ -494,6 +494,17 @@ impl Engine {
     /// server, or where the bridge is not supported.
     pub fn start_bridge(&self) -> Option<crate::bridge::BridgeCalls> {
         self.builtin_mcp()?;
+        // Files of secrets saved before the app was last closed.
+        static SWEEPING: std::sync::Once = std::sync::Once::new();
+        SWEEPING.call_once(|| {
+            let engine = self.clone();
+            std::thread::spawn(move || {
+                loop {
+                    engine.sweep_secret_files();
+                    std::thread::sleep(std::time::Duration::from_secs(60 * 60));
+                }
+            });
+        });
         Some(self.ensure_bridge()?.calls())
     }
 
@@ -624,6 +635,32 @@ impl Engine {
                 .env
                 .push((crate::bridge::TOOLS_ENV.to_owned(), listed.join(",")));
         }
+        launch.bridge = Some(session);
+    }
+
+    /// Lets the session of `chat` open secret cards: its own server gets the
+    /// bridge and a token, without the browser tools where it has none.
+    pub fn offer_secret_requests(&self, launch: &mut McpLaunch, chat: &ThreadId) {
+        let Some(own) = self.builtin_mcp() else {
+            return;
+        };
+        let Some(server) = launch.servers.iter_mut().find(|server| {
+            crate::linked::same_server(server, &own)
+                && !server
+                    .env
+                    .iter()
+                    .any(|(name, _)| name == crate::bridge::TOKEN_ENV)
+        }) else {
+            return;
+        };
+        let Some(bridge) = self.ensure_bridge() else {
+            return;
+        };
+        let session = match &launch.bridge {
+            Some(session) if session.chat == *chat => session.clone(),
+            _ => std::sync::Arc::new(bridge.gateway_session(chat)),
+        };
+        session.name_for_secrets(server);
         launch.bridge = Some(session);
     }
 }

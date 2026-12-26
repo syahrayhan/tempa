@@ -64,6 +64,7 @@ impl SettingsView {
     pub(super) fn health_interval_row(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let preset = Background::preset(self.settings.power_profile).provider_health_secs;
         let changed = Background::of(&self.settings).provider_health_secs != preset;
+        let locked = self.locked_by(&["provider_health_secs"]);
         let control = h_flex()
             .gap_2()
             .when(changed, |row| {
@@ -72,6 +73,7 @@ impl SettingsView {
                         .ghost()
                         .xsmall()
                         .label("Reset")
+                        .disabled(locked.is_some())
                         .accessibility_label("Reset provider health check interval to default")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.set(cx, |s| s.provider_health_secs = None);
@@ -82,6 +84,7 @@ impl SettingsView {
             .child(
                 div().w(px(128.)).child(
                     NumberInput::new(&self.health_interval.input)
+                        .disabled(locked.is_some())
                         .accessibility_label("Provider health check interval in seconds"),
                 ),
             );
@@ -92,7 +95,7 @@ impl SettingsView {
                 "Seconds between background checks for installed agent CLIs. Set to 0 to disable."
                     .into(),
             ),
-            control,
+            managed_note(locked, control),
         )
     }
 }

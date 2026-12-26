@@ -84,6 +84,11 @@ impl SettingsView {
     ) -> Option<AnyElement> {
         let scope = scope(account);
         let (picker, _) = self.accents.pickers.get(&scope)?;
+        // The picker can't be disabled, so a fixed colour gets none.
+        if let Some(by) = self.locked_by(&["account_colors"]) {
+            let note = div().text_xs().child(format!("Managed by {by}"));
+            return Some(setting_row(look, "Accent color", None, note));
+        }
         let name = format!("Accent color for {}", account.label);
         let chosen = self.settings.account_colors.contains_key(&scope);
         let row = h_flex().gap_2().items_center();

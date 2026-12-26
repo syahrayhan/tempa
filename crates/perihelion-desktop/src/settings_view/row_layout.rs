@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use perihelion_engine::{RowItem, RowLayout, RowLine, RowPlace, RowToken};
 
-use super::{Look, SettingsView, setting_row};
+use super::{Look, SettingsView, managed_note, setting_row};
 use crate::motion::Button;
 use crate::theme;
 use crate::workspace::thread_row::{ChatRow, RowKind, RowStatus};
@@ -504,6 +504,8 @@ impl Render for RowLayoutEditor {
 impl SettingsView {
     pub(super) fn render_row_layout(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let is_default = RowLayout::resolve(&self.settings.sidebar_row_layout).is_default();
+        let locked = self.locked_by(&["sidebar_row_layout"]);
+        let fixed = locked.is_some();
         let control = h_flex()
             .gap_2()
             .when(!is_default, |row| {
@@ -513,6 +515,7 @@ impl SettingsView {
                         .xsmall()
                         .label("Reset")
                         .accessibility_label("Reset sidebar thread rows to default")
+                        .disabled(fixed)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set(cx, |s| s.sidebar_row_layout.clear());
                             cx.notify();
@@ -524,13 +527,14 @@ impl SettingsView {
                     .outline()
                     .small()
                     .label("Customize")
+                    .disabled(fixed)
                     .on_click(cx.listener(|this, _, window, cx| this.open_row_layout(window, cx))),
             );
         setting_row(
             look,
             "Sidebar thread rows",
             Some("Choose what sidebar thread cards show, and where.".into()),
-            control,
+            managed_note(locked, control),
         )
     }
 

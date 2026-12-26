@@ -109,12 +109,18 @@ impl Store {
             conn.execute(
                 "INSERT INTO kv (key, value) SELECT ?1, ?2 WHERE EXISTS (
                     SELECT 1 FROM threads WHERE id = ?3
-                ) AND EXISTS (
+                ) AND (?5 OR EXISTS (
                     SELECT 1 FROM kv WHERE key = ?4
                     AND json_extract(CASE WHEN json_valid(value) THEN value END,
                                      '$.recover_composer_drafts') = 1
-                ) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value != excluded.value",
-                params![key, value, thread.as_str(), APP_SETTINGS_KEY],
+                )) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value != excluded.value",
+                params![
+                    key,
+                    value,
+                    thread.as_str(),
+                    APP_SETTINGS_KEY,
+                    self.drafts_by_policy.load(std::sync::atomic::Ordering::Relaxed)
+                ],
             )?;
             Ok(())
         })
