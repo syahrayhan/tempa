@@ -1384,7 +1384,12 @@ impl Workspace {
             permission.is_some() && matches!(event, AgentEvent::PermissionRequest { .. });
         let thread_id = live.thread_id.clone();
         let closed = live.connection.is_closed();
+        let generation = live.generation;
         let asked = self.sync_questions(key, cx).is_some();
+        if let AgentEvent::QuestionCompleted { request_id } = &event {
+            let asker = asking::Asker::Turn(key.to_owned(), generation);
+            self.link_completed(&asker, request_id, cx);
+        }
         // A turn that ends after the agent was shut down leaves no one for the
         // next message, which starts a new agent.
         if matches!(event, AgentEvent::Exited { .. }) || (finished && closed) {

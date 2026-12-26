@@ -91,6 +91,16 @@ impl Workspace {
         asked
     }
 
+    /// The agent says a link's flow is finished. That accepts it only when the
+    /// user went there; otherwise it is turned down as not answered.
+    pub(super) fn link_completed(&mut self, asker: &Asker, request: &str, cx: &mut Context<Self>) {
+        let Some(card) = self.card(asker, request) else {
+            return;
+        };
+        let answers = card.read(cx).opened().then(Answers::new);
+        self.answer_question(asker, request, answers, cx);
+    }
+
     /// Words typed into questions that went away move to the chat's draft.
     pub(super) fn keep_drafts(&mut self, thread: &ThreadId, gone: &[Card], cx: &mut Context<Self>) {
         let typed: Vec<String> = gone

@@ -90,6 +90,8 @@ pub(super) struct QuestionCard {
     advance: Option<Task<()>>,
     /// Set once an answer or a dismissal has gone out.
     sent: bool,
+    /// The user pressed the link of a link question.
+    opened: bool,
 }
 
 impl EventEmitter<CardEvent> for QuestionCard {}
@@ -118,7 +120,33 @@ impl QuestionCard {
             composer,
             advance: None,
             sent: false,
+            opened: false,
         }
+    }
+
+    /// Whether the user has opened the link it asks about.
+    pub(super) fn opened(&self) -> bool {
+        self.opened
+    }
+
+    /// Opens the link, which only a press does.
+    fn open_link(&mut self, cx: &mut Context<Self>) {
+        if let Elicitation::Link(link) = &self.elicitation {
+            cx.open_url(&link.url);
+            self.opened = true;
+            cx.notify();
+        }
+    }
+
+    /// The user says they are through with the link.
+    fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sent {
+            return;
+        }
+        self.sent = true;
+        self.leave(window, cx);
+        cx.emit(CardEvent::Send(Answers::new()));
+        cx.notify();
     }
 
     /// The answer did not go out; the card takes it again.
@@ -488,8 +516,13 @@ impl Render for QuestionCard {
         let question = self.question().cloned();
         let count = self.questions().len();
         let last = self.current + 1 >= count;
+        let link = match &self.elicitation {
+            Elicitation::Link(link) => Some(link.host.clone()),
+            Elicitation::Form(_) => None,
+        };
         let heading = match &question {
             Some(question) if !question.header.is_empty() => question.header.clone(),
+            _ if link.is_some() => "The agent asks you to open a link".to_owned(),
             _ => "The agent asks".to_owned(),
         };
         let text = question
@@ -578,6 +611,38 @@ impl Render for QuestionCard {
                         .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
                 )
             });
+
+        let footer = match link {
+            None => footer,
+            Some(host) => footer
+                .items_center()
+                .child(
+                    div()
+                        .id("question-host")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(palette.text_secondary)
+                        .child(format!("Link to {host}")),
+                )
+                .child(
+                    Button::new("question-open-link")
+                        .outline()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .label("Open link")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_link(cx))),
+                )
+                .child(
+                    Button::new("question-done")
+                        .primary()
+                        .small()
+                        .label("Done")
+                        .disabled(self.sent)
+                        .on_click(cx.listener(|this, _, window, cx| this.done(window, cx))),
+                ),
+        };
 
         v_flex()
             .id("question-card")

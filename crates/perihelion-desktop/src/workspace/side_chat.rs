@@ -519,6 +519,10 @@ impl Workspace {
                 }
                 return cx.notify();
             }
+            AgentEvent::QuestionCompleted { request_id } => {
+                let asker = asking::Asker::Side(thread_id.clone());
+                return self.link_completed(&asker, &request_id, cx);
+            }
             AgentEvent::QuestionWithdrawn { request_id } => {
                 let (gone, kept) = std::mem::take(&mut chat.cards)
                     .into_iter()

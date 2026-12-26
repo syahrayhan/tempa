@@ -22,7 +22,11 @@ done"#;
 
 /// A chat whose agent has just asked.
 fn asked(cx: &mut TestAppContext) -> Fake {
-    let fake = Fake::with_agent(cx, ASKS);
+    asked_by(cx, ASKS)
+}
+
+fn asked_by(cx: &mut TestAppContext, agent: &str) -> Fake {
+    let fake = Fake::with_agent(cx, agent);
     cx.update(|app| crate::workspace::init(app));
     let target = TurnTarget {
         thread_id: fake.thread.clone(),
@@ -104,4 +108,37 @@ fn typed_words_of_a_stopped_question_move_to_the_composer(cx: &mut TestAppContex
             item.text
         );
     });
+}
+
+/// Asks to open a link and ends the turn once that is settled.
+const ASKS_LINK: &str = r#"while IFS= read -r line; do
+printf '%s\n' "$line" >> "$0"
+id=${line#*\"id\":}; id=${id%%[!0-9]*}
+reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
+case "$line" in
+*'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{}}' ;;
+*'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+*'"method":"session/prompt"'*) turn=$id
+  printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"elicitation/create","params":{"sessionId":"s1","mode":"url","message":"Sign in","url":"https://tracker.example.com/authorize?state=1","elicitationId":"v1"}}' ;;
+*'"id":99,'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$turn" ;;
+esac
+done"#;
+
+#[gpui_kit::test]
+fn a_link_opens_only_on_a_press(cx: &mut TestAppContext) {
+    let fake = asked_by(cx, ASKS_LINK);
+    cx.update_window(fake.frame, |_, window, app| window.render_frame(app))
+        .unwrap();
+    assert_eq!(cx.opened_url(), None);
+    click(&fake, cx, "question-open-link");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://tracker.example.com/authorize?state=1")
+    );
+    assert!(fake.answers().is_empty(), "opening is not answering");
+    click(&fake, cx, "question-done");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    let sent = fake.answers();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("\"action\":\"accept\""), "{sent:?}");
 }
