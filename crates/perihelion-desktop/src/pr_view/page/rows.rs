@@ -5,7 +5,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex,
+    button::ButtonVariants as _, h_flex, menu::ContextMenuExt as _, spinner::Spinner,
+    tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement, MouseMoveEvent,
@@ -17,6 +18,7 @@ use perihelion_git::{ChecksState, PrHost, PrRow, PrState, ReviewDecision};
 
 use super::issues::IssueSource;
 use super::{ListPage, PageKind, key, open_in_browser, quick_actions};
+use crate::menus::{self, Entry};
 use crate::motion::Button;
 use crate::pr_view::age;
 use crate::pr_view::header::state_look;
@@ -157,6 +159,8 @@ fn label_chips<'a>(
 struct Lines {
     title: String,
     number: String,
+    /// The address of a pull request, for the menu of its number.
+    link: Option<String>,
     /// At the right of the first line.
     aside: Vec<AnyElement>,
     /// At the left of the second.
@@ -177,6 +181,15 @@ impl Lines {
             .font_family(cx.theme().mono_font_family.clone())
             .text_color(muted)
             .child(self.number);
+        let number = match self.link {
+            Some(url) => number
+                .id("row-number")
+                .context_menu(move |menu, window, cx| {
+                    menus::fill(menu, &link_entries(&url), window, cx)
+                })
+                .into_any_element(),
+            None => number.into_any_element(),
+        };
         let aside = small()
             .flex_none()
             .ml_auto()
@@ -249,6 +262,20 @@ pub(super) fn host_name(host: PrHost) -> &'static str {
         PrHost::AzureDevOps => "Azure DevOps",
         PrHost::Other => "Git",
     }
+}
+
+/// The menu of a pull request's number, as T3 Code's: copy its link or open it on its host.
+pub(crate) fn link_entries(url: &str) -> Vec<Entry> {
+    let host = match perihelion_git::pr_host_from_url(url) {
+        PrHost::Other => "host",
+        host => host_name(host),
+    };
+    let open = url.to_owned();
+    vec![
+        Entry::copy("Copy link", url.to_owned()).icon(IconName::Copy),
+        Entry::new(format!("Open on {host}"))
+            .run(move |_, cx| crate::pr_view::open_link(&open, cx)),
+    ]
 }
 
 pub(super) fn host_icon(host: PrHost) -> IconName {
@@ -435,6 +462,7 @@ impl ListPage {
         let lines = Lines {
             title: info.title.clone(),
             number: format!("#{number}"),
+            link: Some(info.url.clone()),
             aside,
             meta,
             waits,
@@ -542,6 +570,7 @@ impl ListPage {
         let lines = Lines {
             title: title.clone(),
             number: name.clone(),
+            link: None,
             aside,
             meta,
             waits: None,

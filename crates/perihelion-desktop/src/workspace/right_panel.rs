@@ -3,6 +3,7 @@
 
 use super::focus::Area;
 use super::*;
+use crate::menus::{self, Entry};
 use crate::motion::FadeIn as _;
 use crate::pr_view::PanelState;
 use gpui_kit::base::TestSupportExt as _;
@@ -1457,6 +1458,58 @@ impl Workspace {
         }
     }
 
+    /// The rows of a tab's menu, as T3 Code orders them.
+    fn tab_entries(&self, tab: Surface, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        let Some(tabs) = self.shown_tabs() else {
+            return Vec::new();
+        };
+        let Some(ix) = tabs.all.iter().position(|other| *other == tab) else {
+            return Vec::new();
+        };
+        let (alone, last) = (tabs.all.len() == 1, ix + 1 == tabs.all.len());
+        let kept: Vec<Surface> = tabs.all[..=ix].to_vec();
+        let close = |label: &'static str, keep: Rc<dyn Fn(Surface) -> bool>| {
+            let owner = owner.clone();
+            Entry::new(label).run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    let keep = keep.clone();
+                    this.close_surfaces(move |tab| keep(tab), window, cx)
+                });
+            })
+        };
+        let mut rows = Vec::new();
+        if let Surface::File(id) = tab
+            && let Some(file) = tabs.files.get(&id)
+        {
+            if file.preview {
+                let owner = owner.clone();
+                rows.push(Entry::new("Keep open").run(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if let Some(tabs) = this.tabs_mut() {
+                            tabs.keep(id);
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            // A tab's path starts at the chat's folder.
+            let root = self.open.as_ref().map(|open| open.workdir.clone());
+            let path = root.unwrap_or_default().join(&file.path);
+            rows.push(Entry::copy("Copy path", path.display().to_string()));
+        }
+        rows.extend([
+            close("Close", Rc::new(move |other| other != tab)),
+            close("Close others", Rc::new(move |other| other == tab)).disabled(alone),
+            close(
+                "Close to the right",
+                Rc::new(move |other| kept.contains(&other)),
+            )
+            .disabled(last),
+            close("Close all", Rc::new(|_| false)),
+        ]);
+        rows
+    }
+
     fn open_tab_menu(
         &mut self,
         tab: Surface,
@@ -1464,35 +1517,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tabs) = self.shown_tabs() else {
+        let rows = self.tab_entries(tab, &cx.entity().downgrade());
+        if rows.is_empty() {
             return;
-        };
-        let Some(ix) = tabs.all.iter().position(|other| *other == tab) else {
-            return;
-        };
-        let (alone, last) = (tabs.all.len() == 1, ix + 1 == tabs.all.len());
-        let kept: Vec<Surface> = tabs.all[..=ix].to_vec();
-        let owner = cx.entity().downgrade();
-        let item = move |label: &'static str, keep: Rc<dyn Fn(Surface) -> bool>| {
-            let owner = owner.clone();
-            PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    let keep = keep.clone();
-                    this.close_surfaces(move |tab| keep(tab), window, cx)
-                });
-            })
-        };
+        }
         self.open_panel_menu(false, at, window, cx, move |menu| {
-            menu.item(item("Close", Rc::new(move |other| other != tab)))
-                .item(item("Close others", Rc::new(move |other| other == tab)).disabled(alone))
-                .item(
-                    item(
-                        "Close to the right",
-                        Rc::new(move |other| kept.contains(&other)),
-                    )
-                    .disabled(last),
-                )
-                .item(item("Close all", Rc::new(|_| false)))
+            rows.iter()
+                .fold(menu, |menu, row| menu.item(menus::row(row)))
         });
     }
 
@@ -1981,6 +2012,38 @@ mod tests {
             assert!(window.try_find("right-panel").is_some());
             owner.update(app, |view, cx| view.uncover_chat(window, cx));
             assert!(!owner.read(app).right_panel_shown());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_file_tabs_menu_has_t3_codes_rows(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_file_tab(std::path::Path::new("a.txt"), false, window, cx);
+            });
+            let entity = owner.downgrade();
+            let view = owner.read(app);
+            let tab = view.surface().unwrap();
+            let rows = view.tab_entries(tab, &entity);
+            let file = view.open.as_ref().unwrap().workdir.join("a.txt");
+            assert_eq!(
+                crate::menus::outline(&rows),
+                [
+                    "Keep open",
+                    "Copy path",
+                    "Close",
+                    "Close others (off)",
+                    "Close to the right (off)",
+                    "Close all",
+                ]
+            );
+            rows[1].run.as_ref().unwrap()(window, app);
+            assert_eq!(
+                app.read_from_clipboard().and_then(|item| item.text()),
+                Some(file.display().to_string())
+            );
         })
         .unwrap();
     }

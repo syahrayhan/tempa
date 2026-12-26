@@ -9,6 +9,7 @@ mod http;
 mod list;
 mod process;
 mod toolchain;
+mod tools;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,10 @@ use serde_json::json;
 pub use capture::clear_screenshot_files;
 pub use host::{AndroidSdk, Env, HostReport};
 pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
+pub use tools::{
+    ColorFilter, Decision, DeviceAction, DeviceDetail, DeviceEventLine, DeviceSettings, Fold,
+    Orientation, Permission, ScreenFrame, TextSize, Toggle,
+};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -224,13 +229,18 @@ impl Devices {
         progress("Starting device hub…");
         let (mut child, access) = self.spawn_hub(&node, &entry, &sdk, path, &stopped)?;
         let mut slot = lock(&self.hub);
-        *lock(&self.spawned) = None;
         if stopped() {
+            // Listed before it leaves `spawned`, so a quit meanwhile still ends
+            // a hub that ignores TERM.
+            lock(&self.ending).push(child.id());
+            *lock(&self.spawned) = None;
             drop(slot);
             process::end_group(&mut child, STOP_GRACE);
             let _ = std::fs::remove_file(self.record_path(child.id()));
+            lock(&self.ending).retain(|pid| *pid != child.id());
             return Err(OFF.into());
         }
+        *lock(&self.spawned) = None;
         *slot = Some(Hub {
             child: Some(child),
             access: access.clone(),
@@ -253,7 +263,14 @@ impl Devices {
         let spawned = lock(&self.spawned).take();
         // Its own statement: `access` must not wait for the hub to end.
         let child = lock(&self.hub).take().and_then(|hub| hub.child);
-        let record = child.as_ref().map(|child| self.record_path(child.id()));
+        // Also the record of a hub that was still starting.
+        let records: Vec<PathBuf> = child
+            .as_ref()
+            .map(Child::id)
+            .into_iter()
+            .chain(spawned)
+            .map(|pid| self.record_path(pid))
+            .collect();
         let hub = child.as_ref().map(Child::id);
         let ending = self.ending.clone();
         lock(&ending).extend(spawned.into_iter().chain(hub));
@@ -264,7 +281,7 @@ impl Devices {
             if let Some(mut child) = child {
                 process::end_group(&mut child, STOP_GRACE);
             }
-            if let Some(record) = record {
+            for record in records {
                 let _ = std::fs::remove_file(record);
             }
             lock(&ending).retain(|pid| Some(*pid) != spawned && Some(*pid) != hub);
@@ -403,16 +420,16 @@ impl Devices {
             }
             let child = command.spawn().map_err(|e| fail("starting", &e))?;
             *spawned = Some(child.id());
+            let record = HubRecord {
+                pid: child.id(),
+                owner: std::process::id(),
+                entry: entry.to_owned(),
+            };
+            if let Ok(json) = serde_json::to_vec(&record) {
+                let _ = std::fs::write(self.record_path(child.id()), json);
+            }
             child
         };
-        let record = HubRecord {
-            pid: child.id(),
-            owner: std::process::id(),
-            entry: entry.to_owned(),
-        };
-        if let Ok(json) = serde_json::to_vec(&record) {
-            let _ = std::fs::write(self.record_path(child.id()), json);
-        }
         // The hub prints its token in its startup link; nothing is logged.
         let (send, token) = mpsc::channel();
         watch_output(child.stdout.take(), send.clone());
@@ -449,7 +466,13 @@ impl Devices {
         if (200..300).contains(&answer.status) {
             Ok(answer.body)
         } else {
-            Err(format!("The device hub answered {}.", answer.status))
+            let why = serde_json::from_slice::<serde_json::Value>(&answer.body)
+                .ok()
+                .and_then(|body| Some(body["error"].as_str()?.chars().take(500).collect()));
+            Err(match why {
+                Some::<String>(why) => format!("The device hub answered {}: {why}", answer.status),
+                None => format!("The device hub answered {}.", answer.status),
+            })
         }
     }
 

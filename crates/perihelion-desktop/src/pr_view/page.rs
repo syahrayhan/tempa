@@ -52,6 +52,7 @@ pub(crate) use issues::IssueKey;
 use issues::{IssueEntry, IssueSource};
 pub(crate) use panel::PanelState;
 use panel::{Opened, Tab};
+pub(crate) use rows::link_entries;
 
 /// How many pull requests each repository is first asked for; "Load more" adds as many.
 const PR_PAGE: usize = 30;

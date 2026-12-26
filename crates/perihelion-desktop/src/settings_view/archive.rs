@@ -4,15 +4,17 @@ use super::{
     Group, Look, Sections, SettingsEvent, SettingsView, card, escape_clears, new_input,
     section_with_action,
 };
+use crate::menus;
 use crate::motion::Button;
 use crate::review_view::relative_age;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    Subscription, Window, div,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use perihelion_core::{Project, Thread, now_ms};
 
@@ -133,6 +135,16 @@ impl SettingsView {
     }
 }
 
+fn emits(
+    owner: &WeakEntity<SettingsView>,
+    event: SettingsEvent,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let owner = owner.clone();
+    move |_, cx| {
+        let _ = owner.update(cx, |_, cx| cx.emit(event.clone()));
+    }
+}
+
 fn archived_row(
     look: &Look,
     thread: &Thread,
@@ -141,7 +153,10 @@ fn archived_row(
 ) -> AnyElement {
     let title = thread.title.clone();
     let (restore, delete) = (thread.id.clone(), thread.id.clone());
+    let owner = cx.entity().downgrade();
+    let id = thread.id.clone();
     h_flex()
+        .id(SharedString::from(format!("archived-{}", thread.id)))
         .px_4()
         .py_2()
         .gap_2()
@@ -178,6 +193,13 @@ fn archived_row(
                     cx.emit(SettingsEvent::DeleteArchived(delete.clone()));
                 })),
         )
+        .context_menu(move |menu, window, cx| {
+            let entries = menus::archived(
+                emits(&owner, SettingsEvent::RestoreArchived(id.clone())),
+                emits(&owner, SettingsEvent::DeleteArchived(id.clone())),
+            );
+            menus::fill(menu, &entries, window, cx)
+        })
         .into_any_element()
 }
 
@@ -208,6 +230,13 @@ mod tests {
                 updated_at: at,
             },
         )
+    }
+
+    #[test]
+    fn an_archived_chats_menu_is_t3_codes() {
+        let rows = crate::menus::archived(|_, _| {}, |_, _| {});
+        assert_eq!(crate::menus::outline(&rows), ["Unarchive", "Delete"]);
+        assert!(rows[1].danger);
     }
 
     #[test]

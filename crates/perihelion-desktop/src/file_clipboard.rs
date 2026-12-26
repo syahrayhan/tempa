@@ -28,6 +28,35 @@ pub(crate) fn copy_file(path: PathBuf, cx: &mut App) -> Task<Result<(), String>>
     })
 }
 
+/// Saves a copy of `source` where the user says, starting in Downloads or else in
+/// `fallback`; the error is a sentence to show.
+pub(crate) fn save_copy(
+    source: PathBuf,
+    fallback: &Path,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    let name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let folder = downloads().unwrap_or_else(|| fallback.to_owned());
+    let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(target))) = chosen.await else {
+            return Ok(());
+        };
+        cx.background_spawn(async move { perihelion_engine::copy_file_over(&source, &target) })
+            .await
+            .map_err(|error| format!("Can't save the file: {error}"))
+    })
+}
+
+fn downloads() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let downloads = Path::new(&home).join("Downloads");
+    downloads.is_dir().then_some(downloads)
+}
+
 #[cfg(target_os = "macos")]
 fn write(board: &objc2_app_kit::NSPasteboard, path: &Path) -> Result<(), String> {
     use objc2::runtime::ProtocolObject;

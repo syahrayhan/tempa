@@ -1,7 +1,7 @@
 //! The little HTTP the device panel needs, on loopback only: requests to the
 //! hub, and serving the one video page to the web view.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
@@ -22,11 +22,23 @@ pub(super) fn request(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<Response, String> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let fail = |e: std::io::Error| format!("The device hub did not answer: {e}");
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(fail)?;
-    stream.set_read_timeout(Some(timeout)).map_err(fail)?;
-    stream.set_write_timeout(Some(timeout)).map_err(fail)?;
+    let stream = send(port, method, path, token, body, timeout).map_err(fail)?;
+    read_response(&mut BufReader::new(stream)).map_err(fail)
+}
+
+fn send(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut head =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
@@ -37,8 +49,50 @@ pub(super) fn request(
     }
     let body = body.unwrap_or_default();
     head.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
-    stream.write_all(head.as_bytes()).map_err(fail)?;
-    read_response(&mut BufReader::new(stream)).map_err(fail)
+    stream.write_all(head.as_bytes())?;
+    Ok(stream)
+}
+
+/// How often a quiet event stream is asked whether to stop.
+const STOP_CHECK: Duration = Duration::from_millis(250);
+/// One event is a line of JSON.
+const MAX_LINE: u64 = 64 * 1024;
+
+/// Hands each event of an event stream to `on_data`, until the hub ends it or
+/// `stop` says so.
+pub(super) fn events(
+    port: u16,
+    path: &str,
+    token: &str,
+    stop: &dyn Fn() -> bool,
+    mut on_data: impl FnMut(&str),
+) {
+    let Ok(stream) = send(port, "GET", path, Some(token), None, STOP_CHECK) else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    while !stop() {
+        let room = MAX_LINE - line.len() as u64;
+        match reader.by_ref().take(room).read_until(b'\n', &mut line) {
+            // Also a line with no room left.
+            Ok(0) => return,
+            Ok(_) if line.ends_with(b"\n") => {
+                // The last chunk: the hub ended the answer.
+                if line == b"0\r\n" {
+                    return;
+                }
+                if let Some(data) = line.strip_prefix(b"data:") {
+                    on_data(String::from_utf8_lossy(data).trim());
+                }
+                line.clear();
+            }
+            Ok(_) => {}
+            // Nothing yet. What came of the line is kept.
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 fn read_response(reader: &mut impl BufRead) -> std::io::Result<Response> {
