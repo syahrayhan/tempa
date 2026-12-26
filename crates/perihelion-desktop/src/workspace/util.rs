@@ -18,10 +18,7 @@ pub(super) fn is_model_option(option: &ConfigOption) -> bool {
     option.id == "model" || option.category.as_deref() == Some("model")
 }
 
-pub(super) fn is_tuning_option(id: &str, category: Option<&str>) -> bool {
-    TUNING_OPTIONS.contains(&id)
-        || category.is_some_and(|category| TUNING_OPTIONS.contains(&category))
-}
+pub(super) use perihelion_engine::is_tuning_option;
 
 /// An option in T3 Code's words: reasoning effort is "Reasoning" and its
 /// `xhigh` level "Extra High".

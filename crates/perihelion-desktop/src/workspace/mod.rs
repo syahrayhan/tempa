@@ -129,22 +129,6 @@ const REVEAL_LABEL: &str = "Reveal in Finder";
 const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
 const PLAN_PREFIX: &str = perihelion_core::COMPOSER_PLAN_PREFIX;
-/// Config option ids or categories shown as the effort / thinking selector.
-/// Ids and categories of the agent's options the model picker offers.
-const TUNING_OPTIONS: [&str; 10] = [
-    "thought_level",
-    "effort",
-    "variant",
-    "agent",
-    // Speed: Codex and Claude by category, Fx by id.
-    "speed",
-    "fast",
-    "ultrafast",
-    // Claude's Ultracode, Kiro's reasoning level and Fx's backend.
-    "model_config",
-    "effortLevel",
-    "provider",
-];
 
 /// Registers the default shortcuts (used by the native workspace tests).
 pub fn init(cx: &mut App) {

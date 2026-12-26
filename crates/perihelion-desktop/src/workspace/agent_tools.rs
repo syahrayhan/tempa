@@ -186,6 +186,37 @@ impl Workspace {
     }
 
     /// What `orchestrator_capabilities` and `delegate_task` know of the agents.
+    fn agent_entry(&self, choice: &AgentChoice, off: &[String]) -> AgentEntry {
+        AgentEntry {
+            id: choice.provider_scope(),
+            provider: choice.provider.clone(),
+            label: choice.label.clone(),
+            available: choice.enabled
+                && choice.available
+                && !choice.needs_account
+                && !off.contains(&choice.provider),
+            models: self.known_models(choice),
+            options: self
+                .kept_options(&catalog_scope(choice))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Every agent with the options it was last seen to have, for a chat not made yet.
+    pub(super) fn every_agent(&mut self) -> AgentCatalog {
+        for index in 0..self.agents.len() {
+            self.load_kept_models(index);
+        }
+        AgentCatalog {
+            agents: self
+                .agents
+                .iter()
+                .map(|choice| self.agent_entry(choice, &[]))
+                .collect(),
+            ..AgentCatalog::default()
+        }
+    }
+
     pub(super) fn agent_catalog(&mut self, caller: &ThreadId, target: &ThreadId) -> AgentCatalog {
         for index in 0..self.agents.len() {
             self.load_kept_models(index);
@@ -201,19 +232,7 @@ impl Workspace {
         };
         let agents = agents
             .iter()
-            .map(|choice| AgentEntry {
-                id: choice.provider_scope(),
-                provider: choice.provider.clone(),
-                label: choice.label.clone(),
-                available: choice.enabled
-                    && choice.available
-                    && !choice.needs_account
-                    && !off.contains(&choice.provider),
-                models: self.known_models(choice),
-                options: self
-                    .kept_options(&catalog_scope(choice))
-                    .unwrap_or_default(),
-            })
+            .map(|choice| self.agent_entry(choice, &off))
             .collect();
         let caller_options = self
             .saved_chat_pick(caller)

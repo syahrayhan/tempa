@@ -150,6 +150,10 @@ impl Workspace {
                 }
                 self.add_linked_folder(path, LinkAsk::default(), window, cx);
             }
+            command @ AppCommand::ThreadStart { .. } => {
+                let catalog = self.every_agent();
+                return self.engine.start_with_options(&command, &catalog);
+            }
             AppCommand::ThreadSettle { id } => return self.cli_settle(id, true, cx),
             AppCommand::ThreadUnsettle { id } => return self.cli_settle(id, false, cx),
             AppCommand::ThreadSend { id, prompt, fresh } => {

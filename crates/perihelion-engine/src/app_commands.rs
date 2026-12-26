@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agent_requests::{ChatProgress, RequestExtras};
 use crate::app_socket::AppCommand;
+use crate::delegation::AgentCatalog;
 use crate::engine::Engine;
 use crate::mcp_server::project_for;
 use crate::outside_agents::OutsideStep;
@@ -42,29 +43,13 @@ impl Engine {
             | AppCommand::ThreadSettle { .. }
             | AppCommand::ThreadUnsettle { .. }
             | AppCommand::ThreadConfigure { .. } => return None,
+            // The window knows what options the agent has.
+            AppCommand::ThreadStart { options, .. } if !options.is_empty() => return None,
             AppCommand::Policy => Ok(self.loaded_policy()),
             AppCommand::ProjectAdd { path } => self
                 .add_named_folder(path)
                 .map(|project| json!({"id": project.id.to_string(), "path": project.root_path})),
-            AppCommand::ThreadStart {
-                path,
-                prompt,
-                title,
-                provider,
-                model,
-                worktree,
-                base,
-                options,
-            } => self.start_named_thread(NewChat {
-                path,
-                prompt,
-                title: title.as_deref(),
-                provider: provider.as_deref(),
-                model: model.as_deref(),
-                worktree: *worktree,
-                base: base.as_deref(),
-                options,
-            }),
+            AppCommand::ThreadStart { .. } => self.start_command(command),
             AppCommand::ThreadSend { id, prompt, fresh } => {
                 // A question only the window can answer.
                 let asks = self.named_thread(id).is_ok_and(|chat| {
@@ -88,6 +73,53 @@ impl Engine {
                 }
             }
         })
+    }
+
+    fn start_command(&self, command: &AppCommand) -> Answer {
+        let AppCommand::ThreadStart {
+            path,
+            prompt,
+            title,
+            provider,
+            model,
+            worktree,
+            base,
+            options,
+        } = command
+        else {
+            return Err("That is not a chat to start.".into());
+        };
+        self.start_named_thread(NewChat {
+            path,
+            prompt,
+            title: title.as_deref(),
+            provider: provider.as_deref(),
+            model: model.as_deref(),
+            worktree: *worktree,
+            base: base.as_deref(),
+            options,
+        })
+    }
+
+    /// `perihelion thread start` with `--option`: started only when the policy and
+    /// the agent in `catalog` take each of them.
+    ///
+    /// # Errors
+    /// Why the chat can't be started so.
+    pub fn start_with_options(&self, command: &AppCommand, catalog: &AgentCatalog) -> Answer {
+        let AppCommand::ThreadStart {
+            provider: Some(provider),
+            options,
+            ..
+        } = command
+        else {
+            return Err("--option needs --provider and --model.".into());
+        };
+        let agent = catalog
+            .find(provider)
+            .ok_or_else(|| format!("Provider {provider} is not available."))?;
+        self.check_options(None, agent, options, &[])?;
+        self.start_command(command)
     }
 
     /// Queues a message the user sent from a terminal; `fresh` starts a new
@@ -396,5 +428,82 @@ mod tests {
             matches!(&done.effects[..], [AgentEffect::Configure { options, .. }]
             if options == &[("effort".to_owned(), "high".to_owned())])
         );
+    }
+
+    #[test]
+    fn a_terminal_cannot_set_an_agents_mode_past_the_policy() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let policy = data.path().join("policy.json");
+        std::fs::write(
+            &policy,
+            r#"{"schemaVersion": 1, "organization": "Org",
+                "limits": {"maxRuntimeMode": "approval-required"}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let owner = std::fs::metadata(&policy).unwrap().uid();
+        engine.load_managed_policy(&policy, owner).unwrap();
+        let option = |id: &str, category: &str| perihelion_acp::ConfigOption {
+            id: id.into(),
+            name: id.into(),
+            category: Some(category.into()),
+            current_value: String::new(),
+            options: Vec::new(),
+        };
+        let catalog = AgentCatalog {
+            agents: vec![crate::delegation::AgentEntry {
+                id: "codex".into(),
+                provider: "codex".into(),
+                label: "Codex".into(),
+                available: true,
+                models: Vec::new(),
+                options: vec![
+                    option("mode", "mode"),
+                    option("sandbox", "sandbox"),
+                    option("effort", "thought_level"),
+                    option("agent", "agent"),
+                ],
+            }],
+            ..AgentCatalog::default()
+        };
+        let with = |id: &str, value: &str| {
+            let mut command = start(folder.path(), "hi");
+            if let AppCommand::ThreadStart {
+                provider, options, ..
+            } = &mut command
+            {
+                *provider = Some("codex".into());
+                *options = vec![(id.into(), value.into())];
+            }
+            command
+        };
+        run(
+            &engine,
+            AppCommand::ProjectAdd {
+                path: folder.path().into(),
+            },
+        )
+        .unwrap();
+        // Not answered without the window, which knows the options.
+        assert_eq!(engine.run_app_command(&with("mode", "bypass")), None);
+        for (id, value) in [
+            ("mode", "bypass"),
+            ("sandbox", "danger-full-access"),
+            ("agent", "yolo"),
+        ] {
+            let refused = engine.start_with_options(&with(id, value), &catalog);
+            assert!(refused.is_err(), "{id}");
+        }
+        assert_eq!(run(&engine, AppCommand::ThreadList).unwrap(), json!([]));
+        let refused = engine
+            .start_with_options(&with("sandbox", "off"), &catalog)
+            .unwrap_err();
+        assert!(refused.contains("It takes: effort, agent."), "{refused}");
+        engine
+            .start_with_options(&with("effort", "high"), &catalog)
+            .unwrap();
     }
 }

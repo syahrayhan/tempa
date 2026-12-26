@@ -313,6 +313,7 @@ pub use composer_text::{
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use delegation::{
     AgentCatalog, AgentEntry, ChatPick, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH,
+    is_tuning_option,
 };
 pub use devices::{
     AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,

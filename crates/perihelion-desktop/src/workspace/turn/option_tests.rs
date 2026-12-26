@@ -24,6 +24,7 @@ config() {
   case $how in *nobackend*) ;; *) list="$list,$(opt provider $backend "$(ch a),$(ch b)")" ;; esac
   case $how in *plain*) ;; *) list="$list,$(opt model $model "$models")" ;; esac
   case $model in m2|b1|b2) list="$list,$(opt fast $fast "$(ch off),$(ch on)")" ;; esac
+  case $how in *modeopt*) list="$list,{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"ask\",\"options\":[$(ch ask),$(ch bypass)]}" ;; esac
   printf '[%s]' "$list"
 }
 modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}'
@@ -163,6 +164,18 @@ fn a_pick_the_chosen_model_offers_is_sent_after_the_model(cx: &mut gpui_kit::Tes
 fn a_pick_the_chosen_model_lacks_is_not_sent(cx: &mut gpui_kit::TestAppContext) {
     let (_fake, set) = sent(cx, "m2", "m1", &[("fast", "on")]);
     assert_eq!(set, ["model=m1"]);
+}
+
+/// A mode saved as an option, by any route, must not override the chat's runtime mode.
+#[gpui_kit::test]
+fn a_saved_mode_option_is_never_sent(cx: &mut gpui_kit::TestAppContext) {
+    let (_fake, set) = sent(
+        cx,
+        "m1 modeopt",
+        "m2",
+        &[("mode", "bypass"), ("fast", "on")],
+    );
+    assert_eq!(set, ["model=m2", "fast=on"]);
 }
 
 #[gpui_kit::test]
