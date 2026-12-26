@@ -288,6 +288,8 @@ pub fn rule_entry(rule: &KeyRule) -> Value {
 
 /// The entries of the file's text; an empty file has none.
 fn entries(text: &str) -> Result<Vec<Value>, String> {
+    // Some Windows editors put a byte order mark first.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -489,5 +491,14 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("read-only"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped() {
+        let text = "\u{feff}[{\"key\":\"mod+g\",\"command\":\"a.b\"}]";
+        let read = parse_keybindings(Ok(Some(text.into())));
+        assert_eq!((read.rules.len(), read.problems.len()), (1, 0), "{read:?}");
+        let empty = parse_keybindings(Ok(Some("\u{feff}".into())));
+        assert_eq!(empty, KeybindingsFile::default());
     }
 }
