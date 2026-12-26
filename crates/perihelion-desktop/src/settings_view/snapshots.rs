@@ -256,7 +256,7 @@ impl Setup {
                 .await;
             let said = match taken {
                 Ok(taken) => {
-                    let _ = std::fs::remove_file(&taken.path);
+                    snapshot::discard(&taken.path);
                     "Snapshot test worked.".into()
                 }
                 Err(error) => error.to_string().into(),
@@ -417,7 +417,7 @@ impl Render for Setup {
 mod tests {
     use super::*;
     use crate::settings_view::{ROWS, SettingsTab};
-    use crate::snapshot::fake::Fake;
+    use crate::snapshot::fake::{Fake, window};
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
@@ -551,6 +551,34 @@ mod tests {
             recorder.read(app).candidate.clone()
         });
         assert_eq!(found, Some(SnapShortcut::Pair(Modifier::Alt)));
+    }
+
+    #[gpui_kit::test]
+    fn recording_the_saved_pair_takes_no_picture(cx: &mut TestAppContext) {
+        let page = open(cx, enabled(), true);
+        page.fake.lock().windows = vec![window(7, "main.rs", 40., 30.)];
+        // The pair's watch runs on a thread of its own, on the real clock.
+        cx.executor().allow_parking();
+        let watched = |cx: &mut TestAppContext| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+        };
+        let poll = std::time::Duration::from_millis(60);
+        cx.update(|app| snapshot::sync(&enabled().snap_shot, app));
+        frame(&page, cx, |w, app| w.click("snapshot-shortcut", app));
+        cx.executor().advance_clock(poll);
+        cx.run_until_parked();
+        let (left, right) = Modifier::Shift.masks();
+        page.fake.lock().flags = left | right;
+        cx.executor().advance_clock(poll);
+        watched(cx);
+        assert!(page.fake.lock().captured.is_empty(), "held while recorded");
+
+        page.fake.lock().flags = 0;
+        watched(cx);
+        page.fake.lock().flags = left | right;
+        watched(cx);
+        assert_eq!(page.fake.lock().captured, vec![7]);
     }
 
     #[gpui_kit::test]

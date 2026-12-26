@@ -51,7 +51,8 @@ impl PairWatch {
         Self {
             left,
             right,
-            down: false,
+            // A pair already held counts only once it was let go.
+            down: true,
             idle_keys: keys_pressed,
         }
     }
@@ -267,6 +268,11 @@ mod tests {
         assert!(!watch.look(left | right, 6));
         assert!(!watch.look(0, 6));
         assert!(watch.look(left | right, 6));
+        // One held since before the watch is not a press of it.
+        let mut held = PairWatch::new(Modifier::Shift, 0);
+        assert!(!held.look(left | right, 0));
+        assert!(!held.look(0, 0));
+        assert!(held.look(left | right, 0));
         // Another modifier's pair is not this one.
         let (alt_left, alt_right) = Modifier::Alt.masks();
         assert!(!PairWatch::new(Modifier::Shift, 0).look(alt_left | alt_right, 0));

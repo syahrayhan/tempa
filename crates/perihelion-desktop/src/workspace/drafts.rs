@@ -255,7 +255,7 @@ impl Workspace {
                     let fleeting = self.may_not_last(&path, &workdir);
                     let mut saved = self.engine.draft_file(path, fleeting);
                     saved.snap = (draft.attachment_origins.get(file))
-                        .and_then(|origin| serde_json::to_value(origin.snap.as_deref()?).ok());
+                        .and_then(|origin| serde_json::to_string(origin.snap.as_deref()?).ok());
                     saved
                 })
                 .collect();
@@ -293,7 +293,7 @@ impl Workspace {
                     &mut draft.attachment_origins,
                     &file.path,
                     &workdir,
-                    file.snap.as_ref(),
+                    file.snap.as_deref(),
                 );
             }
         }

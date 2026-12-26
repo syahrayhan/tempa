@@ -45,9 +45,9 @@ pub(super) fn set_source(
     origins: &mut AttachmentOrigins,
     path: &Path,
     workdir: &Path,
-    saved: Option<&serde_json::Value>,
+    saved: Option<&str>,
 ) {
-    let source = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
+    let source = saved.and_then(|json| serde_json::from_str(json).ok());
     if let (Some(source), Some(origin)) =
         (source, origins.get_mut(&attachment_label(path, workdir)))
     {

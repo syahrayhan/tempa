@@ -17,9 +17,10 @@ pub struct SavedFile {
     pub path: std::path::PathBuf,
     /// Perihelion's own copy, in its folder, of a file that may not last.
     pub copy: Option<String>,
-    /// The window a SnapShot pictured, as the desktop app serializes it.
+    /// The window a SnapShot pictured, as the desktop app serializes it. Text,
+    /// so that one that can't be read does not take the draft with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snap: Option<serde_json::Value>,
+    pub snap: Option<String>,
 }
 
 /// The editable text, its attached files, a same-thread reply and review comments

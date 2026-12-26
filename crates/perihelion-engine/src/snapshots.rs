@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub use capture::{
     Bounds, CaptureError, MAX_HEIGHT, MAX_WIDTH, SCREENCAPTURE, Window, captured_window,
-    front_window, screenshot,
+    front_window, most_of, screenshot, sweep_captures,
 };
 pub use shortcut::{COOLDOWN, Chord, PairWatch, chord, system_conflict};
 pub use source::{SnapShotSource, with_captures};

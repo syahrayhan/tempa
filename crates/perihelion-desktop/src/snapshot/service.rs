@@ -8,7 +8,7 @@ use gpui_kit::{App, AppContext as _, AsyncApp, BorrowAppContext as _, Global, Ta
 use perihelion_engine::snapshots::{COOLDOWN, CaptureError, SnapShotSource};
 use perihelion_engine::{SnapShotSettings, SnapSound};
 
-use super::{Listening, Permission, Taken, app_text, feedback, listen, system, take};
+use super::{Listening, Permission, Taken, app_text, discard, feedback, listen, system, take};
 use crate::voice::Sound;
 use crate::workspace::{Incoming, receive};
 
@@ -156,7 +156,7 @@ fn trigger(cx: &mut App) {
             // Turned off while it was being taken: nothing is kept.
             if !service(cx).settings.enabled {
                 if let Ok(captured) = done {
-                    let _ = std::fs::remove_file(&captured.taken.path);
+                    discard(&captured.taken.path);
                 }
                 return;
             }

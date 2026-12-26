@@ -15,8 +15,12 @@ pub const TEXT_MAX_CHARS: usize = 32_000;
 const MAX_NODES: usize = 10_000;
 const MAX_SERIALIZED: usize = 32_000;
 const MAX_DEPTH: usize = 512;
-/// How long a walk may go on before it gives what it has.
-pub const WALK_TIME: Duration = Duration::from_millis(2500);
+/// Deepest node kept in a tree: it is saved as JSON, two levels a node, and
+/// reading JSON stops at 128. What lies below stays in the flat text.
+const MAX_TREE_DEPTH: usize = 48;
+/// How long a walk may go on before it gives what it has. Far enough below
+/// [`READ_TIMEOUT`] for the calls under way to end.
+pub const WALK_TIME: Duration = Duration::from_millis(2000);
 /// How long a picture waits for its text.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -211,16 +215,25 @@ impl Walk {
             return None;
         }
         let mut cut = false;
-        let secret = element.secret();
-        let name = bounded(element.name(), 1000, &mut cut);
-        let value = (!secret)
+        // Each call may wait on the app, so the time is looked at before each.
+        let (until, mut late) = (self.until, false);
+        let mut in_time = || {
+            // The window itself is always read.
+            late |= !root && Instant::now() >= until;
+            !late
+        };
+        // Unknown in time counts as a password field.
+        let secret = !in_time() || element.secret();
+        let name = bounded(in_time().then(|| element.name()).flatten(), 1000, &mut cut);
+        let value = (!secret && in_time())
             .then(|| bounded(element.value(), 8000, &mut cut))
             .flatten()
             .filter(|value| Some(value) != name.as_ref());
-        let description = bounded(element.description(), 2000, &mut cut)
+        let description = in_time().then(|| element.description()).flatten();
+        let description = bounded(description, 2000, &mut cut)
             .filter(|d| Some(d) != name.as_ref() && Some(d) != value.as_ref());
         let mut actions: Vec<String> = Vec::new();
-        for action in element.actions() {
+        for action in in_time().then(|| element.actions()).into_iter().flatten() {
             let Some(action) = bounded(Some(action), 100, &mut cut) else {
                 continue;
             };
@@ -230,12 +243,17 @@ impl Walk {
         }
         cut |= actions.len() > 32;
         actions.truncate(32);
-        let on_screen = element.bounds();
+        let on_screen = in_time().then(|| element.bounds()).flatten();
+        let role = in_time().then(|| element.role());
+        let state = if in_time() {
+            element.state()
+        } else {
+            ElementState::default()
+        };
         let at = self.nodes.len();
         self.nodes.push(Flat {
             node: Node {
-                role: bounded(Some(element.role()), 100, &mut cut)
-                    .unwrap_or_else(|| "unknown".into()),
+                role: bounded(role, 100, &mut cut).unwrap_or_else(|| "unknown".into()),
                 name,
                 value,
                 description,
@@ -249,17 +267,22 @@ impl Walk {
                 } else {
                     pixels(on_screen, self.source, self.image)
                 },
-                state: element.state(),
+                state,
                 actions,
                 children: Vec::new(),
             },
             children: Vec::new(),
         });
+        cut |= late;
         self.truncated |= cut;
         if !root {
             self.distrust_slivers(at, on_screen);
         }
         if secret {
+            return Some(at);
+        }
+        if Instant::now() >= self.until {
+            self.truncated = true;
             return Some(at);
         }
         let children = element.children();
@@ -343,19 +366,21 @@ fn compact(mut node: Node, root: bool) -> Vec<Node> {
 fn limited(
     mut node: Node,
     required: bool,
+    depth: usize,
     used: &mut (usize, usize),
     cut: &mut bool,
 ) -> Option<Node> {
     let children = std::mem::take(&mut node.children);
     let size = serde_json::to_string(&node).map_or(0, |json| json.chars().count()) + 1;
-    if !required && (used.0 >= MAX_NODES || used.1 + size > MAX_SERIALIZED) {
+    let full = used.0 >= MAX_NODES || used.1 + size > MAX_SERIALIZED;
+    if !required && (full || depth > MAX_TREE_DEPTH) {
         *cut = true;
         return None;
     }
     used.0 += 1;
     used.1 += size;
     for child in children {
-        let Some(child) = limited(child, false, used, cut) else {
+        let Some(child) = limited(child, false, depth + 1, used, cut) else {
             break;
         };
         node.children.push(child);
@@ -380,14 +405,15 @@ pub fn read<E: Element>(window: &E, image: (u32, u32), time: Duration) -> Option
     let text = words(&raw, TEXT_MAX_CHARS);
     let mut truncated = walk.truncated;
     let root = compact(raw, true).into_iter().next()?;
-    let root = limited(root, true, &mut (0, 256), &mut truncated)?;
+    let root = limited(root, true, 0, &mut (0, 256), &mut truncated)?;
     let in_tree = words(&root, TEXT_MAX_CHARS);
     if text.is_empty() && in_tree.is_empty() && root.children.is_empty() {
         return None;
     }
     Some(if truncated && !text.is_empty() && text != in_tree {
         Accessibility::FlatText {
-            truncated: text.chars().count() >= TEXT_MAX_CHARS,
+            // A walk that stopped early did not collect all of it.
+            truncated: walk.truncated || text.chars().count() >= TEXT_MAX_CHARS,
             text,
         }
     } else {
@@ -462,6 +488,8 @@ pub(super) mod tests {
         pub(in crate::snapshots) bounds: Option<Bounds>,
         pub(in crate::snapshots) children: Vec<Fake>,
         pub(in crate::snapshots) value_reads: Rc<Cell<usize>>,
+        /// How long its name takes to answer.
+        pub(in crate::snapshots) slow: Duration,
     }
 
     impl Element for Fake {
@@ -472,6 +500,7 @@ pub(super) mod tests {
             self.secret
         }
         fn name(&self) -> Option<String> {
+            std::thread::sleep(self.slow);
             self.name.clone()
         }
         fn value(&self) -> Option<String> {
@@ -641,5 +670,38 @@ pub(super) mod tests {
         assert_eq!(find_window(&windows, "Other", bounds, None), Some(1));
         let far = at(9., 0., 100., 100.).unwrap();
         assert_eq!(find_window(&windows, "Other", far, None), None);
+    }
+
+    #[test]
+    fn a_slow_app_gives_what_was_read_and_is_asked_no_more() {
+        let slow = Fake {
+            slow: Duration::from_millis(300),
+            value: Some("never asked".into()),
+            ..named("text", "slow")
+        };
+        let asked = slow.value_reads.clone();
+        let mut window = named("window", "Window");
+        window.children = vec![named("button", "first"), slow, named("button", "after")];
+        let read = read(&window, (10, 10), Duration::from_millis(200));
+        let json = serde_json::to_string(&read).unwrap();
+        assert!(json.contains("first"));
+        assert!(!json.contains("after") && !json.contains("never asked"));
+        assert!(json.contains(r#""truncated":true"#));
+        assert_eq!(asked.get(), 0);
+    }
+
+    #[test]
+    fn the_deepest_tree_reads_back_from_json() {
+        let mut window = named("button", "bottom");
+        for level in 0..MAX_DEPTH - 2 {
+            let mut parent = named("button", &format!("level {level}"));
+            parent.children = vec![window];
+            window = parent;
+        }
+        let read = read(&window, (10, 10), WALK_TIME).unwrap();
+        let json = serde_json::to_string(&read).unwrap();
+        assert_eq!(serde_json::from_str::<Accessibility>(&json).unwrap(), read);
+        // What lies below the tree's bound is still told, as text.
+        assert!(matches!(read, Accessibility::FlatText { text, .. } if text.contains("bottom")));
     }
 }

@@ -173,7 +173,7 @@ impl Workspace {
                 Some(perihelion_engine::SavedFile {
                     path: workdir.join(file),
                     copy: None,
-                    snap: serde_json::to_value(source).ok(),
+                    snap: serde_json::to_string(source).ok(),
                 })
             })
             .collect();
@@ -321,7 +321,7 @@ impl Workspace {
                 &mut draft.attachment_origins,
                 &file.path,
                 &open.workdir,
-                file.snap.as_ref(),
+                file.snap.as_deref(),
             );
         }
         // Past a limit, it stays in the stash until there is room.

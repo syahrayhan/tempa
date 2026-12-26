@@ -15,7 +15,7 @@ use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use perihelion_engine::snapshots::{
     Accessibility, Bounds, CaptureError, Chord, Element, ElementState, FrontApp, READ_TIMEOUT,
-    SCREENCAPTURE, WALK_TIME, Window, find_window, read, read_apart, screenshot,
+    SCREENCAPTURE, WALK_TIME, Window, find_window, most_of, read, read_apart, screenshot,
 };
 
 use super::{Permission, System, Taken};
@@ -41,7 +41,7 @@ unsafe extern "C" {
     fn CGDisplayBounds(display: u32) -> Rect;
 }
 
-/// The display most of `bounds` is on, and where that display is.
+/// The display most of `bounds` is on.
 fn display_of(bounds: &Bounds) -> Option<u32> {
     let rect = Rect {
         x: bounds.x,
@@ -49,10 +49,27 @@ fn display_of(bounds: &Bounds) -> Option<u32> {
         width: bounds.width,
         height: bounds.height,
     };
-    let (mut display, mut count) = (0, 0);
-    // SAFETY: one display id and one count, as asked for.
-    let found = unsafe { CGGetDisplaysWithRect(rect, 1, &mut display, &mut count) };
-    (found == 0 && count != 0).then_some(display)
+    let (mut displays, mut count) = ([0; 16], 0);
+    // SAFETY: room for as many ids as asked for, and their count.
+    if unsafe { CGGetDisplaysWithRect(rect, 16, displays.as_mut_ptr(), &mut count) } != 0 {
+        return None;
+    }
+    let displays = &displays[..(count as usize).min(displays.len())];
+    let places: Vec<Bounds> = (displays.iter())
+        .map(|&display| display_bounds(display))
+        .collect();
+    most_of(bounds, &places).map(|at| displays[at])
+}
+
+fn display_bounds(display: u32) -> Bounds {
+    // SAFETY: reads the place of a display.
+    let at = unsafe { CGDisplayBounds(display) };
+    Bounds {
+        x: at.x,
+        y: at.y,
+        width: at.width,
+        height: at.height,
+    }
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -221,6 +238,7 @@ fn window_text(
     bounds: Bounds,
     size: (u32, u32),
 ) -> Option<Accessibility> {
+    let started = std::time::Instant::now();
     // SAFETY: both are returned retained, and the timeout takes either.
     let app = unsafe {
         let all = Retained::from_raw(AXUIElementCreateSystemWide())?;
@@ -233,7 +251,8 @@ fn window_text(
         .map(|w| (w.name().unwrap_or_default(), w.bounds()))
         .collect();
     let at = find_window(&listed, title, bounds, bundle_id)?;
-    read(&windows.swap_remove(at), size, WALK_TIME)
+    let left = WALK_TIME.saturating_sub(started.elapsed());
+    read(&windows.swap_remove(at), size, left)
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -428,17 +447,7 @@ impl System for Mac {
 
     fn screen_of(&self, bounds: &Bounds) -> Option<(u32, Bounds)> {
         let display = display_of(bounds)?;
-        // SAFETY: reads the place of a display just found.
-        let at = unsafe { CGDisplayBounds(display) };
-        Some((
-            display,
-            Bounds {
-                x: at.x,
-                y: at.y,
-                width: at.width,
-                height: at.height,
-            },
-        ))
+        Some((display, display_bounds(display)))
     }
 
     fn pass_clicks(&self, window: &mut gpui_kit::Window) {

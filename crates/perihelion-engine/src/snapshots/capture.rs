@@ -119,7 +119,7 @@ struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new() -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("perihelion-snapshot-{}", ItemId::generate()));
+        let path = std::env::temp_dir().join(format!("{DIR_PREFIX}{}", ItemId::generate()));
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -135,6 +135,49 @@ impl Drop for PrivateDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+const DIR_PREFIX: &str = "perihelion-snapshot-";
+/// A capture ends long before this: an older folder was left by a quit.
+const LEFT_AFTER: Duration = Duration::from_secs(600);
+
+/// Removes the private folders in `temp` that a quit during a capture left.
+pub fn sweep_captures(temp: &Path, now: std::time::SystemTime) {
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(DIR_PREFIX))
+            .is_some_and(|id| {
+                id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+            });
+        // Not through a link: `metadata` of an entry does not follow one.
+        let left = ours
+            && entry.metadata().is_ok_and(|meta| {
+                meta.is_dir()
+                    && meta
+                        .modified()
+                        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > LEFT_AFTER))
+            });
+        if left {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The one of `displays` that most of `window` is on.
+pub fn most_of(window: &Bounds, displays: &[Bounds]) -> Option<usize> {
+    let shared = |display: &Bounds| {
+        let across =
+            (window.x + window.width).min(display.x + display.width) - window.x.max(display.x);
+        let down =
+            (window.y + window.height).min(display.y + display.height) - window.y.max(display.y);
+        across.max(0.) * down.max(0.)
+    };
+    (displays.iter().map(shared).enumerate())
+        .filter(|(_, area)| *area > 0.)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(at, _)| at)
 }
 
 /// The PNG of the window `id`, taken by `program` (`screencapture`).
@@ -261,5 +304,38 @@ mod tests {
             screenshot_within(&fake("sleep 5"), 1, Duration::from_millis(200)),
             Err(CaptureError::TimedOut)
         );
+    }
+
+    #[test]
+    fn a_window_over_two_displays_is_on_the_one_with_most_of_it() {
+        let at = |x, width| Bounds {
+            x,
+            y: 0.,
+            width,
+            height: 100.,
+        };
+        let displays = [at(0., 1000.), at(1000., 1000.)];
+        assert_eq!(most_of(&at(900., 400.), &displays), Some(1));
+        assert_eq!(most_of(&at(700., 400.), &displays), Some(0));
+        assert_eq!(most_of(&at(5000., 10.), &displays), None);
+    }
+
+    #[test]
+    fn only_old_folders_of_captures_are_swept() {
+        let temp = tempfile::tempdir().unwrap();
+        let ours = temp
+            .path()
+            .join(format!("{DIR_PREFIX}{}", ItemId::generate()));
+        let other = temp.path().join(format!("{DIR_PREFIX}notes"));
+        for dir in [&ours, &other] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("window.png"), b"x").unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        sweep_captures(temp.path(), now);
+        assert!(ours.exists(), "one that may still be in use stays");
+        sweep_captures(temp.path(), now + LEFT_AFTER * 2);
+        assert!(!ours.exists());
+        assert!(other.exists());
     }
 }

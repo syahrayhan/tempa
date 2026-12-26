@@ -3,7 +3,7 @@
 //! screen, keys or permissions.
 
 use std::any::Any;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use gpui_kit::{App, Global};
 use perihelion_core::ItemId;
 use perihelion_engine::snapshots::{
     Accessibility, Bounds, CaptureError, Chord, FrontApp, MAX_HEIGHT, MAX_WIDTH, PairWatch,
-    SnapShortcut, captured_window, chord, front_window,
+    SnapShortcut, captured_window, chord, front_window, sweep_captures,
 };
 
 #[cfg(test)]
@@ -55,11 +55,11 @@ impl Permission {
 pub trait System: Send + Sync {
     fn supported(&self) -> bool;
     fn front_app(&self) -> Option<FrontApp>;
-    /// Pixels per point on the screen that shows `bounds`.
     /// The display `bounds` are on: its number and where it is.
     fn screen_of(&self, bounds: &Bounds) -> Option<(u32, Bounds)>;
     /// Lets clicks pass through `window`, the one that shows the flash.
     fn pass_clicks(&self, window: &mut gpui_kit::Window);
+    /// Pixels per point on the screen that shows `bounds`.
     fn scale_factor(&self, bounds: &Bounds) -> f64;
     /// The PNG of the window `id`.
     fn screenshot(&self, window: u32) -> Result<Vec<u8>, CaptureError>;
@@ -124,6 +124,11 @@ pub fn install(system: Arc<dyn System>, cx: &mut App) {
 /// `deliver`. Only the app calls this.
 pub fn install_system(deliver: impl Fn(Incoming, &mut App) + 'static, cx: &mut App) {
     service::deliver_with(deliver, cx);
+    cx.background_executor()
+        .spawn(async {
+            sweep_captures(&std::env::temp_dir(), std::time::SystemTime::now());
+        })
+        .detach();
     #[cfg(target_os = "macos")]
     install(Arc::new(mac::Mac), cx);
 }
@@ -208,7 +213,10 @@ pub struct Taken {
 /// What the app says about the picture, asked for only when the user wants it
 /// and lets Perihelion read it. Without it the picture goes alone.
 pub(crate) fn app_text(system: &dyn System, taken: &Taken, include: bool) -> Option<Accessibility> {
-    (include && system.allowed(Permission::Accessibility))
+    // Asked about ourselves, macOS answers on the asking thread: our own views
+    // would be read while the UI thread draws them.
+    let own = u32::try_from(taken.pid) == Ok(std::process::id());
+    (include && !own && system.allowed(Permission::Accessibility))
         .then(|| system.window_text(taken))
         .flatten()
 }
@@ -272,6 +280,15 @@ pub(crate) fn take(system: &dyn System) -> Result<Taken, CaptureError> {
     })
 }
 
+/// Removes a picture nobody keeps, and the folder made for it.
+pub(crate) fn discard(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(dir) = path.parent() {
+        // Only when empty.
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// Writes the picture in a folder of its own that only this user can read.
 fn store(png: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
@@ -328,6 +345,13 @@ mod tests {
         assert_eq!(fake.lock().text_reads, 0);
         fake.lock().accessibility = true;
         assert!(app_text(&*fake, &taken, true).is_some());
+        // Never of ourselves: that would read our views off the UI thread.
+        let ours = Taken {
+            pid: std::process::id() as i32,
+            ..taken
+        };
+        assert_eq!(app_text(&*fake, &ours, true), None);
+        assert_eq!(fake.lock().text_reads, 1);
     }
 
     #[test]

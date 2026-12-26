@@ -135,7 +135,7 @@ pub(super) fn fitted(path: PathBuf, resize: bool) -> PathBuf {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match shrink(&path, MAX_IMAGE, resize.then_some(MAX_EDGE)) {
         Some(smaller) => {
-            let _ = std::fs::remove_file(&path);
+            crate::snapshot::discard(&path);
             smaller
         }
         None => path,

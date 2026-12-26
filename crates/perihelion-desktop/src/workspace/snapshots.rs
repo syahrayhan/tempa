@@ -35,7 +35,7 @@ impl Workspace {
             .max_by_key(|entry| entry.threads.iter().map(|t| t.updated_at).max())
             .map(|entry| entry.project.id.clone());
         let Some(project) = last_used else {
-            let _ = std::fs::remove_file(&captured.taken.path);
+            crate::snapshot::discard(&captured.taken.path);
             self.notice = Some(
                 "Snapshot taken, but no project is available. Add a project, then capture the \
                  window again."
@@ -64,7 +64,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(workdir) = self.draft_workdir(&thread) else {
-            let _ = std::fs::remove_file(&captured.taken.path);
+            crate::snapshot::discard(&captured.taken.path);
             self.notice = Some("Snapshot failed. The chat's folder is missing.".into());
             return;
         };
@@ -89,7 +89,7 @@ impl Workspace {
                 match origin {
                     Some(origin) => origin.snap = Some(Arc::new(captured.source)),
                     None => {
-                        let _ = std::fs::remove_file(&path);
+                        crate::snapshot::discard(&path);
                         this.notice.get_or_insert(
                             "Remove an attachment, then try this capture again.".into(),
                         );
@@ -227,6 +227,31 @@ mod tests {
         let restored = attached(cx, &again);
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].1.as_deref(), Some(&*source));
+    }
+
+    #[gpui_kit::test]
+    fn a_source_that_cannot_be_read_costs_only_itself(cx: &mut TestAppContext) {
+        let fixture = open(cx);
+        press(&fixture.fake);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        let store = fixture.engine.store();
+        let mut saved = store
+            .saved_composer_draft(&fixture.thread)
+            .unwrap()
+            .unwrap();
+        saved.text = "Why is this red?".into();
+        saved.files[0].snap = Some("{".into());
+        store.save_composer_draft(&fixture.thread, &saved).unwrap();
+
+        let data = fixture._folders[0].path();
+        let again = show(cx, fixture.engine.clone(), data);
+        let restored = attached(cx, &again);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].1, None);
+        let text = cx.update(|app| again.read(app).composer.read(app).value().to_string());
+        assert_eq!(text, "Why is this red?");
     }
 
     #[gpui_kit::test]
