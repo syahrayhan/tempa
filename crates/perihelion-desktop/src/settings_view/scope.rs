@@ -337,4 +337,74 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[gpui_kit::test]
+    fn no_control_of_a_project_page_writes_for_all_projects(cx: &mut gpui_kit::TestAppContext) {
+        // Every page with a project picked: a control is off, belongs to the
+        // window, or is one of these, which write the project's own value. A new
+        // control fails here until it is one of the three.
+        const WINDOW: &[&str] = &["settings-scope", "settings-close"];
+        const PROJECT: &[&str] = &[
+            "from-",
+            "reset-",
+            "project-",
+            "cleanup-",
+            "toggle-add-mcp",
+            "task-new",
+            "isolation",
+            "runtime",
+            "from-remote",
+            "submodules",
+            "auto-pull",
+            "merge-method",
+            "agent-browser-access",
+            "multi-combo-box",
+        ];
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&data.path().join("data")).unwrap();
+        let dir = data.path().join("a");
+        std::fs::create_dir(&dir).unwrap();
+        let a = engine.add_project(&dir).unwrap().id;
+        // The fields that show only when chosen.
+        let mut settings = engine.settings().unwrap();
+        settings.text_generation.branch_naming = perihelion_engine::BranchNaming::Custom;
+        settings.text_generation.style = perihelion_engine::WritingStyle::Custom;
+        engine.save_settings(&settings).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(size(px(1200.), px(4000.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(window.into(), |_, window, app| {
+            let tabs = SettingsTab::GROUPS.iter().flat_map(|g| g.1.iter().copied());
+            for tab in tabs.filter(|t| t.per_project()) {
+                view.update(app, |view, cx| {
+                    view.select_tab(tab, window, cx);
+                    view.set_scope(Some(a.clone()), window, cx);
+                });
+                window.render_frame(app);
+                for el in gpui_kit::base::test_support::snapshots(window) {
+                    let id = match el.path().last() {
+                        Some(gpui_kit::ElementId::Name(name)) => name.to_string(),
+                        Some(gpui_kit::ElementId::NamedInteger(name, _)) => name.to_string(),
+                        _ => continue,
+                    };
+                    if el.role().is_none()
+                        || el.disabled() == Some(true)
+                        || el.label() == Some("Search settings")
+                        || WINDOW.contains(&id.as_str())
+                        || id.starts_with("tab-")
+                        || PROJECT.iter().any(|own| id.starts_with(own))
+                    {
+                        continue;
+                    }
+                    panic!("{}: \"{id}\" writes for all projects", tab.label());
+                }
+            }
+        })
+        .unwrap();
+    }
 }

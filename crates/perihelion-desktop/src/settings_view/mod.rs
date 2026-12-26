@@ -505,6 +505,8 @@ pub struct SettingsView {
     tab: SettingsTab,
     /// The project the pages edit.
     scope: scope::Scope,
+    /// A field holds text that was not saved: the next frame puts it back.
+    refused_write: bool,
     search: Entity<InputState>,
     /// The search result Enter opens.
     picked: usize,
@@ -855,6 +857,7 @@ impl SettingsView {
             engine,
             tab: SettingsTab::General,
             scope: scope::Scope::new(window, cx),
+            refused_write: false,
             search,
             picked: 0,
             _search_changed: search_changed,
@@ -1177,6 +1180,7 @@ impl SettingsView {
         // A page of one project never writes what all of them share.
         if self.scoped().is_some() {
             self.settings = self.saved_settings.clone();
+            self.refused_write = true;
             self.notice = Some("Pick All projects to change this for every project.".into());
             cx.notify();
             return false;
@@ -1591,6 +1595,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
+        if std::mem::take(&mut self.refused_write) {
+            self.writing.show(&self.saved_settings, window, cx);
+        }
         self.clear_saved_tracker_form(window, cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);

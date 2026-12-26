@@ -285,6 +285,7 @@ impl SettingsView {
             refused = !record(&before, &after, own) && before != after;
         });
         if refused {
+            self.refused_write = true;
             self.notice = Some("Pick All projects to change this for every project.".into());
         }
     }
