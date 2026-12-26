@@ -53,7 +53,7 @@ impl Workspace {
         // Cancel takes the focus, as in T3 Code: Enter must not rewind.
         let cancel = cx.focus_handle();
         let focus = cancel.clone();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let rewind = |id: &'static str, label: &'static str, files: bool| {
                 let (owner, item_id) = (owner.clone(), item_id.clone());
                 Button::new(id).label(label).on_click(move |_, window, cx| {

@@ -604,7 +604,7 @@ fn the_draft_is_frozen_until_it_goes_out(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(queued(&t, cx), ["Please ship the fix"]);
-    // With queueing off a turn that began meanwhile is told.
+    // With "Steer" the words go ahead of anything waiting.
     let t = setup(cx, Some(Destination::Mac));
     t.click(cx, "dictate");
     queueing(&t, cx);
@@ -613,8 +613,8 @@ fn the_draft_is_frozen_until_it_goes_out(cx: &mut TestAppContext) {
         view.submit(w, cx);
     });
     cx.run_until_parked();
-    assert_eq!(t.draft(cx), "Please ship the fix");
-    assert!(t.notice(cx).contains("Not sent"), "{}", t.notice(cx));
+    assert_eq!(t.draft(cx), "");
+    assert_eq!(queued(&t, cx), ["Please ship the fix"]);
 }
 
 #[gpui_kit::test]

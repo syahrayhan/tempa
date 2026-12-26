@@ -190,7 +190,7 @@ impl Workspace {
                     gpui_kit::component::clipboard::Clipboard::new(element_id("copy-prompt"))
                         .accessibility_label("Copy message")
                         .tooltip("Copy message")
-                        .value(item.text.clone()),
+                        .value(perihelion_core::plain_citations(&item.text).into_owned()),
                 )
         };
         let (beside, below) = if roomy {

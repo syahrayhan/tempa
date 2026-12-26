@@ -1577,7 +1577,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
             let alert = if delete {
@@ -1617,7 +1617,7 @@ impl Workspace {
         cx: &mut App,
     ) {
         let owner = owner.clone();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = project.id.clone();
             alert
@@ -1798,6 +1798,7 @@ impl Workspace {
                     let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
                 }),
             );
+        let menu = Self::popout_menu(menu, owner, thread_id, cx);
         let menu = Self::move_menu(menu, owner, thread_id, busy);
         let menu = if scratch {
             Self::scratch_menu(menu, owner, thread_id, busy)

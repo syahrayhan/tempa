@@ -438,7 +438,7 @@ impl PrView {
             heads,
         };
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, cx| {
+        crate::dialogs::alert(window, cx, move |alert, _, cx| {
             let (owner, asked) = (owner.clone(), asked.clone());
             let list = v_flex()
                 .id("pr-stack-confirm")
@@ -454,7 +454,8 @@ impl PrView {
                 }));
             alert
                 .title(title.clone())
-                .description(v_flex().gap_2().child(text.clone()).child(list))
+                .description(text.clone())
+                .detail(list)
                 .confirm()
                 .ok_text(ok)
                 .on_ok(move |_, _, cx| {

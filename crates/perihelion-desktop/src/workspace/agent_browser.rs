@@ -888,7 +888,7 @@ impl Workspace {
                 .w(width)
                 .h(px(FLOAT.1))
                 .overflow_hidden()
-                .rounded(cx.theme().radius_lg)
+                .rounded(crate::theme::layout::radius_lg())
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)

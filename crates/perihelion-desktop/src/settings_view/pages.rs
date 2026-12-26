@@ -41,6 +41,7 @@ pub(super) enum SettingsTab {
     SourceControl,
     Worktrees,
     Maintenance,
+    Labs,
     About,
     Archive,
 }
@@ -71,7 +72,10 @@ impl SettingsTab {
             ],
         ),
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
-        (None, &[Self::Maintenance, Self::About, Self::Archive]),
+        (
+            None,
+            &[Self::Maintenance, Self::Labs, Self::About, Self::Archive],
+        ),
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -91,6 +95,7 @@ impl SettingsTab {
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
+            Self::Labs => "Labs",
             Self::About => "About",
             Self::Archive => "Archive",
         }
@@ -113,10 +118,36 @@ impl SettingsTab {
             Self::SourceControl => IconName::GitBranch,
             Self::Worktrees => IconName::FolderTree,
             Self::Maintenance => IconName::Wrench,
+            Self::Labs => IconName::Sparkles,
             Self::About => IconName::Info,
             Self::Archive => IconName::Archive,
         }
     }
+}
+
+/// The last row of a section that keeps some rows out of the way.
+fn advanced_toggle(open: bool, cx: &mut Context<SettingsView>) -> AnyElement {
+    let chevron = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    div()
+        .px_2()
+        .py_1()
+        .child(
+            Button::new("chat-advanced")
+                .ghost()
+                .small()
+                .icon(chevron)
+                .label("Advanced")
+                .aria_expanded(open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_chat_advanced = !this.show_chat_advanced;
+                    cx.notify();
+                })),
+        )
+        .into_any_element()
 }
 
 impl SettingsView {
@@ -137,6 +168,7 @@ impl SettingsView {
             SettingsTab::SourceControl => self.source_control_page(cx),
             SettingsTab::Worktrees => self.worktrees_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
+            SettingsTab::Labs => self.labs_page(cx),
             SettingsTab::About => self.about_page(cx),
             SettingsTab::Archive => self.archive_page(cx),
         }
@@ -334,7 +366,7 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.send_shortcut = v),
             cx,
         );
-        let composer = vec![
+        let mut composer = vec![
             setting_row(
                 &look,
                 "Send shortcut",
@@ -368,15 +400,62 @@ impl SettingsView {
                 |s, v| s.recover_composer_drafts = v,
                 cx,
             ),
+            self.switch_row(
+                &look,
+                "resize-image-attachments",
+                "Resize image attachments",
+                "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads.",
+                s.resize_image_attachments,
+                |s, v| s.resize_image_attachments = v,
+                cx,
+            ),
+            advanced_toggle(self.show_chat_advanced, cx),
         ];
-        let follow_ups = vec![self.switch_row(
-            &look,
-            "queue",
-            "Queue follow-ups",
-            "Hold messages sent while the agent is busy.",
+        if self.show_chat_advanced {
+            composer.push(self.switch_row(
+                &look,
+                "skills-in-slash-menu",
+                "Show skills in slash menu",
+                "Also include skills in the / command menu. Skills always appear when you type $.",
+                s.show_skills_in_slash_menu,
+                |s, v| s.show_skills_in_slash_menu = v,
+                cx,
+            ));
+        }
+        let behavior = self.segmented(
+            "follow-up-behavior",
+            "Follow-up behavior",
+            &[("Queue", true), ("Steer", false)],
             s.queue_follow_ups,
-            |s, v| s.queue_follow_ups = v,
+            |this, v, _, cx| this.set(cx, |s| s.queue_follow_ups = v),
             cx,
+        );
+        // The chord that does the other one, as the send shortcut leaves it.
+        let other = match (s.send_shortcut, cfg!(target_os = "macos")) {
+            (SendShortcut::Enter, true) => "⌘ + Enter",
+            (SendShortcut::Enter, false) => "Ctrl + Enter",
+            (SendShortcut::CmdEnter, true) => "⌘ + Shift + Enter",
+            (SendShortcut::CmdEnter, false) => "Ctrl + Shift + Enter",
+        };
+        let follow_ups = vec![setting_row(
+            &look,
+            "Follow-up behavior",
+            Some(format!("Queue follow-ups while the agent runs or steer the current run. Press {other} to do the opposite for one message.").into()),
+            behavior,
+        )];
+        let target = self.segmented(
+            "file-links",
+            "Open file links in",
+            &[("Dialog", false), ("Side panel", true)],
+            s.open_file_links_in_panel,
+            |this, v, _, cx| this.set(cx, |s| s.open_file_links_in_panel = v),
+            cx,
+        );
+        let file_links = vec![setting_row(
+            &look,
+            "Open file links in",
+            Some("Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.".into()),
+            target,
         )];
         let calls = ToolCallVisibility::ALL.map(|mode| (mode.label(), mode));
         let calls = self.segmented(
@@ -431,6 +510,7 @@ impl SettingsView {
         vec![
             self.section(&look, Group::Composer, composer),
             self.section(&look, Group::FollowUps, follow_ups),
+            self.section(&look, Group::FileLinks, file_links),
             self.section(&look, Group::OpeningThreads, opening),
             self.section(&look, Group::ChatActivity, activity),
             self.section(&look, Group::ScreenReader, screen_reader),
@@ -544,6 +624,21 @@ impl SettingsView {
         ]
     }
 
+    /// Features still being tried out, each off until switched on.
+    fn labs_page(&self, cx: &mut Context<Self>) -> Sections {
+        let look = self.look(cx);
+        let rows = vec![self.switch_row(
+            &look,
+            "thread-popout-windows",
+            "Thread pop-out windows",
+            "Follow a chat in a window of its own. You keep typing in the main window.",
+            self.settings.thread_popout_windows,
+            |s, v| s.thread_popout_windows = v,
+            cx,
+        )];
+        vec![self.section(&look, Group::Labs, rows)]
+    }
+
     fn tools_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
@@ -561,7 +656,8 @@ impl SettingsView {
                 &look,
                 "agents-manage-chats",
                 "Let agents start and message chats",
-                "Agents can open chats in their project, hand them work and wait for the reply.",
+                "Agents can open chats in their project, hand them work and wait for the reply. \
+                 The perihelion command counts as you, also when an agent runs it in a shell.",
                 s.agents_manage_chats,
                 |s, v| s.agents_manage_chats = v,
                 cx,
@@ -571,6 +667,7 @@ impl SettingsView {
             self.section(&look, Group::OwnTools, own),
             (Group::ToolApprovals, self.render_tool_approvals(&look, cx)),
             (Group::Mcp, self.render_mcp_section(&look, cx)),
+            self.section(&look, Group::OutsideAgents, self.outside_rows(&look, cx)),
         ]
     }
 

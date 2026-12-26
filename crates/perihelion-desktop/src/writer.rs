@@ -69,7 +69,7 @@ pub(crate) fn confirm_replace(
     replace: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let replace = std::rc::Rc::new(replace);
-    crate::motion::alert(window, cx, move |alert, _, _| {
+    crate::dialogs::alert(window, cx, move |alert, _, _| {
         let replace = replace.clone();
         alert
             .title(title)

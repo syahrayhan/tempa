@@ -569,8 +569,6 @@ impl Workspace {
         } else if session.partial {
             self.notice =
                 Some("Not sent: speech recognition stopped early. Check the words first.".into());
-        } else if how != SendAs::Steer && self.turn_running() && !self.settings.queue_follow_ups {
-            self.notice = Some("Not sent: the agent is at work.".into());
         } else {
             match how {
                 SendAs::Chord => self.send_chord(window, cx),

@@ -229,6 +229,7 @@ impl Workspace {
             .chain(self.preparing.iter().cloned())
             .chain(self.open.iter().map(|open| open.thread.id.clone()))
             .chain(self.split.iter().map(|split| split.thread.id.clone()))
+            .chain(self.popouts.keys().cloned())
             .chain(self.queue.iter().map(|item| item.thread_id.clone()))
             .chain(self.resumes.keys().cloned())
             .chain(

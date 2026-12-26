@@ -22,6 +22,7 @@ pub(super) enum Group {
     Portable,
     Composer,
     FollowUps,
+    FileLinks,
     OpeningThreads,
     ChatActivity,
     ScreenReader,
@@ -44,6 +45,8 @@ pub(super) enum Group {
     OwnTools,
     ToolApprovals,
     Mcp,
+    OutsideAgents,
+    Labs,
     NewProjects,
     Threads,
     Rules,
@@ -169,12 +172,17 @@ impl Group {
             Self::Composer => (
                 SettingsTab::Chat,
                 "Composer",
-                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore",
+                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore image picture pixels skills advanced",
             ),
             Self::FollowUps => (
                 SettingsTab::Chat,
                 "Follow-ups",
-                "queue follow-ups steer busy",
+                "queue follow-ups steer busy running",
+            ),
+            Self::FileLinks => (
+                SettingsTab::Chat,
+                "File links",
+                "open file link dialog side panel preview",
             ),
             Self::OpeningThreads => (
                 SettingsTab::Chat,
@@ -280,6 +288,11 @@ impl Group {
                 SettingsTab::Tools,
                 "Always allowed tools",
                 "always allow in this project approval revoke reset chats tool",
+            ),
+            Self::OutsideAgents => (
+                SettingsTab::Tools,
+                "Outside agents",
+                "mcp client claude code codex terminal token revoke sharing access",
             ),
             Self::Mcp => (
                 SettingsTab::Tools,
@@ -402,6 +415,11 @@ impl Group {
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
+            Self::Labs => (
+                SettingsTab::Labs,
+                "Labs",
+                "beta experimental pop out popout thread chat window",
+            ),
             Self::Licenses => (
                 SettingsTab::About,
                 "Legal",
@@ -460,6 +478,7 @@ impl Group {
                 "Monospace font size (px)",
                 "Chat column width (px)",
                 "Composer context",
+                "Effort display",
             ],
             Self::Background => &["Background image"],
             Self::Transcription => &[
@@ -495,8 +514,11 @@ impl Group {
                 "Show / menu",
                 "Rich text composer",
                 "Recover unsent drafts",
+                "Resize image attachments",
+                "Show skills in slash menu",
             ],
-            Self::FollowUps => &["Queue follow-ups"],
+            Self::FollowUps => &["Follow-up behavior"],
+            Self::FileLinks => &["Open file links in"],
             Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
@@ -607,10 +629,17 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
+            Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
-            Self::AppUpdates => &["Version", "Check for Perihelion updates", "Update track"],
+            Self::OutsideAgents => &["Add an outside agent"],
+            Self::AppUpdates => &[
+                "Version",
+                "Check for Perihelion updates",
+                "Update track",
+                "perihelion command",
+            ],
             _ => &[],
         }
     }
@@ -620,6 +649,7 @@ impl Group {
     fn row_words(row: &str) -> &'static str {
         match row {
             "Approval needed" => "needs approval",
+            "perihelion command" => "cli terminal shell path install command line tool",
             "Completed" => "task completed",
             "Failed" => "task failed",
             "Group threads by project" => "group chats by project",
@@ -683,6 +713,7 @@ impl Group {
         Self::Portable,
         Self::Composer,
         Self::FollowUps,
+        Self::FileLinks,
         Self::OpeningThreads,
         Self::ChatActivity,
         Self::ScreenReader,
@@ -705,6 +736,7 @@ impl Group {
         Self::OwnTools,
         Self::ToolApprovals,
         Self::Mcp,
+        Self::OutsideAgents,
         Self::NewProjects,
         Self::Threads,
         Self::Rules,
@@ -729,6 +761,7 @@ impl Group {
         Self::Storage,
         Self::Processes,
         Self::Diagnostics,
+        Self::Labs,
         Self::About,
         Self::Licenses,
         Self::Archived,
@@ -793,6 +826,7 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
                 composer_context => "Composer context",
+                effort_bars => "Effort display",
             },
             Self::Transcription => {
                 if current.voice.shortcut != default.voice.shortcut {
@@ -849,8 +883,11 @@ impl Group {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
                 rich_text_composer => "Rich text composer",
+                resize_image_attachments => "Resize image attachments",
+                show_skills_in_slash_menu => "Show skills in slash menu",
             },
-            Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::FollowUps => restore! { queue_follow_ups => "Follow-up behavior" },
+            Self::FileLinks => restore! { open_file_links_in_panel => "Open file links in" },
             Self::OpeningThreads => restore! {
                 open_threads_at_last_message => "Open threads at your last message",
             },
@@ -868,6 +905,7 @@ impl Group {
                 show_git_actions => "Git actions",
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
+            Self::Labs => restore! { thread_popout_windows => "Thread pop-out windows" },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },

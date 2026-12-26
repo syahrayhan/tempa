@@ -69,6 +69,8 @@ pub struct PaletteContext {
     pub settings: bool,
     /// The open chat has subagents, or is one.
     pub subagents: bool,
+    /// Pop-out windows are switched on.
+    pub popout: bool,
     /// Whether the open chat is unread; `None` when that can't be changed.
     pub unread: Option<bool>,
     pub browser: bool,
@@ -106,6 +108,7 @@ pub enum PaletteEvent {
     FindInThread,
     FindOnPage,
     CopyChatLink,
+    PopOut,
     ShowSubagents,
     /// A file of the open chat's folder, on a line when the contents matched.
     OpenFile {

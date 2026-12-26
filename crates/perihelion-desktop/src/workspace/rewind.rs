@@ -193,6 +193,8 @@ impl Workspace {
             state.set_selected_range(text.len()..text.len(), cx);
             state.focus(window, cx);
         });
+        // The text was replaced, and setting it tells nobody.
+        self.sync_cites(cx);
         self.flush_composer_draft(cx);
     }
 }

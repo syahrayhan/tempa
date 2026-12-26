@@ -14,20 +14,23 @@ fn step(
     draft: &str,
     back: bool,
 ) -> Option<Option<Recalled>> {
-    let mut sent: Vec<(&ItemId, &str)> = Vec::new();
+    let mut sent: Vec<(&ItemId, String)> = Vec::new();
     for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
         let text = crate::review_comment::split_comments(text).0;
-        let text = super::references::split_references(text).0.trim();
+        let (text, references) = super::references::split_references(text);
+        // Cited words do not come back either, so their markers go.
+        let text = super::cite::without_markers(text, &references);
+        let text = text.trim();
         if text.is_empty() {
             continue;
         }
         // Sent twice in a row, it counts once.
-        if sent.last().is_some_and(|(_, last)| *last == text) {
+        if sent.last().is_some_and(|(_, last)| last == text) {
             sent.pop();
         }
-        sent.push((&item.id, text));
+        sent.push((&item.id, text.to_owned()));
     }
     let now = at.filter(|(_, text)| text == draft).and_then(|(id, text)| {
         sent.iter()
@@ -41,8 +44,8 @@ fn step(
         (Some(now), false) if now + 1 == sent.len() => return Some(None),
         (Some(now), false) => now + 1,
     };
-    let (id, text) = sent[next];
-    Some(Some((id.clone(), text.to_owned())))
+    let (id, text) = sent.swap_remove(next);
+    Some(Some((id.clone(), text)))
 }
 
 impl Workspace {

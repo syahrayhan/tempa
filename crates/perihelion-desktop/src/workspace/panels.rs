@@ -428,7 +428,7 @@ impl Workspace {
         }
         let (label, shell) = (self.terminal_label(ix, shell, cx), shell.entity_id());
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             alert
                 .title(format!("Close terminal “{label}”?"))
@@ -749,9 +749,6 @@ impl Workspace {
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
-        if !settings.queue_follow_ups {
-            self.queue.clear();
-        }
         self.transcript_scroll.remeasure();
         let fetched_every = perihelion_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
@@ -1072,6 +1069,7 @@ impl Workspace {
             }),
             unread: thread.and_then(|thread| self.unread(&thread.id)),
             browser: self.browser.is_some(),
+            popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
             folder: self
                 .open
@@ -1167,6 +1165,7 @@ impl Workspace {
             PaletteEvent::CopyChatLink => {
                 self.copy_reference(false, cx);
             }
+            PaletteEvent::PopOut => self.pop_out_open(cx),
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
             PaletteEvent::OpenFile { path, line, .. } => {
@@ -1271,7 +1270,7 @@ impl Workspace {
     pub(super) fn save_memory(
         &mut self,
         text: String,
-        restore_composer: Option<String>,
+        restore_composer: Option<(String, Vec<references::ChatReference>)>,
         clear_panel_input: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1312,9 +1311,8 @@ impl Workspace {
                         this.refresh_side_data(cx);
                     }
                     Err(error) => {
-                        if let Some(text) = restore_composer {
-                            this.composer
-                                .update(cx, |state, cx| state.set_value(text, window, cx));
+                        if let Some((text, cites)) = restore_composer {
+                            this.write_with_cites(text, cites, window, cx);
                         }
                         if let Some(text) = restore_panel {
                             this.memory_text

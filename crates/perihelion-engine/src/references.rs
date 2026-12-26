@@ -1,6 +1,7 @@
 //! Explicit, bounded transcript excerpts addressed by a source and destination
 //! chat. This is a local composer action, not an additional agent tool.
 use perihelion_core::{ItemKind, ThreadId};
+use perihelion_core::{plain_citations, without_citations, without_cut_citations};
 
 use crate::{Engine, Result};
 
@@ -51,7 +52,11 @@ impl Engine {
         let messages = store
             .recent_reference_messages(source, PREVIEW_MESSAGES, EXCERPT_CHARS)?
             .into_iter()
-            .filter_map(|(kind, text, truncated)| {
+            .filter_map(|(kind, mut text, truncated)| {
+                if kind == ItemKind::UserMessage {
+                    // A whole block gives its quotes back; a cut one is dropped below.
+                    text = plain_citations(&text).into_owned();
+                }
                 let mut text = text.as_str();
                 if kind == ItemKind::UserMessage {
                     // Don't attach a former chat's attached files (the composer
@@ -64,6 +69,11 @@ impl Engine {
                     if let Some((message, _)) = text.split_once(REFERENCE_DIVIDER) {
                         text = message;
                     }
+                    text = if truncated {
+                        without_cut_citations(text)
+                    } else {
+                        without_citations(text)
+                    };
                 }
                 let text = text.trim();
                 (!text.is_empty()).then(|| ChatExcerpt {

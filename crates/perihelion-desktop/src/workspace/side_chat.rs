@@ -185,7 +185,13 @@ impl Workspace {
         }
         self.open_surface(Surface::SideChat, window, cx);
         let question = question.trim();
-        if !question.is_empty() && !self.ask_side_question(question.to_owned(), cx) {
+        if question.is_empty() {
+            return;
+        }
+        let asked = cite::written_out(question, &self.attached_references);
+        if self.ask_side_question(asked, cx) {
+            self.take_cites(question);
+        } else {
             // What was typed stays for another try. Not in the side chat's own
             // input: that has one line and would join the question's lines.
             self.composer.update(cx, |state, cx| {
@@ -724,7 +730,7 @@ impl Workspace {
                                     .min_w_0()
                                     .px_3()
                                     .py_2()
-                                    .rounded(cx.theme().radius_lg)
+                                    .rounded(crate::theme::layout::radius_lg())
                                     .bg(palette.accent_surface)
                                     .border_1()
                                     .border_color(palette.accent.opacity(0.35))

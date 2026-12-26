@@ -362,7 +362,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let view = cx.weak_entity();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (view, id) = (view.clone(), task.id.clone());
             alert
                 .title(format!("Delete \"{}\"?", task.name))
@@ -396,44 +396,45 @@ impl SettingsView {
         let (engine, agents) = (self.engine.clone(), self.agents.clone());
         let project = self.current_project.clone();
         let editor = cx.new(|cx| TaskEditor::new(owner, engine, agents, task, project, window, cx));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let room = window.viewport_size() - gpui_kit::size(px(48.), px(48.));
+        crate::dialogs::form(window, cx, move |form, window, cx| {
+            let room = window.viewport_size().height - px(48.);
             let save = editor.clone();
             let save_label = if editor.read(cx).draft.id.is_empty() {
                 "Create task"
             } else {
                 "Save task"
             };
-            dialog.title(title).w(px(640.).min(room.width)).child(
-                v_flex()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .id("task-dialog")
-                            .max_h(room.height - px(160.))
-                            .overflow_y_scroll()
-                            .child(editor.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                Button::new("task-cancel")
-                                    .ghost()
-                                    .label("Cancel")
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .child(
-                                Button::new("task-save")
-                                    .primary()
-                                    .label(save_label)
-                                    .on_click(move |_, window, cx| {
-                                        save.update(cx, |this, cx| this.save(window, cx));
-                                    }),
-                            ),
-                    ),
-            )
+            form.title(title)
+                .description(
+                    "Run a prompt automatically on an interval, at a fixed time, or once at a set \
+                     date.",
+                )
+                .width(px(672.))
+                .child(
+                    v_flex()
+                        .id("task-dialog")
+                        .max_h(room - px(240.))
+                        .overflow_y_scroll()
+                        .child(editor.clone()),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("task-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("task-save")
+                                .primary()
+                                .label(save_label)
+                                .on_click(move |_, window, cx| {
+                                    save.update(cx, |this, cx| this.save(window, cx));
+                                }),
+                        ),
+                )
         });
     }
 }
@@ -1053,12 +1054,6 @@ impl Render for TaskEditor {
             && matches!(self.draft.workspace, TaskWorkspace::Checkout { .. });
         v_flex()
             .gap_4()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Run a prompt automatically on an interval, at a fixed time, or once at a set date."),
-            )
             .child(field(
                 "Name",
                 div()
