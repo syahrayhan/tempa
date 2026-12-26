@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Publish a repository to any source host that can create one.
+- GitCafe, TanStack Source and Cursor Origin work as source control hosts.
 - Settings → Labs collects the features still being tried out.
 - Broadcast mode (Labs, macOS) covers e-mail addresses, IP addresses and API keys on screen.
 - An idle Claude thread over 200,000 tokens can be compacted before your next message or before its cache expires.
