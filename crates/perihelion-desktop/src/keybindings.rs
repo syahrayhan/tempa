@@ -1443,8 +1443,8 @@ pub(crate) fn install_for(rules: &[KeyRule], send: SendShortcut, cx: &mut App) {
         .collect();
     let mut bounds = resolve(rules);
     // The send keys go last: they win over "send first queued" and pass the key
-    // on when they do not apply.
-    bounds.sort_by_key(|bound| bound.item.sends());
+    // on when they do not apply. A default send key stays below the user's rules.
+    bounds.sort_by_key(|bound| (bound.rule.is_some(), bound.item.sends()));
     for bound in bounds {
         let item = bound.item;
         let sent = as_sent(item, &bound.chord, send);

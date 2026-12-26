@@ -768,6 +768,7 @@ mod tests {
         let file = |name: &str| SentAttachment {
             name: name.into(),
             locator: None,
+            captured: None,
         };
         assert_eq!(sent_allowance(&[], 0), 0);
         assert_eq!(

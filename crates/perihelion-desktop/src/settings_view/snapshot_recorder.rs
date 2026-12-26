@@ -10,14 +10,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AsyncApp, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, Keystroke,
-    OperatingSystem, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
-    WeakEntity, Window, div, px,
+    App, AsyncApp, Context, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    Keystroke, OperatingSystem, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, div, px,
 };
 use perihelion_engine::snapshots::{Modifier, PairWatch, chord, system_conflict};
 use perihelion_engine::{Engine, SnapShortcut};
 
-use crate::keybindings::SHORTCUTS;
+use crate::keybindings;
+use crate::keybindings_file;
 use crate::motion::Button;
 use crate::snapshot;
 
@@ -49,7 +50,7 @@ pub(super) fn shortcut_label(shortcut: &SnapShortcut) -> String {
 }
 
 /// The command of Perihelion that `chord` already runs.
-fn used_by(keystroke: &Keystroke, engine: &Engine) -> Option<&'static str> {
+fn used_by(keystroke: &Keystroke, cx: &App) -> Option<&'static str> {
     let mods = keystroke.modifiers;
     let main = if cfg!(target_os = "macos") {
         mods.platform && !mods.control
@@ -61,17 +62,10 @@ fn used_by(keystroke: &Keystroke, engine: &Engine) -> Option<&'static str> {
     }
     let shift = if mods.shift { "shift-" } else { "" };
     let wanted = format!("mod-{shift}{}", keystroke.key.to_ascii_lowercase());
-    let overrides = engine.settings().unwrap_or_default().keybindings;
-    SHORTCUTS
-        .iter()
-        .find(|shortcut| {
-            let chord = match overrides.get(shortcut.id) {
-                Some(chosen) => chosen.as_deref(),
-                None => Some(shortcut.default),
-            };
-            chord == Some(wanted.as_str())
-        })
-        .map(|shortcut| shortcut.label)
+    keybindings::resolve(keybindings_file::rules(cx))
+        .into_iter()
+        .find(|bound| bound.chord == wanted)
+        .map(|bound| bound.item.label)
 }
 
 impl ShortcutRecorder {
@@ -203,7 +197,7 @@ impl ShortcutRecorder {
         let problem = system_conflict(&text)
             .or_else(|| chord(&text).is_none().then(|| TRY.into()))
             .or_else(|| {
-                used_by(keystroke, &self.engine)
+                used_by(keystroke, cx)
                     .map(|command| format!("Perihelion already uses this for \"{command}\"."))
             })
             .or_else(|| {
@@ -295,5 +289,30 @@ impl Render for ShortcutRecorder {
                     .clone()
                     .map(|status| div().text_xs().text_color(muted).child(status)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_key_the_file_gave_a_command_is_taken(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        std::fs::write(
+            keybindings_file::path(&engine),
+            r#"[{"key":"mod+shift+y","command":"diff.toggle"}]"#,
+        )
+        .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            keybindings_file::load(&engine, app);
+            let key = |chord, app: &App| keybindings::keystroke(chord, app).unwrap();
+            assert_eq!(used_by(&key("mod-shift-y", app), app), Some("Diff: Toggle"));
+            // Its default went with the rule.
+            assert_eq!(used_by(&key("mod-d", app), app), None);
+        });
     }
 }
