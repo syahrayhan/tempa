@@ -97,6 +97,8 @@ pub enum PaletteEvent {
     AddProjectFrom(AddSource),
     PublishRepository,
     NewScratchChat,
+    /// A chat in which an agent looks into a problem with the app.
+    TriageIssue,
     /// The list of workflow and scheduled task runs.
     OpenWorkflows,
     InitializeGit(ThreadId),
