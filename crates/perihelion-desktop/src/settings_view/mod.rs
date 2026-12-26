@@ -1066,6 +1066,7 @@ impl SettingsView {
         self.usage.close();
         self.keyboard.pending = None;
         self.tab = tab;
+        self.scope.stale = true;
         self.status = None;
         self.confirm_signout = None;
         self.confirm_remove = None;
@@ -1679,7 +1680,7 @@ impl Render for SettingsView {
                                     .pt_6()
                                     .pb_12()
                                     .gap_6()
-                                    .children(self.scope_sentence(&look))
+                                    .children(self.scope_sentence(&look, cx))
                                     .children(self.policy_banner(&look))
                                     .children(body),
                             ),

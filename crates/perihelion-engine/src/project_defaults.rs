@@ -1,7 +1,9 @@
 //! Personal project defaults. These settings belong to the local Perihelion
 //! database, not to worktree files or other users of the repository.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Mutex;
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
@@ -100,6 +102,15 @@ impl ProjectShell {
     }
 }
 
+/// Whether `what` was not asked about before.
+fn first_time(what: String) -> bool {
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    (SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))
+    .insert(what)
+}
+
 /// Reads each saved entry alone, so that a damaged one, or one of a newer
 /// Perihelion, does not take the others with it. Those it could not read come
 /// back too. `None` when the text is no object.
@@ -120,7 +131,10 @@ fn saved_entries(
         {
             read.insert(name, value);
         } else {
-            log::warn!("a saved project default could not be read: {name}");
+            // Read on every use: said once.
+            if first_time(format!("{name}\0{text}")) {
+                log::warn!("a saved project default could not be read: {name}");
+            }
             kept.insert(name, value);
         }
     }
@@ -165,6 +179,9 @@ impl Engine {
         // lifted.
         let mut defaults = defaults.clone();
         crate::managed_policy::copy_fields(&mut defaults, &previous, &self.locked_overrides());
+        if let Some(crate::ProjectCleanup::Custom(rules)) = &previous.cleanup {
+            self.keep_locked_rules(&mut defaults.cleanup, rules);
+        }
         if let Some(chat) = &defaults.chat
             && previous.chat.as_ref() != Some(chat)
         {
@@ -422,5 +439,11 @@ mod tests {
             engine.project_defaults(&project.id).unwrap(),
             ProjectDefaults::default()
         );
+    }
+
+    #[test]
+    fn a_damaged_entry_is_warned_about_once() {
+        assert!(first_time("warned-once-test".into()));
+        assert!(!first_time("warned-once-test".into()));
     }
 }

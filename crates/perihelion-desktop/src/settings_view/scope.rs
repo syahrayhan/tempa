@@ -52,6 +52,8 @@ pub(super) struct Scope {
     pub(super) marks: Option<Rc<scope_rows::Marks>>,
     menu: Entity<ComboboxState<SearchableVec<Pick>>>,
     listed: Vec<Pick>,
+    /// The projects are read again before the next frame, not on every one.
+    pub(super) stale: bool,
     _picked: Subscription,
 }
 
@@ -77,6 +79,7 @@ impl Scope {
             marks: None,
             menu,
             listed: Vec::new(),
+            stale: true,
             _picked: picked,
         }
     }
@@ -109,6 +112,7 @@ impl SettingsView {
         // typed for.
         self.mcp.only = project.as_ref().map(ToString::to_string);
         self.scope.project = project;
+        self.scope.stale = true;
         self.notice = None;
         // The skills listed are those of the picked project's folder.
         self.load_mcp_sign_ins(cx);
@@ -148,7 +152,7 @@ impl SettingsView {
 
     /// Keeps the menu's lines and its choice as they are now.
     pub(super) fn sync_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tab.per_project() {
+        if !self.tab.per_project() || !std::mem::take(&mut self.scope.stale) {
             return;
         }
         let picks = self.scope_picks();
@@ -172,7 +176,7 @@ impl SettingsView {
     }
 
     /// "Applying settings for [All projects]", above the pages it applies to.
-    pub(super) fn scope_sentence(&self, look: &Look) -> Option<AnyElement> {
+    pub(super) fn scope_sentence(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.tab.per_project() {
             return None;
         }
@@ -210,7 +214,16 @@ impl SettingsView {
                 .text_sm()
                 .text_color(look.muted)
                 .child("Applying settings for")
-                .child(div().text_color(look.fg).child(menu))
+                .child(
+                    div()
+                        .text_color(look.fg)
+                        // A project added since is in the menu that opens.
+                        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                            this.scope.stale = true;
+                            cx.notify();
+                        }))
+                        .child(menu),
+                )
                 .into_any_element(),
         )
     }
@@ -324,7 +337,17 @@ mod tests {
             view.update(app, |view, cx| {
                 view.set_scope(Some(a.clone()), window, cx);
             });
+            // The list is not read again on every frame, only when asked for.
+            window.render_frame(app);
+            let dir = data.path().join("d");
+            std::fs::create_dir(&dir).unwrap();
+            engine.add_project(&dir).unwrap();
+            window.render_frame(app);
+            assert_eq!(view.read(app).scope.listed.len(), 3);
             engine.remove_project(&a).unwrap();
+            view.update(app, |view, cx| {
+                view.select_tab(SettingsTab::Worktrees, window, cx)
+            });
             window.render_frame(app);
             view.update(app, |view, cx| {
                 assert_eq!(view.scoped(), Some(&a));
@@ -404,6 +427,57 @@ mod tests {
                     panic!("{}: \"{id}\" writes for all projects", tab.label());
                 }
             }
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn what_a_policy_holds_shows_as_managed_on_a_projects_page(cx: &mut gpui_kit::TestAppContext) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&data.path().join("data")).unwrap();
+        let dir = data.path().join("a");
+        std::fs::create_dir(&dir).unwrap();
+        let a = engine.add_project(&dir).unwrap().id;
+        let path = data.path().join("policy.json");
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":1,"organization":"Example Corp",
+                "limits":{"providers":{"allowedDrivers":["claudeAgent"]}},
+                "settings":{"cleanup.worktree_on_merge":{"value":true,"locked":true}}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        engine.load_managed_policy(&path, owner).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(size(px(1200.), px(4000.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(window.into(), |_, window, app| {
+            let show = |tab, window: &mut Window, app: &mut App| {
+                view.update(app, |view, cx| {
+                    view.select_tab(tab, window, cx);
+                    view.set_scope(Some(a.clone()), window, cx);
+                });
+                window.render_frame(app);
+            };
+            show(SettingsTab::Providers, window, app);
+            assert_eq!(window.find("project-agent-codex").disabled(), Some(true));
+            assert_ne!(
+                window.find("project-agent-claude-code").disabled(),
+                Some(true)
+            );
+            show(SettingsTab::Worktrees, window, app);
+            assert_eq!(window.find("cleanup-merged").disabled(), Some(true));
+            assert_ne!(window.find("cleanup-unchanged").disabled(), Some(true));
         })
         .unwrap();
     }

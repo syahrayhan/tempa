@@ -205,4 +205,24 @@ mod tests {
         engine.set_project_agent(&a, "codex", false).unwrap();
         assert!(!codex(engine.agents_in(&a)).enabled);
     }
+
+    #[test]
+    fn a_projects_new_server_is_not_off_because_a_global_one_of_that_name_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(dir.path()).unwrap().id;
+        let mut own = engine.project_defaults(&id).unwrap();
+        own.mcp_enabled.insert("tracker".into(), false);
+        engine.save_project_defaults(&id, &own).unwrap();
+        engine
+            .save_mcp_server(McpServerConfig {
+                name: "tracker".into(),
+                command: "tool".into(),
+                enabled: true,
+                project: Some(id.to_string()),
+                ..McpServerConfig::default()
+            })
+            .unwrap();
+        assert!(engine.mcp_servers_of(&id)[0].enabled);
+    }
 }

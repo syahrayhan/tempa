@@ -145,6 +145,7 @@ impl Workspace {
     /// agents to pick from goes through it.
     pub(super) fn off_here(&self, agent: &AgentChoice) -> bool {
         self.off_providers.contains(&agent.provider)
+            || !self.engine.policy_allows_provider(&agent.provider)
     }
 
     /// The composer's agents as a chat of `project` may use them. The list
@@ -157,7 +158,10 @@ impl Workspace {
     /// The agents Settings turns off and the open project turns on.
     pub(super) fn turn_on_for_project(&self, agents: &mut [AgentChoice]) {
         for agent in agents {
-            if !agent.enabled && self.project_agents.contains(&agent.provider) {
+            if !agent.enabled
+                && self.project_agents.contains(&agent.provider)
+                && self.engine.policy_allows_provider(&agent.provider)
+            {
                 agent.enabled = true;
                 agent.available = perihelion_acp::is_available(&agent.launch);
             }
@@ -677,6 +681,46 @@ mod tests {
                 assert!(ws.agent_for(&other, hint()).is_some());
                 assert!(ws.agent_for(&project, hint()).is_none());
                 assert!(ws.agent_named(&project, "Mine").is_none());
+            });
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_provider_a_policy_refuses_is_not_offered(cx: &mut gpui_kit::TestAppContext) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let (view, window, _ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("policy.json");
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":1,"organization":"Example Corp",
+                "limits":{"providers":{"allowedDrivers":["claudeAgent"]}}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, _| {
+                let project = ws.open.as_ref().unwrap().project.id.clone();
+                ws.engine.set_instance_enabled("codex", false).unwrap();
+                ws.engine
+                    .set_project_agent(&project, "codex", true)
+                    .unwrap();
+                ws.engine.load_managed_policy(&path, owner).unwrap();
+                ws.reload_agents();
+                let ix = (ws.agents.iter())
+                    .position(|agent| agent.provider == "codex")
+                    .unwrap();
+                assert!(!ws.agents[ix].enabled);
+                assert!(ws.off_here(&ws.agents[ix]));
+                // Not even as the chat's own pick.
+                ws.agent_ix = ix;
+                assert!(!ws.pickable_agents().contains(&ix));
             });
         })
         .unwrap();

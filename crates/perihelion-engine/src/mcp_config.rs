@@ -338,6 +338,16 @@ impl Engine {
         if let Some(oauth) = &mut server.oauth {
             oauth.client_secret.clone_from(&new_secret);
         }
+        // A new or renamed server of one project does not take over the switch
+        // the project set for a global server of that name.
+        let added = (old.is_none_or(|m| m.name != server.name))
+            .then(|| {
+                Some((
+                    ProjectId::from(server.project.clone()?),
+                    server.name.clone(),
+                ))
+            })
+            .flatten();
         // A sign-in is for one address.
         let left_behind = old.filter(|m| !m.url.is_empty() && m.url != server.url);
         let saved = self.update_settings(|s| {
@@ -353,6 +363,12 @@ impl Engine {
                 return Err(error);
             }
         };
+        if let Some((project, name)) = added
+            && let Ok(mut own) = self.project_defaults(&project)
+            && own.mcp_enabled.remove(&name).is_some()
+        {
+            self.save_project_defaults(&project, &own)?;
+        }
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
         self.drop_secrets(&oauth_scope, &old_secret, &new_secret);

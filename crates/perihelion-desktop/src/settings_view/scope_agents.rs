@@ -25,17 +25,25 @@ impl SettingsView {
         let rows = providers
             .into_iter()
             .map(|(provider, name, enabled)| {
-                let runs = !off.contains(&provider) && (enabled || on.contains(&provider));
-                let note = match (runs, enabled) {
+                let refused = !self.engine.policy_allows_provider(&provider);
+                let runs =
+                    !refused && !off.contains(&provider) && (enabled || on.contains(&provider));
+                let managed = self.engine.managed_policy().filter(|_| refused);
+                let note: SharedString = match (runs, enabled) {
                     (false, _) if off.contains(&provider) => "Off for this project.",
                     (false, _) => "Off for all projects.",
                     (true, false) => "On for this project only.",
                     (true, true) => "Same as for all projects.",
-                };
+                }
+                .into();
+                let note = managed.map_or(note, |policy| {
+                    format!("Managed by {}.", policy.organization()).into()
+                });
                 let project = project.clone();
                 let switch = Switch::new(SharedString::from(format!("project-agent-{provider}")))
                     .accessibility_label(format!("Use {name} in this project"))
                     .checked(runs)
+                    .disabled(refused)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         let saved = this.engine.set_project_agent(&project, &provider, *on);
                         this.notice = saved.err().map(|error| error.to_string().into());
