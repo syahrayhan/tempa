@@ -98,6 +98,7 @@ pub(super) fn add_avds(devices: &mut Vec<Device>, output: &str) {
                 platform: Platform::Android,
                 booted: false,
                 physical: false,
+                source: String::new(),
             });
         }
     }

@@ -4,7 +4,8 @@
 
 Perihelion's default colours, the layout of its sidebar and headers, the project
 tiles and parts of its behaviour are ported from
-[T3 Code](https://github.com/pingdotgg/t3code). Perihelion is not affiliated with or
+[T3 Code](https://github.com/pingdotgg/t3code), and so is the script that prepares a
+machine reached over SSH (`crates/perihelion-engine/src/devices/ssh_host.cjs`). Perihelion is not affiliated with or
 endorsed by T3 Tools Inc.
 
 ```text
