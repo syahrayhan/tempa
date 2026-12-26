@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, msg_send};
+use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_foundation::{
     NSArray, NSDate, NSDictionary, NSError, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires,
     NSHTTPCookieName, NSHTTPCookiePath, NSHTTPCookieSecure, NSHTTPCookieValue,
@@ -184,6 +184,20 @@ pub(crate) fn read_cookies(
     true
 }
 
+/// Keeps `store` for five more seconds. WebKit writes cookies out a moment after it says they
+/// are stored, and can lose those it has not written when the store's last handle goes.
+fn hold(store: &WKWebsiteDataStore) {
+    // SAFETY: on the main thread; the run loop keeps the receiver until it has asked it.
+    unsafe {
+        let _: () = msg_send![
+            store,
+            performSelector: sel!(description),
+            withObject: None::<&AnyObject>,
+            afterDelay: 5.0f64,
+        ];
+    }
+}
+
 /// How an import into a store went.
 pub(crate) struct Written {
     /// Cookies the store was found to hold afterwards.
@@ -224,7 +238,7 @@ pub(crate) fn set_cookies(
             // WebKit forgets the cookies of a store released before they are stored.
             let held = store.clone();
             read_jar(&jar, move |keys| {
-                let _held = &held;
+                hold(&held);
                 if let Some((written, done)) = done.take() {
                     done(written(keys));
                 }
