@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
 use perihelion_engine::{BridgeCall, SecretAsk, SecretUnsaved};
-use serde_json::{Value, json};
 
 /// How often a waiting card checks that someone still waits for it.
 const WATCH: Duration = Duration::from_millis(500);
@@ -406,6 +405,7 @@ mod tests {
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::io::{BufRead as _, BufReader, Write as _};
 
