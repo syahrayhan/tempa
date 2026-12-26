@@ -389,6 +389,8 @@ impl Workspace {
                 .is_some_and(|resume| !resume.fired)
         {
             self.resumes.remove(&target.thread_id);
+            // Gone even if this message's turn does not start.
+            self.engine.set_continuing(&target.thread_id, false);
         }
         // A pause is over once nothing waits behind it.
         if own && !self.queue.has(&target.thread_id) {

@@ -381,6 +381,10 @@ impl Engine {
             self.remove_linked_worktrees(&thread.project_id, main);
         }
         self.unwatch_all(thread_id);
+        {
+            let _stops = crate::delegation::stop_lock();
+            self.end_plans(thread_id)?;
+        }
         // Removing the worktree takes a while; the row may have changed.
         self.inner.store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Archived;

@@ -1116,3 +1116,19 @@ fn a_cancel_before_the_move_queues_no_continuation() {
             .unwrap();
     }
 }
+
+#[test]
+fn an_archived_chat_no_longer_counts_as_working() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let (_, child) = setup.delegate("work");
+    setup.run_child(&child);
+    // It waits for a usage limit to lift.
+    engine.set_continuing(&child, true);
+    engine.archive_thread(&child, false).unwrap();
+    assert_ne!(
+        engine.chat_progress(&child).unwrap(),
+        perihelion_engine::ChatProgress::Working
+    );
+    assert!(carried_on(&setup, &child).is_err());
+}

@@ -472,6 +472,60 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_message_of_the_users_own_ends_the_planned_resume_at_once(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::memory_window;
+        use gpui_kit::AppContext as _;
+        use perihelion_engine::ChatProgress;
+
+        let (owner, window, ids, _dirs) = memory_window(cx, &["Child"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let chat = ids[0].clone();
+                this.resumes.insert(
+                    chat.clone(),
+                    PendingResume {
+                        at: None,
+                        resets_at: None,
+                        retry: 0,
+                        tries: 0,
+                        message: String::new(),
+                        fired: false,
+                    },
+                );
+                this.schedule_resume(&chat, now_ms() + 60_000, cx);
+                let mut choice = this.agents[0].clone();
+                (choice.enabled, choice.available, choice.needs_account) = (true, true, false);
+                let target = TurnTarget {
+                    thread_id: chat.clone(),
+                    workdir: this
+                        .engine
+                        .workdir(&this.engine.thread_view(&chat).unwrap().thread)
+                        .unwrap(),
+                    model: None,
+                    options: Vec::new(),
+                };
+                // Checked before the turn begins, which may still fail.
+                assert!(this.launch_turn(
+                    target,
+                    choice,
+                    TurnMessage::Typed("go".into()),
+                    Vec::new(),
+                    window,
+                    cx
+                ));
+                assert!(!this.resumes.contains_key(&chat));
+                assert_ne!(
+                    this.engine.chat_progress(&chat).unwrap(),
+                    ChatProgress::Working
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_stopped_chat_is_not_carried_on_by_the_app(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         use gpui_kit::AppContext as _;
