@@ -1,5 +1,6 @@
 //! Devices → Device sources: this computer, and the machines the user added.
-//! Follows T3 Code's `DeviceSourcesSettings` and `DeviceHostEditor`.
+//! Follows T3 Code's `DeviceSourcesSettings`, `DeviceHostEditor` and
+//! `SimlockDeviceHostEditor`.
 
 use std::collections::HashSet;
 
@@ -48,10 +49,26 @@ fn platforms(platforms: &[PlatformAvailability]) -> Option<String> {
 
 /// What a source's row says under its name.
 fn about(source: &DeviceSource, state: Option<&DeviceSourceState>) -> Vec<String> {
-    let DeviceSourceKind::Ssh { target, port, .. } = &source.kind;
-    let mut lines = vec![match port {
-        Some(port) => format!("{target} · port {port}"),
-        None => target.clone(),
+    let mut lines = vec![match &source.kind {
+        DeviceSourceKind::Ssh { target, port, .. } => match port {
+            Some(port) => format!("{target} · port {port}"),
+            None => target.clone(),
+        },
+        DeviceSourceKind::Simlock {
+            gateway_url,
+            max_leases,
+            max_lease_minutes,
+        } => {
+            let devices = if *max_leases == 1 {
+                "device"
+            } else {
+                "devices"
+            };
+            format!(
+                "{gateway_url}\nUp to {max_leases} {devices} at once, each released after \
+                 {max_lease_minutes} min"
+            )
+        }
     }];
     let Some(state) = state else { return lines };
     lines.extend(state.status.as_ref().map(|status| match status {
@@ -60,7 +77,7 @@ fn about(source: &DeviceSource, state: Option<&DeviceSourceState>) -> Vec<String
         DeviceSourceStatus::Failed(why) => format!("Can't connect: {why}"),
     }));
     lines.extend(platforms(&state.platforms));
-    lines.extend(state.versions.clone());
+    lines.extend(state.note.clone());
     lines
 }
 
@@ -78,11 +95,14 @@ impl SettingsView {
             .label("Add source")
             .dropdown_menu(move |menu, _, _| {
                 let view = view.clone();
-                menu.item(
-                    PopupMenuItem::new("Machine over SSH").on_click(move |_, window, cx| {
-                        open_editor(view.clone(), None, window, cx);
-                    }),
-                )
+                let item = |label: &'static str, pool: bool| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        open_editor(view.clone(), pool, None, window, cx);
+                    })
+                };
+                menu.item(item("Machine over SSH", false))
+                    .item(item("Simlock pool", true))
             })
             .into_any_element();
         let mut rows = vec![setting_row(
@@ -112,6 +132,8 @@ impl SettingsView {
     ) -> AnyElement {
         let testing = self.devices.testing.0.contains(&source.id);
         let view = cx.weak_entity();
+        let pool = matches!(source.kind, DeviceSourceKind::Simlock { .. });
+        let kind = if pool { "Simlock" } else { "SSH" };
         let edited = source.clone();
         let edit = Button::new(SharedString::from(format!(
             "device-source-edit-{}",
@@ -123,7 +145,7 @@ impl SettingsView {
         .accessibility_label(format!("Edit {}", source.label))
         .on_click({
             let view = view.clone();
-            move |_, window, cx| open_editor(view.clone(), Some(edited.clone()), window, cx)
+            move |_, window, cx| open_editor(view.clone(), pool, Some(edited.clone()), window, cx)
         });
         let menu_source = source.clone();
         let more = Button::new(SharedString::from(format!(
@@ -167,7 +189,7 @@ impl SettingsView {
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
                             .child(source.label.clone())
-                            .child(div().text_xs().text_color(look.muted).child("SSH")),
+                            .child(div().text_xs().text_color(look.muted).child(kind)),
                     )
                     .child(
                         div()
@@ -191,7 +213,7 @@ impl SettingsView {
             return;
         }
         let (engine, id, label) = (self.engine.clone(), source.id.clone(), source.label.clone());
-        let work = cx.background_spawn(async move { engine.test_device_source(source) });
+        let work = cx.background_spawn(async move { engine.test_device_source(source, None) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -217,63 +239,100 @@ impl SettingsView {
     }
 }
 
-/// The add and edit form of a machine over SSH.
+/// The add and edit form of a machine over SSH or a Simlock pool.
 pub(super) struct SourceEditor {
     owner: WeakEntity<SettingsView>,
+    pool: bool,
     /// The source being edited.
     id: Option<String>,
     name: Entity<InputState>,
-    target: Entity<InputState>,
+    /// The SSH target, or the gateway URL.
+    address: Entity<InputState>,
     identity: Entity<InputState>,
     port: Entity<InputState>,
+    /// Never filled from what was saved.
+    token: Entity<InputState>,
+    max_leases: Entity<InputState>,
+    max_minutes: Entity<InputState>,
     checking: bool,
     /// What "Test connection" found, for the values it tested.
-    checked: Option<(DeviceSource, Result<DeviceSourceState, String>)>,
+    checked: Option<(Tested, Result<DeviceSourceState, String>)>,
     check: Task<()>,
     error: Option<SharedString>,
 }
 
+/// The connection and token a test was for.
+type Tested = (DeviceSourceKind, Option<String>);
+
 impl SourceEditor {
     fn new(
         owner: WeakEntity<SettingsView>,
+        pool: bool,
         source: Option<DeviceSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (label, target, port, identity) = match &source {
-            Some(DeviceSource {
-                label,
-                kind:
-                    DeviceSourceKind::Ssh {
-                        target,
-                        port,
-                        identity_file,
-                    },
-                ..
-            }) => (
-                label.clone(),
-                target.clone(),
-                port.map(|port| port.to_string()).unwrap_or_default(),
-                identity_file.clone().unwrap_or_default(),
-            ),
-            None => Default::default(),
-        };
-        let mut input = |placeholder: &'static str, value: String| {
+        let mut values: [String; 6] = Default::default();
+        let [label, address, identity, port, max_leases, max_minutes] = &mut values;
+        (*max_leases, *max_minutes) = ("2".into(), "60".into());
+        if pool {
+            *label = "Simlock".into();
+        }
+        if let Some(source) = &source {
+            label.clone_from(&source.label);
+            match &source.kind {
+                DeviceSourceKind::Ssh {
+                    target,
+                    port: saved,
+                    identity_file,
+                } => {
+                    address.clone_from(target);
+                    *port = saved.map(|port| port.to_string()).unwrap_or_default();
+                    *identity = identity_file.clone().unwrap_or_default();
+                }
+                DeviceSourceKind::Simlock {
+                    gateway_url,
+                    max_leases: leases,
+                    max_lease_minutes,
+                } => {
+                    address.clone_from(gateway_url);
+                    *max_leases = leases.to_string();
+                    *max_minutes = max_lease_minutes.to_string();
+                }
+            }
+        }
+        let [label, address, identity, port, max_leases, max_minutes] = values;
+        let mut input = |placeholder: &'static str, value: String, secret: bool| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(placeholder)
                     .default_value(value)
+                    .masked(secret)
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             input
         };
+        let (name_hint, address_hint) = if pool {
+            ("Simlock", "https://gateway.example.ts.net:4700")
+        } else {
+            ("Mac mini", "user@host or SSH alias")
+        };
+        let token_hint = if source.is_some() {
+            "Leave blank to keep the saved token"
+        } else {
+            ""
+        };
         Self {
             owner,
+            pool,
             id: source.map(|source| source.id),
-            name: input("Mac mini", label),
-            target: input("user@host or SSH alias", target),
-            identity: input("SSH config default", identity),
-            port: input("Default", port),
+            name: input(name_hint, label, false),
+            address: input(address_hint, address, false),
+            identity: input("SSH config default", identity, false),
+            port: input("Default", port, false),
+            token: input(token_hint, String::new(), true),
+            max_leases: input("", max_leases, false),
+            max_minutes: input("", max_minutes, false),
             checking: false,
             checked: None,
             check: Task::ready(()),
@@ -281,40 +340,66 @@ impl SourceEditor {
         }
     }
 
-    /// The source as typed, `None` while it can't be used. `label` stands in
-    /// where only the connection matters.
-    fn draft(&self, label: Option<&str>, cx: &App) -> Option<DeviceSource> {
-        let port = read_text(&self.port, cx);
-        let port = match port.as_str() {
-            "" => None,
-            port => Some(port.parse().ok()?),
-        };
-        let kind = DeviceSourceKind::Ssh {
-            target: read_text(&self.target, cx),
-            port,
-            identity_file: Some(read_text(&self.identity, cx)),
+    /// The source as typed, or why it can't be used. `label` stands in where
+    /// only the connection matters.
+    fn draft(&self, label: Option<&str>, cx: &App) -> Result<DeviceSource, String> {
+        let address = read_text(&self.address, cx);
+        let kind = if self.pool {
+            let limit = |input| {
+                read_text(input, cx)
+                    .parse()
+                    .map_err(|_| "Keep the limits within the ranges shown.")
+            };
+            DeviceSourceKind::Simlock {
+                gateway_url: address,
+                max_leases: limit(&self.max_leases)?,
+                max_lease_minutes: limit(&self.max_minutes)?,
+            }
+        } else {
+            let port = read_text(&self.port, cx);
+            let port = match port.as_str() {
+                "" => None,
+                port => Some(
+                    port.parse()
+                        .map_err(|_| "The port is between 1 and 65535.")?,
+                ),
+            };
+            DeviceSourceKind::Ssh {
+                target: address,
+                port,
+                identity_file: Some(read_text(&self.identity, cx)),
+            }
         };
         let name = read_text(&self.name, cx);
         let mut source = DeviceSource::new(label.unwrap_or(&name), kind);
         if let Some(id) = &self.id {
             source.id.clone_from(id);
         }
-        source.validated().ok()
+        source.validated()
+    }
+
+    fn typed_token(&self, cx: &App) -> Option<String> {
+        Some(read_text(&self.token, cx)).filter(|token| self.pool && !token.is_empty())
     }
 
     fn test(&mut self, cx: &mut Context<Self>) {
-        let Some(mut source) = self.draft(Some("Test"), cx) else {
+        let Ok(mut source) = self.draft(Some("Test"), cx) else {
             return;
         };
         let Ok(engine) = self.owner.read_with(cx, |owner, _| owner.engine.clone()) else {
             return;
         };
-        // The id is new on each read until it is saved: leave it out.
-        source.id = "test".into();
+        // Messages name the host.
+        let name = read_text(&self.name, cx);
+        if !name.is_empty() {
+            source.label = name;
+        }
+        let token = self.typed_token(cx);
+        let tested = (source.kind.clone(), token.clone());
         self.checking = true;
         self.checked = None;
-        let tested = source.clone();
-        let work = cx.background_spawn(async move { engine.test_device_source(source) });
+        let work =
+            cx.background_spawn(async move { engine.test_device_source(source, token.as_deref()) });
         self.check = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -327,12 +412,13 @@ impl SourceEditor {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.draft(None, cx) else {
+        let Ok(source) = self.draft(None, cx) else {
             return;
         };
+        let token = self.typed_token(cx);
         let saved = self.owner.update(cx, |owner, cx| {
             cx.notify();
-            owner.engine.save_device_source(source)
+            owner.engine.save_device_source(source, token.as_deref())
         });
         match saved {
             Ok(Err(error)) => {
@@ -345,9 +431,9 @@ impl SourceEditor {
 
     /// The result, unless a field moved on since.
     fn result(&self, cx: &App) -> Option<&Result<DeviceSourceState, String>> {
-        let (tested, result) = self.checked.as_ref()?;
-        let now = self.draft(Some("Test"), cx)?;
-        (now.kind == tested.kind).then_some(result)
+        let ((kind, token), result) = self.checked.as_ref()?;
+        let now = self.draft(Some("Test"), cx).ok()?;
+        (now.kind == *kind && self.typed_token(cx) == *token).then_some(result)
     }
 }
 
@@ -361,27 +447,61 @@ impl Render for SourceEditor {
                 .child(div().text_sm().child(label))
                 .child(Input::new(input).small().aria_label(label))
         };
-        let testable = self.draft(Some("Test"), cx).is_some();
-        let savable = self.draft(None, cx).is_some();
+        let hint = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        let draft = self.draft(Some("Test"), cx);
+        let testable = draft.is_ok();
+        let savable = self.draft(None, cx).is_ok();
+        // Why an address that was typed can't be used.
+        let problem = draft
+            .err()
+            .filter(|_| !read_text(&self.address, cx).is_empty());
         let (summary, detail, failed) = match self.result(cx) {
             _ if self.checking => ("Checking…", None, false),
-            Some(Ok(state)) => ("Connected", platforms(&state.platforms), false),
+            Some(Ok(state)) => {
+                let found: Vec<String> = [state.note.clone(), platforms(&state.platforms)]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                ("Connected", Some(found.join("\n")), false)
+            }
             Some(Err(error)) => ("Failed", Some(error.clone()), true),
             None => ("Check access before saving", None, false),
         };
-        v_flex()
+        let form = v_flex()
             .id("device-source-form")
             .gap_3()
-            .child(field("Name", &self.name))
-            .child(field("SSH target", &self.target))
-            .child(
+            .child(field("Name", &self.name));
+        let form = if self.pool {
+            let help = "Leases, drives, and streams devices. Create one with simlock --gateway \
+                        token create --role agent, or leave it blank to add it later. A blank \
+                        token uses this computer's AGENT_DEVICE_DAEMON_AUTH_TOKEN when its \
+                        AGENT_DEVICE_DAEMON_BASE_URL is this gateway.";
+            let ends = if self.id.is_some() {
+                "A lease ends after the lease minutes even while in use. Saving restarts this \
+                 host, which releases its devices."
+            } else {
+                "A lease ends after the lease minutes even while in use."
+            };
+            form.child(field("Gateway URL", &self.address))
+                .child(field("Agent token", &self.token).child(hint(help)))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(field("Devices at once", &self.max_leases).flex_1())
+                        .child(field("Lease minutes", &self.max_minutes).flex_1()),
+                )
+                .child(hint(ends))
+        } else {
+            form.child(field("SSH target", &self.address)).child(
                 v_flex()
                     .gap_2()
                     .child(div().text_sm().child("SSH options"))
                     .child(field("Identity file", &self.identity))
                     .child(field("Port", &self.port))
-                    .child(div().text_xs().text_color(muted).child("Optional.")),
+                    .child(hint("Optional.")),
             )
+        };
+        form.children(problem.map(|problem| div().text_xs().text_color(danger).child(problem)))
             .child(
                 v_flex()
                     .gap_1p5()
@@ -439,19 +559,26 @@ impl Render for SourceEditor {
 
 fn open_editor(
     owner: WeakEntity<SettingsView>,
+    pool: bool,
     source: Option<DeviceSource>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = if source.is_some() {
-        "Edit device host"
-    } else {
-        "Add device host"
+    let title = match (pool, source.is_some()) {
+        (false, false) => "Add device host",
+        (false, true) => "Edit device host",
+        (true, false) => "Add Simlock host",
+        (true, true) => "Edit Simlock host",
     };
-    let editor = cx.new(|cx| SourceEditor::new(owner, source, window, cx));
+    let description = if pool {
+        "This computer leases devices from your Simlock gateway and releases them when they close."
+    } else {
+        "Connect from this computer."
+    };
+    let editor = cx.new(|cx| SourceEditor::new(owner, pool, source, window, cx));
     crate::dialogs::form(window, cx, move |form, _, _| {
         form.title(title)
-            .description("Connect from this computer.")
+            .description(description)
             .child(editor.clone())
     });
 }
@@ -488,7 +615,7 @@ mod tests {
                 });
                 window.render_frame(app);
                 let owner = view.downgrade();
-                app.new(|cx| SourceEditor::new(owner, None, window, cx))
+                app.new(|cx| SourceEditor::new(owner, false, None, window, cx))
             })
             .unwrap();
         cx.update_window(handle.into(), |_, window, app| {
@@ -496,11 +623,11 @@ mod tests {
             crate::dialogs::form(window, app, move |form, _, _| form.child(shown.clone()));
             editor.update(app, |editor, cx| {
                 type_in(&editor.name.clone(), "Mac mini", window, cx);
-                type_in(&editor.target.clone(), "-oProxyCommand=x", window, cx);
-                assert!(editor.draft(None, cx).is_none(), "an option is no host");
-                type_in(&editor.target.clone(), "me@mini", window, cx);
+                type_in(&editor.address.clone(), "-oProxyCommand=x", window, cx);
+                assert!(editor.draft(None, cx).is_err(), "an option is no host");
+                type_in(&editor.address.clone(), "me@mini", window, cx);
                 type_in(&editor.port.clone(), "70000", window, cx);
-                assert!(editor.draft(None, cx).is_none(), "no such port");
+                assert!(editor.draft(None, cx).is_err(), "no such port");
                 type_in(&editor.port.clone(), "2222", window, cx);
             });
             window.render_frame(app);
@@ -527,6 +654,52 @@ mod tests {
             );
             view.update(app, |view, cx| view.remove_source(&saved.id, cx));
             assert!(engine.device_sources().unwrap().is_empty());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_pool_s_token_is_typed_hidden_and_kept_out_of_the_source(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(900.), px(900.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            let owner = view.downgrade();
+            let editor = app.new(|cx| SourceEditor::new(owner, true, None, window, cx));
+            let shown = editor.clone();
+            crate::dialogs::form(window, app, move |form, _, _| form.child(shown.clone()));
+            editor.update(app, |editor, cx| {
+                let gateway = editor.address.clone();
+                type_in(&gateway, "http://gateway.example.net", window, cx);
+                assert!(
+                    editor.draft(None, cx).is_err(),
+                    "the token would go in the clear"
+                );
+                type_in(&gateway, "https://gateway.example.net:4700", window, cx);
+                type_in(&editor.token.clone(), "agent-token", window, cx);
+            });
+            window.render_frame(app);
+            window.click("device-source-save", app);
+            window.render_frame(app);
+            assert!(!window.has_active_dialog(app));
+            let saved = engine.device_sources().unwrap().remove(0);
+            assert_eq!(saved.label, "Simlock");
+            assert_eq!(
+                saved.kind,
+                DeviceSourceKind::Simlock {
+                    gateway_url: "https://gateway.example.net:4700".into(),
+                    max_leases: 2,
+                    max_lease_minutes: 60,
+                }
+            );
+            assert!(!format!("{saved:?}").contains("agent-token"));
         })
         .unwrap();
     }

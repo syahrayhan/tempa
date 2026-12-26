@@ -16,6 +16,8 @@ pub struct SourceListing {
     pub label: String,
     /// Why nothing of it is listed.
     pub error: Option<String>,
+    /// Its devices are leased from a pool, and given back.
+    pub pooled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,8 +39,8 @@ pub struct PlatformAvailability {
 pub struct SourceState {
     pub status: Option<SourceStatus>,
     pub platforms: Vec<PlatformAvailability>,
-    /// The helpers installed there.
-    pub versions: Option<String>,
+    /// The helpers installed there, or whose token the pool took.
+    pub note: Option<String>,
 }
 
 /// A connected hub and the way to run the device tools beside it.
@@ -55,6 +57,10 @@ pub(super) trait Remote: Send + Sync {
     /// What it was made from.
     fn source(&self) -> Option<&DeviceSource> {
         None
+    }
+    /// Its devices are leased from a pool.
+    fn pooled(&self) -> bool {
+        false
     }
     /// It was removed: it never connects again.
     fn retire(&self) {}
@@ -193,6 +199,7 @@ impl Devices {
                     id: id.clone(),
                     label: remote.label(),
                     error: None,
+                    pooled: remote.pooled(),
                 };
                 match found {
                     Ok(found) => {

@@ -9,6 +9,7 @@ mod host;
 mod http;
 mod hub;
 mod list;
+mod pool;
 mod process;
 mod run;
 mod sources;
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 pub use capture::clear_screenshot_files;
 pub use config::{DeviceSource, DeviceSourceKind};
-pub use host::{AndroidSdk, Env, HostReport};
+pub use host::{AndroidSdk, Env, HostReport, MachineGateway};
 pub(crate) use run::{Helper, Tool, Tools};
 pub use sources::{LOCAL_SOURCE, PlatformAvailability, SourceListing, SourceState, SourceStatus};
 pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};

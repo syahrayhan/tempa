@@ -1248,7 +1248,7 @@ fn ssh_engine(dir: &Path) -> (crate::Engine, DeviceSource) {
             identity_file: None,
         },
     );
-    engine.save_device_source(source).unwrap();
+    engine.save_device_source(source, None).unwrap();
     let source = engine.device_sources().unwrap().remove(0);
     (engine, source)
 }
@@ -1269,11 +1269,11 @@ fn a_machine_over_ssh_is_reached_only_while_devices_are_on_and_ends_with_them() 
     // Off: nothing is connected to, not even to test.
     let (_, listing) = devices.list_all(&|_| {}).unwrap();
     assert_eq!(listing.sources[0].error.as_deref(), Some(OFF));
-    assert!(engine.test_device_source(source.clone()).is_err());
+    assert!(engine.test_device_source(source.clone(), None).is_err());
     assert!(!log.exists());
 
     use_devices(&engine, true);
-    let state = engine.test_device_source(source.clone()).unwrap();
+    let state = engine.test_device_source(source.clone(), None).unwrap();
     assert_eq!(state.platforms[0].reason, None);
     assert_eq!(state.platforms[1].reason.as_deref(), Some("No SDK."));
     let ran = std::fs::read_to_string(&log).unwrap();
@@ -1375,7 +1375,7 @@ fn ssh_refusals_are_explained_and_bad_targets_are_not_saved() {
         ),
     ] {
         std::fs::write(dir.path().join("refuse"), format!("{said}\n")).unwrap();
-        let why = engine.test_device_source(source.clone()).unwrap_err();
+        let why = engine.test_device_source(source.clone(), None).unwrap_err();
         assert!(why.contains(explained), "{why}");
     }
 
@@ -1395,7 +1395,280 @@ fn ssh_refusals_are_explained_and_bad_targets_are_not_saved() {
         ssh("", None),
         ssh("mini", Some(0)),
     ] {
-        assert!(engine.save_device_source(bad).is_err());
+        assert!(engine.save_device_source(bad, None).is_err());
     }
     assert_eq!(engine.device_sources().unwrap(), [source]);
+}
+
+/// Node for the pool: its version, the stream proxy, and `agent-device`.
+const FAKE_POOL_NODE: &str = r#"dir="$(cd "$(dirname "$0")/.." && pwd)"
+case "$1" in
+  --version) echo v22.12.0; exit 0 ;;
+  -e) read -r config; echo "$config" > "$dir/proxy.config"; echo 45555; cat > /dev/null; exit 0 ;;
+esac
+shift
+echo "$* url=$AGENT_DEVICE_DAEMON_BASE_URL token=${AGENT_DEVICE_DAEMON_AUTH_TOKEN:+set}" >> "$dir/agent.log"
+[ "$1" = open ] || exit 0
+while [ $# -gt 1 ]; do [ "$1" = --session ] && session="$2"; shift; done
+mkdir -p "$AGENT_DEVICE_STATE_DIR/remote-connections"
+echo '{"leaseId":"lease-1"}' > "$AGENT_DEVICE_STATE_DIR/remote-connections/$session.json""#;
+
+const FAKE_POOL_NPM: &str = r#"mkdir -p "$3/node_modules/agent-device/bin"
+echo entry > "$3/node_modules/agent-device/bin/agent-device.mjs""#;
+
+const TOKEN: &str = "secret-k7Q";
+
+fn pool_gateway(lost: Arc<AtomicBool>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    fake_hub(move |request| {
+        let body = match request.split_once(' ').unwrap().1 {
+            "/v1/identity" => r#"{"name":"ci-agent","role":"agent"}"#,
+            "/v1/catalog" => {
+                r#"{"platforms":[
+                {"platform":"ios","modelRuntimes":{"iPhone 17":["26.0","27.0"],"-x":["1"],"Watch":["1"]},"modelClasses":{"Watch":"watch"}},
+                {"platform":"android","virtualDevices":false,"modelRuntimes":{}}]}"#
+            }
+            "/v1/status" => {
+                r#"{"devices":[
+                {"spec":{"platform":"android","model":"Pixel 9","osVersion":"16"},"state":"ready","physical":true,"workerId":"a"},
+                {"spec":{"platform":"android","model":"Old","osVersion":"9"},"state":"ready","physical":true,"workerId":"b"}],
+                "workers":[{"id":"a","connection":"connected","drained":false},{"id":"b","connection":"connected","drained":true}]}"#
+            }
+            path if path.ends_with("/renew") && lost.load(Ordering::SeqCst) => {
+                return (404, "{}".into());
+            }
+            _ => "{}",
+        };
+        (200, body.to_owned())
+    })
+}
+
+fn pool_source(port: u16, max_leases: u32) -> DeviceSource {
+    DeviceSource::new(
+        "Lab",
+        DeviceSourceKind::Simlock {
+            gateway_url: format!("http://127.0.0.1:{port}/"),
+            max_leases,
+            max_lease_minutes: 60,
+        },
+    )
+}
+
+fn pool_engine(dir: &Path) -> crate::Engine {
+    script(&dir.join("bin/node"), FAKE_POOL_NODE);
+    script(&dir.join("bin/npm"), FAKE_POOL_NPM);
+    let engine = crate::Engine::in_memory(&dir.join("data")).unwrap();
+    assert!(engine.devices().env.set(env(dir)).is_ok());
+    engine
+}
+
+fn holds(dir: &Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            holds(&path, text)
+        } else {
+            std::fs::read(path).is_ok_and(|bytes| {
+                bytes
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            })
+        }
+    })
+}
+
+#[test]
+fn a_pool_leases_up_to_its_limit_renews_and_returns_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = pool_engine(dir.path());
+    use_devices(&engine, true);
+    let lost = Arc::new(AtomicBool::new(false));
+    let (port, seen) = pool_gateway(lost.clone());
+    engine
+        .save_device_source(pool_source(port, 1), Some(TOKEN))
+        .unwrap();
+    let devices = engine.devices();
+    let list = || devices.list_all(&|_| {}).unwrap().1;
+
+    let listing = list();
+    assert_eq!(listing.sources[0].error, None);
+    assert!(listing.sources[0].pooled);
+    let offered: Vec<_> = listing
+        .devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.version.as_str(), d.physical))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            ("iPhone 17", "iOS 27.0", false),
+            ("Pixel 9", "Android 16", true)
+        ]
+    );
+    let phone = listing.devices[1].clone();
+
+    let leased = devices.open(&listing.devices[0]).unwrap();
+    assert_eq!((leased.id.as_str(), leased.booted), ("lease-1", true));
+    let source = leased.source.clone();
+    assert_eq!(devices.access_for(&source).unwrap().port, 45555);
+    let ran = std::fs::read_to_string(dir.path().join("agent.log")).unwrap();
+    assert!(
+        ran.contains("open --platform ios --device iPhone 17 --session p-"),
+        "{ran}"
+    );
+    assert!(ran.contains(&format!(
+        "url=http://127.0.0.1:{port}/v1/agent-device token=set"
+    )));
+    assert!(!ran.contains(TOKEN), "{ran}");
+    // Kept in the secret store and passed on in memory, never in a file.
+    assert!(!holds(&dir.path().join("data"), TOKEN));
+    let limit = devices.open(&phone).unwrap_err();
+    assert!(
+        limit.starts_with("Lab is limited to 1 device at once."),
+        "{limit}"
+    );
+    assert!(devices.screenshot(&leased, dir.path()).is_err());
+
+    let said = |what: &str| seen.lock().unwrap().iter().any(|r| r.starts_with(what));
+    wait_for("renewal", || said("POST /v1/leases/lease-1/renew "));
+    assert!(seen.lock().unwrap().iter().all(|r| r.ends_with("|auth")));
+
+    devices.shutdown(&leased).unwrap();
+    assert!(list().devices.iter().all(|d| !d.booted));
+    let ran = std::fs::read_to_string(dir.path().join("agent.log")).unwrap();
+    assert!(ran.contains("close --session p-"), "{ran}");
+
+    // The pool ended it: it stops being listed.
+    let leased = devices.open(&phone).unwrap();
+    assert!(leased.physical);
+    let ran = std::fs::read_to_string(dir.path().join("agent.log")).unwrap();
+    assert!(
+        ran.contains("--device Pixel 9 --physical --os 16 "),
+        "{ran}"
+    );
+    lost.store(true, Ordering::SeqCst);
+    wait_for("forgotten lease", || {
+        list().devices.iter().all(|d| !d.booted)
+    });
+
+    // Turning devices off gives the lease back.
+    lost.store(false, Ordering::SeqCst);
+    devices.open(&phone).unwrap();
+    use_devices(&engine, false);
+    devices.stop();
+    assert!(said("DELETE /v1/leases/lease-1 "));
+    assert_eq!(
+        devices.list_all(&|_| {}).unwrap().1.sources[0]
+            .error
+            .as_deref(),
+        Some(OFF)
+    );
+}
+
+#[test]
+fn a_pool_s_token_goes_only_to_its_gateway() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = pool_engine(dir.path());
+    use_devices(&engine, true);
+    let (port, seen) = pool_gateway(Arc::default());
+    let source = pool_source(port, 2);
+    let test = |source: &DeviceSource, token| engine.test_device_source(source.clone(), token);
+    assert_eq!(
+        test(&source, None).unwrap_err(),
+        "Add an agent token for Lab in Settings."
+    );
+    let state = test(&source, Some(TOKEN)).unwrap();
+    assert_eq!(state.note.as_deref(), Some("Accepted as ci-agent."));
+    assert_eq!(state.platforms[0].reason, None);
+    // Testing leases nothing.
+    assert!(seen.lock().unwrap().iter().all(|r| r.starts_with("GET ")));
+
+    // Plain HTTP reaches this computer only.
+    let mut far = source.clone();
+    far.kind = DeviceSourceKind::Simlock {
+        gateway_url: "http://gateway.example.net:4700".into(),
+        max_leases: 2,
+        max_lease_minutes: 60,
+    };
+    assert!(engine.save_device_source(far, Some(TOKEN)).is_err());
+    assert!(
+        engine
+            .save_device_source(pool_source(port, 21), None)
+            .is_err()
+    );
+
+    engine
+        .save_device_source(source.clone(), Some(TOKEN))
+        .unwrap();
+    assert!(test(&source, None).is_ok());
+    // Another gateway never gets the saved token, not even by saving it there.
+    let (other, _) = pool_gateway(Arc::default());
+    let mut moved = pool_source(other, 2);
+    moved.id.clone_from(&source.id);
+    assert!(test(&moved, None).is_err());
+    engine.save_device_source(moved.clone(), None).unwrap();
+    assert!(test(&moved, None).is_err());
+
+    // This computer's agent-device token serves its own gateway only.
+    let machine = Env {
+        machine_gateway: Some(MachineGateway {
+            base: format!("http://127.0.0.1:{port}/v1/agent-device/"),
+            token: TOKEN.into(),
+        }),
+        ..Env::default()
+    };
+    let gateway = format!("http://127.0.0.1:{port}");
+    assert_eq!(
+        pool::resolve_token(None, &machine, &gateway).as_deref(),
+        Some(TOKEN)
+    );
+    assert_eq!(
+        pool::resolve_token(None, &machine, "http://127.0.0.1:1"),
+        None
+    );
+    assert!(!format!("{machine:?}").contains(TOKEN));
+}
+
+/// Runs the real proxy when this computer has Node.js.
+#[test]
+fn the_stream_proxy_adds_the_token_and_refuses_strangers() {
+    let Some(node) = Env::process().program("node") else {
+        eprintln!("skipped: no Node.js");
+        return;
+    };
+    let (port, seen) = fake_hub(|_| (200, "frames".into()));
+    let mut child = Command::new(node)
+        .args(["-e", include_str!("pool_proxy.cjs")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        r#"{{"gateway":"http://127.0.0.1:{port}","token":"{TOKEN}","local":"local-1"}}"#
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let proxy: u16 = line.trim().parse().unwrap();
+    let get = |path: &str| {
+        http::request(proxy, "GET", path, None, None, Duration::from_secs(5))
+            .unwrap()
+            .status
+    };
+    let stream = "/vendor/serve-sim/helper/lease-1/stream.avcc";
+    assert_eq!(get(stream), 401);
+    assert_eq!(get(&format!("{stream}?token=wrong")), 401);
+    assert_eq!(get("/api/devices?token=local-1"), 404);
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(get(&format!("{stream}?token=local-1")), 200);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["GET /v1/leases/lease-1/stream |auth"]
+    );
+    // It ends with its stdin.
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }

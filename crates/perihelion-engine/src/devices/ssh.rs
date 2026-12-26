@@ -19,8 +19,8 @@ use serde::Deserialize;
 use super::sources::{Host, Remote};
 use super::toolchain::DEVICE_HUB_VERSION;
 use super::{
-    Device, DeviceSource, DeviceSourceKind, Env, Helper, HubAccess, Listing, Platform,
-    PlatformAvailability, SourceState, SourceStatus, Tool, Tools, http, hub, lock, process,
+    Device, DeviceSource, Env, Helper, HubAccess, Listing, Platform, PlatformAvailability,
+    SourceState, SourceStatus, Tool, Tools, http, hub, lock, process,
 };
 
 const HOST_SCRIPT: &str = include_str!("ssh_host.cjs");
@@ -260,7 +260,7 @@ pub(super) fn test(target: Target, env: Arc<OnceLock<Env>>) -> Result<SourceStat
     Ok(SourceState {
         status: Some(SourceStatus::Ready),
         platforms: probe.platforms(),
-        versions: Some(probe.versions(false)),
+        note: Some(probe.versions(false)),
     })
 }
 
@@ -304,19 +304,10 @@ pub(super) struct Ssh {
 impl Ssh {
     pub(super) fn new(
         source: DeviceSource,
+        target: Target,
         env: Arc<OnceLock<Env>>,
         may_connect: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
-        let DeviceSourceKind::Ssh {
-            target,
-            port,
-            identity_file,
-        } = source.kind.clone();
-        let target = Target {
-            target,
-            port,
-            identity_file,
-        };
         Self {
             link: Arc::new(Link {
                 target,
@@ -359,7 +350,7 @@ impl Ssh {
                 *lock(&self.state) = SourceState {
                     status: Some(SourceStatus::Ready),
                     platforms: probe.platforms(),
-                    versions: Some(probe.versions(true)),
+                    note: Some(probe.versions(true)),
                 };
                 Ok(())
             }

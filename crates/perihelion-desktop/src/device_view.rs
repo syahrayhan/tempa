@@ -525,6 +525,7 @@ impl DeviceView {
             "hub": access.origin(),
             "token": access.token,
             "platform": device.platform,
+            "pooled": self.pooled(device),
             "device": device.id,
             "bg": css(cx.theme().background),
             "fg": css(cx.theme().foreground),
@@ -555,6 +556,15 @@ impl DeviceView {
     }
 
     /// The hub of the shown device runs.
+    /// Leased from a pool: it streams and takes input, and is given back. There
+    /// is nothing to run commands on.
+    fn pooled(&self, device: &Device) -> bool {
+        let sources = self.listing.iter().flat_map(|listing| &listing.sources);
+        sources
+            .into_iter()
+            .any(|source| source.id == device.source && source.pooled)
+    }
+
     fn connected(&self) -> bool {
         let source = self
             .device
@@ -682,6 +692,7 @@ impl DeviceView {
                 .into_any_element();
         };
         let android = device.platform == Platform::Android;
+        let pooled = self.pooled(device);
         let header = header
             .child(self.tool(
                 "device-home",
@@ -710,36 +721,48 @@ impl DeviceView {
                         cx,
                     ))
             })
-            .child(self.tool(
-                "device-rotate",
-                IconName::RotateCw,
-                "Rotate device",
-                idle && (WEB_VIEW || android),
-                Self::rotate,
-                cx,
-            ));
-        self.fold_buttons(header, cx)
-            .child(
-                self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
-                    .selected(self.drawer.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
-            )
-            .child(self.tool(
-                "device-shot",
-                IconName::Camera,
-                "Save screenshot",
-                idle,
-                Self::take_screenshot,
-                cx,
-            ))
-            .child(self.tool(
-                "device-attach",
-                IconName::Paperclip,
-                "Attach screenshot to chat",
-                idle && self.shot.is_some(),
-                Self::attach,
-                cx,
-            ))
+            .when(!pooled, |header| {
+                header.child(self.tool(
+                    "device-rotate",
+                    IconName::RotateCw,
+                    "Rotate device",
+                    idle && (WEB_VIEW || android),
+                    Self::rotate,
+                    cx,
+                ))
+            });
+        let header = if pooled {
+            header
+        } else {
+            self.fold_buttons(header, cx)
+                .child(
+                    self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
+                        .selected(self.drawer.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
+                )
+                .child(self.tool(
+                    "device-shot",
+                    IconName::Camera,
+                    "Save screenshot",
+                    idle,
+                    Self::take_screenshot,
+                    cx,
+                ))
+                .child(self.tool(
+                    "device-attach",
+                    IconName::Paperclip,
+                    "Attach screenshot to chat",
+                    idle && self.shot.is_some(),
+                    Self::attach,
+                    cx,
+                ))
+        };
+        let (power_id, power) = if pooled {
+            ("device-return", "Return device to the pool")
+        } else {
+            ("device-power-off", "Power off device")
+        };
+        header
             .child(if self.floating {
                 self.tool(
                     "device-dock",
@@ -759,11 +782,12 @@ impl DeviceView {
                     cx,
                 )
             })
-            .when(!device.physical, |header| {
+            // A leased phone is given back; a plugged in one can't be turned off.
+            .when(pooled || !device.physical, |header| {
                 header.child(self.tool(
-                    "device-power-off",
+                    power_id,
                     IconName::Power,
-                    "Power off device",
+                    power,
                     idle,
                     |this, cx| {
                         if let Some(device) = this.device.clone() {

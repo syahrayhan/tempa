@@ -1185,7 +1185,7 @@ impl Engine {
                 let devices = Arc::new(crate::Devices::new(&self.inner.data_dir));
                 let sources = self.device_sources().unwrap_or_default();
                 // Nothing is there to end yet, and nothing connects before a listing.
-                devices.set_sources(&sources, self.may_connect_devices())();
+                devices.set_sources(&sources, None, &self.device_wiring())();
                 devices
             })
             .clone()

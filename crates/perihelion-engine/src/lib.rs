@@ -257,10 +257,11 @@ pub use devices::{
     Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
     DeviceSettings, DeviceSource, DeviceSourceKind, Devices, Env as DeviceEnv, Fold as DeviceFold,
     HostReport, HubAccess, LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing,
-    Orientation as DeviceOrientation, Permission as DevicePermission, Platform,
-    PlatformAvailability, ScreenFrame, SourceListing as DeviceSourceListing,
-    SourceState as DeviceSourceState, SourceStatus as DeviceSourceStatus,
-    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
+    MachineGateway as DeviceMachineGateway, Orientation as DeviceOrientation,
+    Permission as DevicePermission, Platform, PlatformAvailability, ScreenFrame,
+    SourceListing as DeviceSourceListing, SourceState as DeviceSourceState,
+    SourceStatus as DeviceSourceStatus, TextSize as DeviceTextSize, Toggle as DeviceToggle,
+    ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};

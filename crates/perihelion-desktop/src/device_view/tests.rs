@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, WindowHandle, size};
-use perihelion_engine::DeviceEnv;
+use perihelion_engine::{DeviceEnv, DeviceSourceListing};
 
 use super::*;
 
@@ -694,4 +694,56 @@ fn buttons_wait_for_a_value_and_late_events_stay_with_their_device(cx: &mut Test
             .iter()
             .any(|line| line.contains("event-log?device=AAA"))
     );
+}
+
+#[gpui_kit::test]
+fn a_leased_device_is_given_back_and_offers_no_tools(cx: &mut TestAppContext) {
+    let h = simulator(cx);
+    let phone = Device {
+        id: "lease-1".into(),
+        name: "Pixel 9".into(),
+        version: "Android 16".into(),
+        platform: Platform::Android,
+        booted: true,
+        physical: true,
+        source: "pool".into(),
+    };
+    cx.update(|cx| {
+        h.view.update(cx, |view, cx| {
+            view.listing = Some(Listing {
+                devices: vec![phone.clone()],
+                sources: vec![DeviceSourceListing {
+                    id: "pool".into(),
+                    label: "Lab".into(),
+                    error: None,
+                    pooled: true,
+                }],
+                ..Listing::default()
+            });
+            view.device = Some(phone);
+            cx.notify();
+        });
+    });
+    cx.update_window(h.frame.into(), |_, w, app| {
+        w.render_frame(app);
+        // Also a phone, which is not turned off but given back.
+        for shown in [
+            "device-home",
+            "device-back",
+            "device-recents",
+            "device-return",
+        ] {
+            assert!(w.try_find(shown).is_some(), "{shown}");
+        }
+        for hidden in [
+            "device-rotate",
+            "device-tools-toggle",
+            "device-shot",
+            "device-attach",
+            "device-power-off",
+        ] {
+            assert!(w.try_find(hidden).is_none(), "{hidden}");
+        }
+    })
+    .unwrap();
 }
