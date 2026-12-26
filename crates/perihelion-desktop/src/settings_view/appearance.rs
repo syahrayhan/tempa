@@ -26,6 +26,8 @@ use perihelion_engine::{
     vivid_theme_colors,
 };
 
+use super::theme_search::ThemeSearch;
+use super::theme_usage;
 use super::{
     Group, Look, Sections, SettingsView, card, new_input, read_text, section_with_action,
     setting_row,
@@ -174,10 +176,12 @@ struct Draft {
 
 /// What the Appearance tab keeps between frames.
 pub(super) struct AppearancePanel {
-    themes: Vec<CustomTheme>,
-    editor: Option<Editor>,
+    pub(super) themes: Vec<CustomTheme>,
+    pub(super) editor: Option<Editor>,
     /// The pasted theme; present while "Add theme" is open.
-    import: Option<Entity<TextareaState>>,
+    pub(super) import: Option<Entity<TextareaState>>,
+    /// The Open VSX search beside it.
+    pub(super) search: Option<ThemeSearch>,
     error: Option<SharedString>,
     fonts: Vec<(FontSlot, FontSelect)>,
     _font_subscriptions: Vec<Subscription>,
@@ -247,6 +251,7 @@ impl AppearancePanel {
             themes: engine.custom_themes().unwrap_or_default(),
             editor: None,
             import: None,
+            search: None,
             error: None,
             fonts,
             _font_subscriptions: subscriptions,
@@ -284,13 +289,15 @@ impl AppearancePanel {
 }
 
 /// A theme being made or changed; nothing is saved until "Save".
-struct Editor {
+pub(super) struct Editor {
     /// `None` while the theme is new.
     saved_id: Option<String>,
-    draft: CustomTheme,
-    dark: bool,
-    advanced: bool,
-    name: Entity<InputState>,
+    pub(super) draft: CustomTheme,
+    pub(super) dark: bool,
+    pub(super) advanced: bool,
+    pub(super) name: Entity<InputState>,
+    /// The role whose use is shown, and the blinking of it.
+    pub(super) shown: Option<(&'static str, Task<()>)>,
     pickers: Vec<(&'static str, Entity<ColorPickerState>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -412,7 +419,8 @@ fn listed_themes(custom: &[CustomTheme]) -> Vec<Listed> {
 const CARD_W: gpui_kit::Pixels = px(240.);
 
 /// A small drawing of the app in a theme's colours.
-fn wireframe(p: Preview) -> AnyElement {
+/// `status` colours two of the right panel's three rows.
+fn wireframe(p: Preview, status: [Hsla; 2]) -> AnyElement {
     let line = gpui_kit::hsla(0., 0., 0.5, 0.25);
     let block = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
         div()
@@ -441,7 +449,7 @@ fn wireframe(p: Preview) -> AnyElement {
         .child(block(0.03, 0.22, 0.16, 0.07, p.accent_surface))
         .child(block(0.03, 0.32, 0.16, 0.07, p.message.opacity(0.7)))
         .child(block(0.03, 0.42, 0.16, 0.07, p.message.opacity(0.5)))
-        .child(block(0.46, 0.11, 0.24, 0.09, p.message))
+        .child(block(0.48, 0.11, 0.24, 0.09, p.message))
         .child(block(0.27, 0.28, 0.34, 0.05, line))
         .child(block(0.27, 0.38, 0.26, 0.05, line))
         .child(
@@ -449,17 +457,29 @@ fn wireframe(p: Preview) -> AnyElement {
                 .border_1()
                 .border_color(line),
         )
+        .child(block(0.27, 0.825, 0.23, 0.04, line).rounded_full())
         .child(block(0.86, 0.81, 0.04, 0.07, p.action).rounded_full())
         .child(
             block(0.75, 0.08, 0.20, 0.46, p.surface)
                 .border_1()
                 .border_color(line),
         )
+        .children(
+            [status[0], p.action, status[1]]
+                .into_iter()
+                .zip([0.14, 0.278, 0.416])
+                .flat_map(|(color, y)| {
+                    [
+                        block(0.772, y + 0.01, 0.015, 0.024, color.opacity(0.55)).rounded_full(),
+                        block(0.797, y + 0.008, 0.09, 0.028, line),
+                    ]
+                }),
+        )
         .into_any_element()
 }
 
 /// The wireframe in a frame; two panes split it light and dark.
-fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
+fn framed(panes: &[Preview], height: f32, border: Hsla, status: [Hsla; 2]) -> AnyElement {
     let frame = div()
         .relative()
         .w_full()
@@ -481,7 +501,7 @@ fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
                             .absolute()
                             .h_full()
                             .w(relative(2.))
-                            .child(wireframe(*light)),
+                            .child(wireframe(*light, status)),
                     ),
             )
             .child(
@@ -497,12 +517,12 @@ fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
                             .h_full()
                             .left(relative(-1.))
                             .w(relative(2.))
-                            .child(wireframe(*dark)),
+                            .child(wireframe(*dark, status)),
                     ),
             )
             .into_any_element(),
         _ => frame
-            .children(panes.first().map(|&pane| wireframe(pane)))
+            .children(panes.first().map(|&pane| wireframe(pane, status)))
             .into_any_element(),
     }
 }
@@ -575,6 +595,8 @@ impl SettingsView {
                 let mut copy = theme.clone();
                 copy.name = unique_theme_name(&format!("{} copy", theme.name), custom).0;
                 copy.id = theme_id_from_name(&copy.name);
+                // A copy is the user's own: an update leaves it alone.
+                copy.collection = None;
                 (None, copy)
             }
             None => {
@@ -616,6 +638,7 @@ impl SettingsView {
             dark: draft.dark,
             advanced: draft.advanced,
             name,
+            shown: None,
             pickers: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -640,6 +663,7 @@ impl SettingsView {
         theme::preview(&editor.draft, editor.dark, window, cx);
         self.appearance.editor = Some(editor);
         self.appearance.import = None;
+        self.appearance.search = None;
         self.status = None;
         cx.notify();
     }
@@ -671,8 +695,10 @@ impl SettingsView {
         if let Some(draft) = cx.default_global::<ParkedEditor>().0.take() {
             // "Add theme" may be open next to the editor, with a pasted theme in it.
             let import = self.appearance.import.take();
+            let search = self.appearance.search.take();
             self.open_editor(draft, window, cx);
             self.appearance.import = import;
+            self.appearance.search = search;
         }
     }
 
@@ -805,14 +831,16 @@ impl SettingsView {
             return;
         };
         let title = format!("Remove “{}”?", theme.name);
+        let back = match theme.collection {
+            Some(_) => "You can restore it by installing the extension again.",
+            None => "You can bring it back by importing its JSON file, if you exported it.",
+        };
         let owner = cx.entity().downgrade();
         crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, id) = (owner.clone(), id.clone());
             alert
                 .title(title.clone())
-                .description(
-                    "You can bring it back by importing its JSON file, if you exported it.",
-                )
+                .description(back)
                 .confirm()
                 .ok_text("Remove theme")
                 .ok_variant(ButtonVariant::Danger)
@@ -887,7 +915,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn toggle_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance.error = None;
         self.appearance.import = match self.appearance.import {
             Some(_) => None,
@@ -897,6 +925,11 @@ impl SettingsView {
                     .placeholder("Paste a theme file or a VS Code theme (JSON)")
             })),
         };
+        self.appearance.search = self
+            .appearance
+            .import
+            .is_some()
+            .then(|| ThemeSearch::new(window, cx));
         cx.notify();
     }
 
@@ -921,6 +954,7 @@ impl SettingsView {
         let warning = imported.warning.unwrap_or_default();
         self.status = Some(format!("{} added. {now} {warning}", added.name).into());
         self.appearance.import = None;
+        self.appearance.search = None;
         self.appearance.error = None;
         self.apply_themes(window, cx);
         cx.notify();
@@ -1040,6 +1074,7 @@ impl SettingsView {
             true => None,
             false => Some(cx.theme().is_dark()),
         };
+        let status = [look.added, cx.theme().warning];
         let tiles = [
             (
                 None,
@@ -1072,7 +1107,7 @@ impl SettingsView {
                                     .w_full()
                                     .gap_1p5()
                                     .items_center()
-                                    .child(framed(&panes, 140., look.border))
+                                    .child(framed(&panes, 140., look.border, status))
                                     .child(
                                         div()
                                             .text_xs()
@@ -1155,6 +1190,7 @@ impl SettingsView {
                 }),
         );
 
+        let status = [look.added, cx.theme().warning];
         let use_it =
             {
                 let id = id.clone();
@@ -1164,7 +1200,7 @@ impl SettingsView {
                     .toggled(selected)
                     .h_auto()
                     .p_0()
-                    .child(framed(&panes, 128., look.border))
+                    .child(framed(&panes, 128., look.border, status))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_theme(&id, None, window, cx)
                     }))
@@ -1212,7 +1248,21 @@ impl SettingsView {
             v_flex()
                 .p_4()
                 .gap_2()
-                .child(div().text_sm().child("Add theme"))
+                .child(div().text_sm().child("Add a theme"))
+                .children(self.render_theme_search(look, cx))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(div().flex_1().h_px().bg(look.border))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(look.muted)
+                                .child("OR IMPORT A FILE"),
+                        )
+                        .child(div().flex_1().h_px().bg(look.border)),
+                )
                 .child(div().text_xs().text_color(look.muted).child(
                     "A theme file or a VS Code color theme, up to 256 KB. Importing never \
                      replaces a theme you already have.",
@@ -1267,21 +1317,51 @@ impl SettingsView {
         let advanced = Switch::new("theme-editor-advanced")
             .label("Advanced")
             .checked(editor.advanced)
-            .on_click(cx.listener(|this, on: &bool, _, cx| {
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
                 if let Some(editor) = &mut this.appearance.editor {
                     editor.advanced = *on;
+                    // The blinking role may have no button in the other editor.
+                    if editor.shown.take().is_some() {
+                        theme::preview(&editor.draft, editor.dark, window, cx);
+                    }
                     cx.notify();
                 }
             }));
-        let picker = |label: &'static str, role: &str| {
+        let shown = editor.shown.as_ref().map(|(role, _)| *role);
+        let picker = |label: &'static str, role: &'static str| {
             let state = editor.pickers.iter().find(|(r, _)| *r == role);
             state.map(|(_, state)| {
+                let on = shown == Some(role);
+                // A colour nothing is drawn with has nothing to show.
+                let drawn = editor.colors().is_some_and(|colors| {
+                    theme_usage::is_drawn(colors, editor.dark, role, editor.advanced)
+                });
+                let name = if drawn {
+                    let (does, hint) = match on {
+                        true => ("Hide", "Hide where"),
+                        false => ("Show", "Show where"),
+                    };
+                    Button::new(SharedString::from(format!("theme-usage-{role}")))
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .toggled(on)
+                        .when(on, |b| b.bg(look.active).text_color(look.fg))
+                        .accessibility_label(format!("{does} {label} usage"))
+                        .tooltip(format!("{hint} {label} is used"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_usage(role, window, cx)
+                        }))
+                        .into_any_element()
+                } else {
+                    div().px_2().text_xs().child(label).into_any_element()
+                };
                 h_flex()
                     .w(px(190.))
                     .gap_2()
                     .items_center()
                     .child(ColorPicker::new(state).accessibility_label(label).small())
-                    .child(div().text_xs().child(label))
+                    .child(name)
             })
         };
         let groups: Vec<(&str, &[(&str, &str)])> = if editor.advanced {

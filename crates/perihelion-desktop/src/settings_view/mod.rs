@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod browser_profiles;
 mod command_line;
 mod devices;
 mod diagnostics;
@@ -28,6 +29,7 @@ mod provider_instance;
 mod provider_models;
 mod provider_updates;
 mod provider_usage;
+mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;
@@ -39,6 +41,8 @@ mod settle_days;
 mod snooze_options;
 mod storage;
 mod tabs;
+mod theme_search;
+mod theme_usage;
 mod tool_approvals;
 mod trackers;
 mod unfinished;
@@ -564,6 +568,7 @@ pub struct SettingsView {
     _browser_search_url_changed: Subscription,
     /// Width and height of a sized default browser viewport.
     browser_size: crate::browser_view::size_fields::SizeFields,
+    browser_profiles: browser_profiles::ProfilesUi,
     permission_rules: Entity<TextareaState>,
     // Integrations
     mcp: mcp::McpPanel,
@@ -613,6 +618,7 @@ pub struct SettingsView {
     cleaning: bool,
     last_cleanup: Option<perihelion_engine::CleanupReport>,
     processes: processes::ProcessPanel,
+    resources: resource_history::ResourcePanel,
     archive: archive::ArchivePanel,
     licenses: licenses::LicensePanel,
     show_background_advanced: bool,
@@ -862,6 +868,7 @@ impl SettingsView {
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
             _browser_search_url_changed: browser_search_url_changed,
+            browser_profiles: Default::default(),
             browser_size: crate::browser_view::size_fields::SizeFields::new(
                 window,
                 cx,
@@ -902,6 +909,7 @@ impl SettingsView {
             cleaning: false,
             last_cleanup,
             processes: Default::default(),
+            resources: Default::default(),
             archive: archive::ArchivePanel::new(window, cx),
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,

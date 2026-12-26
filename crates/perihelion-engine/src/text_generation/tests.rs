@@ -962,6 +962,37 @@ fn publishing_commits_a_written_message_and_keeps_its_own_when_none_comes() {
     assert_eq!(publish("three\n"), "Second line");
 }
 
+#[test]
+fn a_cleanup_model_of_its_own_tidies_transcripts_and_nothing_else() {
+    let f = fixture();
+    let id = f
+        .engine
+        .add_text_generator(GeneratorKind::Custom, "Local", "http://127.0.0.1:1", "")
+        .unwrap();
+    f.settings(|s| s.model = TextModel::Off);
+    let own = TextModel::Generator {
+        id: id.clone(),
+        model: "mini".into(),
+    };
+    f.engine
+        .update_settings(|s| s.voice.cleanup_model = Some(own))
+        .unwrap();
+    let writers = |cleanup| {
+        let purpose = Purpose {
+            source_control: false,
+            cleanup,
+            thread: None,
+        };
+        f.engine.writers(purpose).unwrap().len()
+    };
+    assert_eq!((writers(true), writers(false)), (1, 0));
+    // Its removal leaves cleanup with nobody, not with another provider.
+    f.settings(|s| s.model = TextModel::Chat);
+    f.engine.remove_text_generator(&id).unwrap();
+    let voice = f.engine.settings().unwrap().voice;
+    assert_eq!(voice.cleanup_model, Some(TextModel::Off));
+}
+
 #[cfg(unix)]
 #[test]
 fn writing_text_counts_as_an_agent_at_work() {

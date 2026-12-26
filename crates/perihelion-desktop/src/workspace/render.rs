@@ -12,6 +12,7 @@ pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
 mod timeline;
+mod tool_images;
 mod transcript_actions;
 
 use super::*;
@@ -114,7 +115,7 @@ impl Workspace {
             ItemKind::Reasoning
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
-            | ItemKind::FileChange => self.render_step(item, expanded, toggle, cx),
+            | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
@@ -862,7 +863,6 @@ impl Workspace {
             }))
             .children(child_threads)
             .children(self.render_announcements())
-            .children(self.render_thread_find(open, cx))
             .child(self.render_conversation(open, cx))
             .into_any_element()
     }
@@ -993,6 +993,7 @@ impl Workspace {
             )
             .child(self.measure_chat(cx))
             .children(self.render_details_card(open, cx))
+            .children(self.render_thread_find(open, cx))
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.

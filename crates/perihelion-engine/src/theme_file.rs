@@ -65,6 +65,9 @@ pub struct CustomTheme {
     pub dark: Option<ThemeColors>,
     pub light_syntax: ThemeSyntax,
     pub dark_syntax: ThemeSyntax,
+    /// The Open VSX extension it was installed from, `open-vsx:namespace.name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
 }
 
 impl CustomTheme {
@@ -284,6 +287,7 @@ fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
         dark_syntax: syntax("dark"),
         light: light_colors,
         dark: dark_colors,
+        collection: None,
     })
 }
 
@@ -338,7 +342,7 @@ fn parse_syntax(value: Option<&Value>) -> ThemeSyntax {
 }
 
 /// Comments and trailing commas removed, as VS Code theme files allow them.
-fn strip_jsonc(source: &str) -> String {
+pub(crate) fn strip_jsonc(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     let mut in_string = false;
@@ -453,6 +457,12 @@ impl Engine {
     }
 
     pub fn save_custom_themes(&self, themes: &[CustomTheme]) -> Result<()> {
+        let _write = self.settings_write();
+        self.write_custom_themes(themes)
+    }
+
+    /// With `settings_write` held.
+    fn write_custom_themes(&self, themes: &[CustomTheme]) -> Result<()> {
         let json = serde_json::to_string(themes)
             .map_err(|e| Error::Invalid(format!("serializing themes: {e}")))?;
         self.inner.store.set_setting(THEMES_KEY, &json)?;
@@ -461,11 +471,37 @@ impl Engine {
 
     /// Adds `theme` under a name and id no other theme has, and returns it.
     pub fn add_custom_theme(&self, mut theme: CustomTheme) -> Result<CustomTheme> {
+        let _write = self.settings_write();
         let mut themes = self.custom_themes()?;
         (theme.name, theme.id) = unique_theme_name(&theme.name, &themes);
         themes.push(theme.clone());
-        self.save_custom_themes(&themes)?;
+        self.write_custom_themes(&themes)?;
         Ok(theme)
+    }
+
+    /// Puts an extension's themes where its earlier ones were, replacing them,
+    /// if those are still `expected`: what was there when its download began.
+    pub fn install_theme_collection(
+        &self,
+        collection: &str,
+        installed: Vec<CustomTheme>,
+        expected: &[CustomTheme],
+    ) -> Result<()> {
+        let _write = self.settings_write();
+        let mut themes = self.custom_themes()?;
+        let ours = |theme: &CustomTheme| theme.collection.as_deref() == Some(collection);
+        if !themes.iter().filter(|theme| ours(theme)).eq(expected) {
+            return Err(Error::Invalid(
+                "Your installed themes changed while this package was downloading. Try again."
+                    .into(),
+            ));
+        }
+        let at = themes.iter().position(ours).unwrap_or(themes.len());
+        themes.retain(|theme| !ours(theme));
+        themes.retain(|theme| !installed.iter().any(|new| new.id == theme.id));
+        let at = at.min(themes.len());
+        themes.splice(at..at, installed);
+        self.write_custom_themes(&themes)
     }
 
     /// Where the background image of this name is.

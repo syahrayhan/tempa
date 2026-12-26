@@ -25,6 +25,8 @@ pub(crate) struct Inner {
     /// Whether `data_dir` is outside any repository, asked of git once.
     pub(crate) scratch_available: OnceLock<bool>,
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
+    /// What the processes used lately; in memory only.
+    pub(crate) resources: Mutex<crate::resource_history::ResourceLog>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
@@ -71,6 +73,7 @@ pub(crate) struct Inner {
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
     pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
+    pub(crate) chrome_look: crate::claude_chrome::Look,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Why a new worktree is not quite as asked, by folder, until it is shown.
@@ -364,6 +367,7 @@ impl Engine {
                 store: Arc::new(store),
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
+                resources: Default::default(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
@@ -386,6 +390,7 @@ impl Engine {
                 pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
+                chrome_look: Default::default(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
                 submodule_checkouts: Mutex::default(),
@@ -814,17 +819,19 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.connect_with(choice, workdir, ClientOptions::default(), false)
+        self.connect_with(choice, workdir, ClientOptions::default(), false, None)
     }
 
-    /// [`Engine::connect`] with the given client capabilities. The agent of a chat
-    /// (`for_chat`) also gets the GitHub login chosen for the repository it works in.
+    /// [`Engine::connect`] with the given client capabilities, for `chat` when
+    /// the agent works on one of its own. The agent of a chat (`for_chat`, also
+    /// a side chat) gets the GitHub login chosen for the repository it works in.
     pub(crate) fn connect_with(
         &self,
         choice: &AgentChoice,
         workdir: &Path,
         options: ClientOptions,
         for_chat: bool,
+        chat: Option<&ThreadId>,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         use crate::diagnostics::{Operation, Outcome};
         let watch = self.diagnostic_start();
@@ -844,6 +851,9 @@ impl Engine {
             let mut launch = self.validated_account_launch(choice)?;
             // Added here so secret values never sit in an `AgentChoice`.
             self.apply_provider_env(choice, &mut launch)?;
+            if let Some(chat) = chat {
+                self.offer_claude_in_chrome(chat, &mut launch, &|name| std::env::var(name).ok());
+            }
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }

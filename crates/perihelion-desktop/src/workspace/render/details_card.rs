@@ -2,6 +2,7 @@
 //! folder, scripts, branch, pull request, changes and use.
 
 use super::*;
+use crate::find_bar;
 use crate::workspace::header::icon_button;
 
 /// Card width and its distance to the chat's edges.
@@ -305,9 +306,15 @@ impl Workspace {
                         ))
                     })
                 });
+        // The find bar stands in the same corner.
+        let above = if self.finds_in(&open.thread.id) {
+            find_bar::HEIGHT + find_bar::GAP
+        } else {
+            px(0.)
+        };
         let placed = div()
             .absolute()
-            .top(px(CARD_GAP))
+            .top(px(CARD_GAP) + above)
             .bottom(px(CARD_GAP))
             .right(px(CARD_GAP))
             .w(px(CARD_W))
