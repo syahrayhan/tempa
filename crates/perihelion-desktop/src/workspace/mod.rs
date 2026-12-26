@@ -926,6 +926,7 @@ mod scratch;
 mod scripts;
 mod scroll;
 mod selection;
+mod selection_menu;
 mod send_keys;
 use send_keys::SendKey;
 #[cfg(test)]

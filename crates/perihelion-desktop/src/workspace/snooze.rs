@@ -13,7 +13,7 @@ const CUSTOM_HINT: &str = "45m, 3h, 2d, 17:30 or 2026-12-31 09:00";
 
 struct SnoozeDialog {
     owner: WeakEntity<Workspace>,
-    thread: ThreadId,
+    threads: Vec<ThreadId>,
     custom: Entity<InputState>,
     invalid: bool,
     _typed: Subscription,
@@ -21,10 +21,10 @@ struct SnoozeDialog {
 
 impl SnoozeDialog {
     fn pick(&mut self, until: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
-        let thread = self.thread.clone();
+        let threads = self.threads.clone();
         let _ = self
             .owner
-            .update(cx, |ws, cx| ws.snooze_thread(&thread, until, cx));
+            .update(cx, |ws, cx| ws.snooze_all(&threads, until, cx));
         window.close_dialog(cx);
     }
 
@@ -36,10 +36,10 @@ impl SnoozeDialog {
             cx.notify();
             return false;
         };
-        let thread = self.thread.clone();
+        let threads = self.threads.clone();
         let _ = self
             .owner
-            .update(cx, |ws, cx| ws.snooze_thread(&thread, Some(until), cx));
+            .update(cx, |ws, cx| ws.snooze_all(&threads, Some(until), cx));
         true
     }
 }
@@ -126,31 +126,48 @@ impl Workspace {
         until: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        self.snooze_all(std::slice::from_ref(thread_id), until, cx);
+    }
+
+    /// [`Self::snooze_thread`] for several chats, with one Undo for all.
+    pub(super) fn snooze_all(
+        &mut self,
+        ids: &[ThreadId],
+        until: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
         // The row leaves with its menu, which then never says it closed.
         self.snoozing_row = None;
-        // The dialog may have been open when the chat started to ask.
-        let asking = self
+        // The dialog may have been open when a chat started to ask.
+        let asking: HashSet<&ThreadId> = self
             .projects
             .iter()
             .flat_map(|entry| &entry.threads)
-            .any(|thread| thread.id == *thread_id && thread.status == ThreadStatus::NeedsApproval);
-        if asking {
+            .filter(|thread| thread.status == ThreadStatus::NeedsApproval)
+            .map(|thread| &thread.id)
+            .collect();
+        let (held, ids): (Vec<_>, Vec<_>) = ids.iter().cloned().partition(|id| asking.contains(id));
+        if !held.is_empty() {
             self.notice = Some("Answer the approval request before snoozing this thread.".into());
-            cx.notify();
-            return;
         }
-        let before = self.settings.placement(thread_id.as_str());
-        let onward = self.onward(thread_id, true);
-        match self.engine.snooze_thread(thread_id.as_str(), until) {
-            Ok(settings) => {
-                self.settings = settings;
-                let revert = undo::Revert::Place(thread_id.clone(), before);
-                self.offer_undo("Snoozed", revert, cx);
-                if let Some(onward) = onward {
-                    self.go_onward(onward, cx);
+        for group in self.open_last(&ids) {
+            let onward = self.onward(&group[0], true);
+            let reverts: Vec<_> = group
+                .iter()
+                .map(|id| undo::Revert::Place(id.clone(), self.settings.placement(id.as_str())))
+                .collect();
+            let listed: Vec<_> = group.iter().map(|id| id.as_str()).collect();
+            match self.engine.snooze_threads(&listed, until) {
+                Ok(settings) => {
+                    self.settings = settings;
+                    self.selection.retain(|id| !group.contains(id));
+                    self.offer_undos("Snoozed", reverts, cx);
+                    if let Some(onward) = onward {
+                        self.go_onward(onward, cx);
+                    }
                 }
+                Err(error) => self.fail("Couldn't snooze the thread", error),
             }
-            Err(error) => self.fail("Couldn't snooze the thread", error),
         }
         cx.notify();
     }
@@ -204,7 +221,7 @@ impl Workspace {
     /// Every snooze choice at once, for the menu's "Custom…".
     pub(super) fn open_snooze_dialog(
         &mut self,
-        thread_id: ThreadId,
+        thread_ids: Vec<ThreadId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -227,14 +244,18 @@ impl Workspace {
             );
             SnoozeDialog {
                 owner,
-                thread: thread_id,
+                threads: thread_ids,
                 custom,
                 invalid: false,
                 _typed: typed,
             }
         });
+        let title = match dialog.read(cx).threads.len() {
+            1 => "Snooze thread",
+            _ => "Snooze threads",
+        };
         crate::dialogs::form(window, cx, move |form, _, _| {
-            form.title("Snooze thread")
+            form.title(title)
                 .description("Choose when snoozed threads return to your inbox.")
                 .width(px(448.))
                 .child(dialog.clone())
@@ -244,14 +265,14 @@ impl Workspace {
     /// When a thread can come back.
     pub(super) fn snooze_entries(
         owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
+        thread_ids: &[ThreadId],
         settings: &AppSettings,
         now: i64,
     ) -> Vec<Entry> {
         let snooze = |label: SharedString, until: Option<i64>| {
-            let (owner, id) = (owner.clone(), thread_id.clone());
+            let (owner, ids) = (owner.clone(), thread_ids.to_vec());
             Entry::new(label).run(move |_, cx| {
-                let _ = owner.update(cx, |this, cx| this.snooze_thread(&id, until, cx));
+                let _ = owner.update(cx, |this, cx| this.snooze_all(&ids, until, cx));
             })
         };
         let presets = perihelion_engine::snooze_presets(&settings.snooze_presets, now);
@@ -259,10 +280,10 @@ impl Workspace {
             .into_iter()
             .map(|preset| snooze(preset.label.into(), Some(preset.until)).detail(Some(preset.when)))
             .collect();
-        let (owner_, id) = (owner.clone(), thread_id.clone());
+        let (owner_, ids) = (owner.clone(), thread_ids.to_vec());
         let custom = Entry::new("Custom…").run(move |window, cx| {
             let _ = owner_.update(cx, |this, cx| {
-                this.open_snooze_dialog(id.clone(), window, cx)
+                this.open_snooze_dialog(ids.clone(), window, cx)
             });
         });
         rows.push(if rows.is_empty() {
@@ -288,7 +309,7 @@ mod tests {
             owner.update(app, |view, cx| {
                 view.settings.snooze_presets =
                     vec![perihelion_engine::SnoozePresetSetting::After { minutes: 30 }];
-                view.open_snooze_dialog(ids[0].clone(), window, cx)
+                view.open_snooze_dialog(vec![ids[0].clone()], window, cx)
             });
             window.render_frame(app);
             assert!(window.try_find(("snooze-preset", 0usize)).is_some());
@@ -302,7 +323,7 @@ mod tests {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
-                view.open_snooze_dialog(ids[0].clone(), window, cx)
+                view.open_snooze_dialog(vec![ids[0].clone()], window, cx)
             });
             window.render_frame(app);
             window.click("snooze-indefinitely", app);
@@ -323,7 +344,7 @@ mod tests {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
-                view.open_snooze_dialog(ids[0].clone(), window, cx)
+                view.open_snooze_dialog(vec![ids[0].clone()], window, cx)
             });
             window.render_frame(app);
             // The field sits left of its button.

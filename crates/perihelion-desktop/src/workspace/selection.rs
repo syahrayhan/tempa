@@ -32,6 +32,16 @@ impl Selection {
         self.anchor = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pick(&mut self, id: &ThreadId) {
+        self.ids.insert(id.clone());
+    }
+
     /// Lets go of the chats that are gone.
     pub(super) fn retain(&mut self, there: impl Fn(&ThreadId) -> bool) {
         self.ids.retain(&there);
@@ -198,7 +208,6 @@ mod tests {
                     modifiers,
                     button: gpui_kit::MouseButton::Left,
                     click_count: 1,
-                    ..Default::default()
                 }),
                 app,
             );
@@ -212,8 +221,7 @@ mod tests {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two", "Three", "Four"]);
         let ui = (&owner, window);
         let main = cx.update(|app| Modifiers::secondary_key(app));
-        let count =
-            |cx: &mut TestAppContext| owner.read_with(cx, |view, _| view.selection.ids.len());
+        let count = |cx: &mut TestAppContext| owner.read_with(cx, |view, _| view.selection.len());
         click(cx, window, &ids[0], Modifiers::none());
         click(cx, window, &ids[2], Modifiers::shift());
         assert_eq!(count(cx), 3);
@@ -235,7 +243,7 @@ mod tests {
             owner.update(app, |view, cx| {
                 view.engine.store().delete_thread(&ids[2]).unwrap();
                 view.reload_projects();
-                assert_eq!(view.selection.ids.len(), 1);
+                assert_eq!(view.selection.len(), 1);
                 view.set_project_scope(Vec::new(), cx);
                 assert!(view.selection.is_empty());
             })

@@ -1290,9 +1290,7 @@ impl Workspace {
                             window,
                             cx,
                         ),
-                        _ => {
-                            Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
-                        }
+                        _ => Self::row_menu(menu, &menu_owner, &menu_id, flags, window, cx),
                     }),
             );
         self.draggable_row(row, thread, cx).into_any_element()
@@ -1419,7 +1417,10 @@ impl Workspace {
                         .dropdown_menu(move |menu, window, cx| {
                             let rows = menu_owner.upgrade().map_or_else(Vec::new, |this| {
                                 let settings = &this.read(cx).settings;
-                                Self::snooze_entries(&menu_owner, &menu_id, settings, now_ms())
+                                {
+                                    let chat = std::slice::from_ref(&menu_id);
+                                    Self::snooze_entries(&menu_owner, chat, settings, now_ms())
+                                }
                             });
                             menus::fill(menu, &rows, window, cx)
                         })

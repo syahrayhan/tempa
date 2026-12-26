@@ -77,24 +77,53 @@ impl Workspace {
 
     /// Writes a new title from the whole chat. A rename made meanwhile wins.
     pub(super) fn regenerate_title(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
-        if !self.regenerating_titles.insert(thread_id.clone()) {
+        self.regenerate_titles(vec![thread_id], cx);
+    }
+
+    /// [`Self::regenerate_title`] for several chats at once, with one notice for
+    /// those that failed.
+    pub(super) fn regenerate_titles(&mut self, ids: Vec<ThreadId>, cx: &mut Context<Self>) {
+        let written: Vec<_> = ids
+            .into_iter()
+            .filter(|id| self.regenerating_titles.insert(id.clone()))
+            .map(|thread_id| {
+                let (engine, id) = (self.engine.clone(), thread_id.clone());
+                let task = cx.background_spawn(async move {
+                    match engine.regenerate_title(&id)? {
+                        Some((previous, title)) => engine.replace_title(&id, &previous, &title),
+                        None => Ok(false),
+                    }
+                });
+                (thread_id, task)
+            })
+            .collect();
+        if written.is_empty() {
             return;
         }
-        let (engine, id) = (self.engine.clone(), thread_id.clone());
-        let task = cx.background_spawn(async move {
-            match engine.regenerate_title(&id)? {
-                Some((previous, title)) => engine.replace_title(&id, &previous, &title),
-                None => Ok(false),
-            }
-        });
         cx.spawn(async move |this, cx| {
-            let written: perihelion_engine::Result<bool> = task.await;
+            let (total, mut failed, mut first) = (written.len(), 0, None);
+            for (thread_id, task) in written {
+                let written: perihelion_engine::Result<bool> = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.regenerating_titles.remove(&thread_id);
+                    match written {
+                        Ok(_) => this.names_written(&thread_id, cx),
+                        Err(error) => {
+                            failed += 1;
+                            first.get_or_insert(error);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            let Some(error) = first else { return };
+            let what = if total == 1 {
+                "Failed to regenerate thread title".to_owned()
+            } else {
+                format!("Failed to regenerate {failed} of {total} thread titles")
+            };
             let _ = this.update(cx, |this, cx| {
-                this.regenerating_titles.remove(&thread_id);
-                match written {
-                    Ok(_) => this.names_written(&thread_id, cx),
-                    Err(error) => this.fail("Failed to regenerate thread title", error),
-                }
+                this.fail(&what, error);
                 cx.notify();
             });
         })
