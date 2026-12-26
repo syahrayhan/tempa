@@ -315,6 +315,8 @@ pub struct McpServerConfig {
     /// The user's own client for a server's OAuth sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<McpOauthClient>,
+    /// The id of the one project that gets this server; `None` for every project.
+    pub project: Option<String>,
 }
 
 /// A client the user registered with a server themselves.
@@ -879,6 +881,8 @@ pub struct AppSettings {
     pub claude_auto_compact_window: Option<u32>,
     /// Skill names left out of the pickers.
     pub hidden_skills: Vec<String>,
+    /// Skills switched off for Claude, Codex and OpenCode, by their exact name.
+    pub disabled_skills: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// MCP servers whose sign-in notice the user closed.
     pub dismissed_mcp_sign_ins: Vec<String>,
@@ -1038,6 +1042,7 @@ impl Default for AppSettings {
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,
             hidden_skills: Vec::new(),
+            disabled_skills: Vec::new(),
             mcp_servers: Vec::new(),
             dismissed_mcp_sign_ins: Vec::new(),
             share_chats_with_agents: false,

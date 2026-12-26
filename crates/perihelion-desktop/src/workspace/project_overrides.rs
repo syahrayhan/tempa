@@ -26,6 +26,10 @@ struct Choice<T> {
 pub(crate) const MERGE_METHOD_NOTE: &str =
     "Pull requests start with this method. Last selected reuses whatever you chose most recently.";
 
+/// What switching a skill off reaches, here and in Settings.
+pub(crate) const SKILLS_NOTE: &str = "Claude, Codex and OpenCode can hide a skill. \
+     Other agents have no way to hide one, so they can still use it.";
+
 /// The methods of "Default merge method" and what each is called.
 pub(crate) const MERGE_METHODS: [(&str, &str); 4] = [
     ("Last selected", ""),
@@ -323,6 +327,54 @@ impl Editor {
                     draft.disabled_providers.retain(|id| *id != provider);
                     if !on {
                         draft.disabled_providers.push(provider.clone());
+                    }
+                },
+                cx,
+            ));
+        }
+        let heading =
+            |text: &'static str| div().text_sm().font_medium().child(text).into_any_element();
+        if !self.tools.servers.is_empty() {
+            rows.push(heading("MCP servers in this project"));
+        }
+        for server in &self.tools.servers {
+            let (name, base) = (server.name.clone(), server.enabled);
+            let on = draft.mcp_enabled.get(&name).copied().unwrap_or(base);
+            rows.push(switch(
+                format!("project-mcp-{name}").into(),
+                name.clone().into(),
+                on,
+                move |draft, on| {
+                    draft.mcp_enabled.remove(&name);
+                    if on != base {
+                        draft.mcp_enabled.insert(name.clone(), on);
+                    }
+                },
+                cx,
+            ));
+        }
+        if !self.tools.skills.is_empty() {
+            rows.push(heading("Skills in this project"));
+            rows.push(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SKILLS_NOTE)
+                    .into_any_element(),
+            );
+        }
+        for name in &self.tools.skills {
+            let name = name.clone();
+            let off = self.tools.skills_off.contains(&name);
+            let on = !draft.disabled_skills.get(&name).copied().unwrap_or(off);
+            rows.push(switch(
+                format!("project-skill-{name}").into(),
+                name.clone().into(),
+                on,
+                move |draft, on| {
+                    draft.disabled_skills.remove(&name);
+                    if on == off {
+                        draft.disabled_skills.insert(name.clone(), !on);
                     }
                 },
                 cx,

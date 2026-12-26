@@ -47,6 +47,10 @@ pub(super) struct McpPanel {
     oauth: [Entity<InputState>; 4],
     /// The ids of the servers Perihelion holds a sign-in for.
     signed_in: HashSet<String>,
+    /// The one project the new server is for; every project when `None`.
+    only: Option<String>,
+    /// The skills there are, for their switches.
+    skills: Vec<String>,
 }
 
 impl McpPanel {
@@ -73,6 +77,8 @@ impl McpPanel {
         Self {
             oauth,
             signed_in: HashSet::new(),
+            only: None,
+            skills: Vec::new(),
             name,
             command,
             args,
@@ -138,6 +144,7 @@ impl SettingsView {
             headers: self.mcp.headers.read(cx),
             eager: false,
             oauth: self.mcp_oauth_draft(cx),
+            project: self.mcp.only.clone(),
         }
     }
 
@@ -196,22 +203,109 @@ impl SettingsView {
         .detach();
     }
 
-    /// Reads which servers hold a sign-in, off the UI thread: it asks the Keychain.
+    /// Which projects the new server is for.
+    fn render_mcp_scope(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.projects.is_empty() {
+            return None;
+        }
+        let options = std::iter::once(("All projects".into(), None))
+            .chain(
+                self.projects
+                    .iter()
+                    .map(|project| (project.name.clone().into(), Some(project.id.to_string()))),
+            )
+            .collect();
+        Some(self.pick(
+            "mcp-only",
+            "Projects",
+            options,
+            self.mcp.only.clone(),
+            |this, only, _, cx| {
+                this.mcp.only = only;
+                cx.notify();
+            },
+            cx,
+        ))
+    }
+
+    fn render_skills(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.mcp.skills.is_empty() {
+            return None;
+        }
+        let rows = self
+            .mcp
+            .skills
+            .iter()
+            .map(|name| {
+                let on = !self.settings.disabled_skills.contains(name);
+                let skill = name.clone();
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_sm().child(name.clone()))
+                    .child(
+                        Switch::new(SharedString::from(format!("skill-on-{name}")))
+                            .accessibility_label(format!("Give agents the skill {name}"))
+                            .checked(on)
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                match this.engine.set_skill_disabled(&skill, !*on) {
+                                    Ok(saved) => {
+                                        let off = saved.disabled_skills;
+                                        this.adopt_saved(
+                                            |s| s.disabled_skills.clone_from(&off),
+                                            cx,
+                                        );
+                                    }
+                                    Err(error) => this.notice = Some(error.to_string().into()),
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            v_flex()
+                .gap_2()
+                .child(div().text_sm().child("Skills"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child(crate::workspace::project_overrides::SKILLS_NOTE),
+                )
+                .child(card(look, rows))
+                .into_any_element(),
+        )
+    }
+
+    /// Reads which servers hold a sign-in, and which skills there are, off the UI
+    /// thread: it asks the Keychain.
     pub(super) fn load_mcp_sign_ins(&mut self, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
+        let root = self
+            .projects
+            .iter()
+            .find(|project| Some(&project.id) == self.current_project.as_ref())
+            .map(|project| std::path::PathBuf::from(&project.root_path));
         cx.spawn(async move |this, cx| {
-            let signed_in = cx
+            let (signed_in, skills) = cx
                 .background_spawn(async move {
+                    let skills = engine.skill_names(root.as_deref());
                     let servers = engine.settings().unwrap_or_default().mcp_servers;
-                    servers
+                    let signed_in = servers
                         .into_iter()
                         .filter(|server| !server.url.is_empty() && engine.mcp_signed_in(server))
                         .map(|server| server.id)
-                        .collect()
+                        .collect();
+                    (signed_in, skills)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.mcp.signed_in = signed_in;
+                this.mcp.skills = skills;
                 cx.notify();
             });
         })
@@ -329,6 +423,7 @@ impl SettingsView {
         self.mcp.env = VarRows::default();
         self.mcp.headers = VarRows::default();
         self.mcp.transport = Transport::default();
+        self.mcp.only = None;
     }
 
     /// Puts a found server in the form, to be checked and completed there.
@@ -366,6 +461,7 @@ impl SettingsView {
             (false, false) => Transport::Http,
             (false, true) => Transport::Sse,
         };
+        self.mcp.only.clone_from(&server.project);
         self.show_add_mcp = true;
         cx.notify();
     }
@@ -419,6 +515,7 @@ impl SettingsView {
             .child(caption(
                 "Tokens in arguments or URLs are stored as plain text, and other processes can see arguments. Use an environment variable or header marked sensitive instead.",
             ))
+            .children(self.render_mcp_scope(cx))
             .child(h_flex().gap_1().children(choices))
             .child(
                 h_flex()
@@ -559,7 +656,7 @@ impl SettingsView {
             .map(|(ix, found)| {
                 let server = found.server.clone();
                 // The same rule the save uses to replace a server.
-                let added = replaced_by(&self.settings.mcp_servers, &server.name).is_some();
+                let added = replaced_by(&self.settings.mcp_servers, &server.name, None).is_some();
                 let mut about = found.sources.join(", ");
                 if found.needs_values() {
                     about.push_str(" · enter its values again");
@@ -724,6 +821,14 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().child(server.name.clone()))
+                            .children(server.project.as_ref().map(|only| {
+                                let project = self.projects.iter().find(|p| p.id.as_str() == only);
+                                let name = project.map_or("a removed project", |p| &p.name);
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("Only in {name}"))
+                            }))
                             .child(
                                 div()
                                     .text_xs()
@@ -821,6 +926,7 @@ impl SettingsView {
                 col.child(self.render_mcp_form(look, cx))
             })
             .child(self.render_found_mcp(look, cx))
+            .children(self.render_skills(look, cx))
             .into_any_element();
         section_with_action(look, Group::Mcp.title(), Some(toggle), body)
     }

@@ -77,9 +77,10 @@ impl Workspace {
     }
 
     fn sign_in_mcp_server(&mut self, name: &str, cx: &mut Context<Self>) {
-        let found = self.engine.settings().ok().and_then(|settings| {
-            settings
-                .mcp_servers
+        // The server the open chat's project has under that name.
+        let found = self.open.as_ref().and_then(|open| {
+            self.engine
+                .mcp_servers_of(&open.thread.project_id)
                 .into_iter()
                 .find(|server| server.name == name)
         });

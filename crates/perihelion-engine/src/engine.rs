@@ -815,7 +815,7 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.connect_with(choice, workdir, ClientOptions::default())
+        self.connect_with(choice, workdir, ClientOptions::default(), None)
     }
 
     /// [`Engine::connect`] with the given client capabilities.
@@ -823,7 +823,8 @@ impl Engine {
         &self,
         choice: &AgentChoice,
         workdir: &Path,
-        options: ClientOptions,
+        mut options: ClientOptions,
+        project: Option<&ProjectId>,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         use crate::diagnostics::{Operation, Outcome};
         let watch = self.diagnostic_start();
@@ -846,6 +847,9 @@ impl Engine {
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }
+            // After the rules for asking, which would not know these.
+            let off = self.disabled_skills(project);
+            crate::skills::switch_off(&choice.provider, &off, &mut launch, &mut options);
             let result = self.spawn_agent(choice, launch, workdir, options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());

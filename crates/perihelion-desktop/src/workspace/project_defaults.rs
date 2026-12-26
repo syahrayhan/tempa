@@ -3,7 +3,18 @@
 use super::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use perihelion_engine::McpServerConfig;
 use perihelion_engine::{InheritedDefaults, ProjectChatDefault, ProjectDefaults, ProjectShell};
+use std::path::PathBuf;
+
+/// What the project's sessions can be given, before its own switches.
+#[derive(Default)]
+pub(super) struct ProjectTools {
+    pub(super) servers: Vec<McpServerConfig>,
+    pub(super) skills: Vec<String>,
+    /// Those Settings switches off for every project.
+    pub(super) skills_off: Vec<String>,
+}
 
 pub(super) struct Editor {
     owner: WeakEntity<Workspace>,
@@ -13,6 +24,8 @@ pub(super) struct Editor {
     pub(super) error: Option<String>,
     /// What the project inherits, read off the UI thread once.
     pub(super) inherited: Option<InheritedDefaults>,
+    /// The project's MCP servers and skills, read with `inherited`.
+    pub(super) tools: ProjectTools,
     guide: Entity<TextareaState>,
     _guide: Subscription,
 }
@@ -169,18 +182,28 @@ impl Workspace {
                 saved,
                 error: None,
                 inherited: None,
+                tools: ProjectTools::default(),
                 guide,
                 _guide: typed,
             }
         });
         let engine = self.engine.clone();
         let id = editor.read(cx).project.id.clone();
+        let root = PathBuf::from(&editor.read(cx).project.root_path);
         editor.update(cx, |_, cx| {
             cx.spawn(async move |editor, cx| {
-                let inherited = cx
-                    .background_spawn(async move { engine.inherited_defaults(&id) })
+                let (inherited, tools) = cx
+                    .background_spawn(async move {
+                        let tools = ProjectTools {
+                            servers: engine.mcp_project_servers(&id),
+                            skills: engine.skill_names(Some(&root)),
+                            skills_off: engine.disabled_skills(None),
+                        };
+                        (engine.inherited_defaults(&id), tools)
+                    })
                     .await;
                 let _ = editor.update(cx, |editor, cx| {
+                    editor.tools = tools;
                     match inherited {
                         Ok(inherited) => editor.inherited = Some(inherited),
                         Err(error) => editor.error = Some(error.to_string()),
