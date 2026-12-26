@@ -659,7 +659,9 @@ impl BrowserView {
                 .with_download_started_handler(|_, _| false)
                 .with_focused(false)
         } else {
-            builder
+            // Without a handler wry grants the microphone and camera to any
+            // page; this makes WebKit ask.
+            builder.with_permission_handler(|_| wry::PermissionResponse::Default)
         };
         match gpui_webview::WebView::build(builder, window, cx) {
             Ok(page) => {
