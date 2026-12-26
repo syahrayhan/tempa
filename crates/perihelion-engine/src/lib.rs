@@ -42,6 +42,8 @@ mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
+mod browser_import;
+mod browser_profiles;
 mod check;
 mod ci_fix;
 mod claude_chrome;
@@ -215,8 +217,16 @@ pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
-    ViewportPreset, address_or_search, fit_viewport, is_search_template, link_opens_in_app,
-    step_zoom,
+    ViewportPreset, address_or_search, drag_viewport, fit_viewport, is_search_template,
+    link_opens_in_app, resize_viewport, step_zoom,
+};
+pub use browser_import::{
+    ImportEngine, ImportSource, ImportedCookie, ImportedCookies, SourceProfile,
+    browser_keychain_secret, import_sources, read_browser_cookies,
+};
+pub use browser_profiles::{
+    BROWSER_PROFILE_NAME_MAX, BrowserProfile, DEFAULT_PROFILE, INCOGNITO_PROFILE,
+    MAX_BROWSER_PROFILES, profile_store_id,
 };
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
