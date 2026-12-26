@@ -466,7 +466,7 @@ impl System for Mac {
         }
     }
 
-    fn register(&self, chord: Chord, fire: Sender<()>) -> Result<Box<dyn Any>, ()> {
+    fn register(&self, chord: Chord, fire: Sender<()>) -> Option<Box<dyn Any>> {
         static HANDLER: OnceLock<bool> = OnceLock::new();
         let id = HotKeyId {
             signature: u32::from_be_bytes(*b"Peri"),
@@ -495,11 +495,11 @@ impl System for Mac {
                 &mut hot_key,
             );
             if !installed || error != 0 {
-                return Err(());
+                return None;
             }
         }
         *hears() = Some(fire);
-        Ok(Box::new(HotKey(hot_key)))
+        Some(Box::new(HotKey(hot_key)))
     }
 
     fn allowed(&self, permission: Permission) -> bool {

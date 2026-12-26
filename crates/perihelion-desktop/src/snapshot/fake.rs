@@ -153,14 +153,14 @@ impl System for Fake {
         (state.flags, state.keys)
     }
 
-    fn register(&self, chord: Chord, fire: Sender<()>) -> Result<Box<dyn Any>, ()> {
+    fn register(&self, chord: Chord, fire: Sender<()>) -> Option<Box<dyn Any>> {
         let mut state = self.lock();
         if state.taken {
-            return Err(());
+            return None;
         }
         state.registered.push(chord);
         state.fire = Some(fire);
-        Ok(Box::new(Registration(self.1.clone())))
+        Some(Box::new(Registration(self.1.clone())))
     }
 
     fn allowed(&self, permission: Permission) -> bool {

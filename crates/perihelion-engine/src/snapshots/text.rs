@@ -155,7 +155,7 @@ fn pixels(bounds: Option<Bounds>, source: Bounds, image: (u32, u32)) -> Option<P
     let bottom = ((b.y + b.height - source.y) * sy)
         .round()
         .min(f64::from(image.1));
-    (right > left && bottom > top).then(|| PixelRect {
+    (right > left && bottom > top).then_some(PixelRect {
         x: left as u32,
         y: top as u32,
         width: (right - left) as u32,

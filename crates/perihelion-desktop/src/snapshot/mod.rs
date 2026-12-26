@@ -30,7 +30,7 @@ pub use service::Captured;
 pub(crate) fn is_overlay(window: gpui_kit::AnyWindowHandle) -> bool {
     window.downcast::<feedback::Overlay>().is_some()
 }
-pub(crate) use service::{restart, state, suppress, sync};
+pub(crate) use service::{play, restart, state, suppress, sync};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
@@ -70,7 +70,7 @@ pub trait System: Send + Sync {
     fn modifiers(&self) -> (u64, u32);
     /// Registers `chord` with the system until the result is dropped. Call on
     /// the UI thread.
-    fn register(&self, chord: Chord, fire: Sender<()>) -> Result<Box<dyn Any>, ()>;
+    fn register(&self, chord: Chord, fire: Sender<()>) -> Option<Box<dyn Any>>;
     /// Looks only: never prompts.
     fn allowed(&self, permission: Permission) -> bool;
     /// Has macOS ask for it. Only the setup's buttons call this.
@@ -102,8 +102,8 @@ impl System for Unsupported {
     fn modifiers(&self) -> (u64, u32) {
         (0, 0)
     }
-    fn register(&self, _: Chord, _: Sender<()>) -> Result<Box<dyn Any>, ()> {
-        Err(())
+    fn register(&self, _: Chord, _: Sender<()>) -> Option<Box<dyn Any>> {
+        None
     }
     fn allowed(&self, _: Permission) -> bool {
         false
@@ -168,7 +168,7 @@ pub(crate) fn listen(
             system
                 .register(chord, fire)
                 .map(Listening::Chord)
-                .map_err(|()| taken())
+                .ok_or_else(taken)
         }
         SnapShortcut::Pair(modifier) => {
             let stop = Arc::new(AtomicBool::new(false));

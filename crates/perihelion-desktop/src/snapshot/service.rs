@@ -66,8 +66,9 @@ pub(crate) fn restart(cx: &mut App) {
     service.listening = None;
     service.problem = None;
     let settings = service.settings.clone();
+    let suppressed = service.suppressed;
     let system = system(cx);
-    if !settings.enabled || !system.supported() {
+    if !settings.enabled || suppressed || !system.supported() {
         return;
     }
     if !system.allowed(Permission::ScreenRecording) {
@@ -95,8 +96,10 @@ pub(crate) fn state(cx: &App) -> (bool, Option<String>) {
     })
 }
 
+/// Lets the shortcut go while one is being recorded, then takes it back.
 pub(crate) fn suppress(on: bool, cx: &mut App) {
     service(cx).suppressed = on;
+    restart(cx);
 }
 
 pub(crate) fn play(sound: SnapSound, cx: &mut App) {
@@ -108,7 +111,7 @@ pub(crate) fn play(sound: SnapSound, cx: &mut App) {
 fn trigger(cx: &mut App) {
     let known = service(cx);
     let cooling = known.last.is_some_and(|last| last.elapsed() < COOLDOWN);
-    if known.busy || known.suppressed || cooling || !known.settings.enabled {
+    if known.busy || cooling || !known.settings.enabled {
         return;
     }
     known.busy = true;
