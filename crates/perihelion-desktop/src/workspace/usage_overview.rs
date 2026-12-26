@@ -25,7 +25,7 @@ pub(super) struct UsageOverview {
     /// Codex accounts to read once their probe has verified them again.
     wanted: HashSet<Option<String>>,
     /// Direct readings by provider and account.
-    readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
+    pub(super) readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
     reading: HashSet<LimitsKey>,
     /// Bumped per agent (`None`: all) when a sign-in changes, so a read
     /// started before it is dropped and done again.
@@ -699,12 +699,22 @@ impl Workspace {
 
     /// The limits last read for `agent`'s sign-in.
     pub(super) fn limits_reading(&self, agent: &AgentChoice) -> Option<&ProviderUsage> {
+        self.limits_reading_at(agent).map(|(_, reading)| reading)
+    }
+
+    /// [`Self::limits_reading`] with when it was read.
+    pub(super) fn limits_reading_at(
+        &self,
+        agent: &AgentChoice,
+    ) -> Option<(OffsetDateTime, &ProviderUsage)> {
         let account = agent.account_id().map(str::to_owned);
         if agent.provider == "codex" {
-            return self.usage_overview.codex.get(&account).map(|r| &r.reading);
+            let found = self.usage_overview.codex.get(&account);
+            return found.map(|r| (r.at, &r.reading));
         }
         let key = (agent.provider.clone(), account);
-        self.usage_overview.readings.get(&key).map(|(_, r)| r)
+        let found = self.usage_overview.readings.get(&key);
+        found.map(|(at, r)| (*at, r))
     }
 
     /// Reads `agent`'s limits when they are older than a few minutes.

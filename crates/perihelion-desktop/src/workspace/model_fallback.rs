@@ -4,7 +4,8 @@
 use super::resume::wait_label;
 use super::turn::chat_pick_key;
 use super::*;
-use perihelion_engine::{LimitHit, used_up_window};
+use perihelion_engine::{LimitHit, ProviderUsage, used_up_window};
+use time::OffsetDateTime;
 
 /// A model as the composer holds it: the agent and the model picked on it.
 type Pick = (usize, Option<String>);
@@ -12,10 +13,17 @@ type Pick = (usize, Option<String>);
 #[derive(Default)]
 pub(super) struct ModelFallback {
     shown: Option<Shown>,
-    /// Providers a turn found out of usage, by scope: when they reopen.
-    hits: HashMap<String, i64>,
+    /// Models a turn found out of usage, by provider scope and model.
+    hits: HashMap<(String, String), Hit>,
     /// Notices closed, by provider scope and reset time.
     dismissed: HashSet<(String, Option<i64>)>,
+}
+
+struct Hit {
+    /// When the model reopens.
+    until: i64,
+    /// When the turn was stopped: a later reading knows better.
+    noted: OffsetDateTime,
 }
 
 struct Shown {
@@ -53,17 +61,18 @@ impl Workspace {
             .ok()
             .flatten()
             .and_then(|run| store.get_session(&run.session_id).ok().flatten());
-        let Some(scope) = session.map(|session| session.provider_scope()) else {
+        let Some(key) = session.map(|session| (session.provider_scope(), session.model)) else {
             return;
         };
         match hit.map(|hit| hit.resets_at) {
-            Some(Some(at)) => {
-                self.model_fallback.hits.insert(scope, at);
+            Some(Some(until)) => {
+                let noted = OffsetDateTime::now_utc();
+                self.model_fallback.hits.insert(key, Hit { until, noted });
             }
             // A stop with no reset time would never be known to lift.
             Some(None) => {}
             None => {
-                self.model_fallback.hits.remove(&scope);
+                self.model_fallback.hits.remove(&key);
             }
         }
     }
@@ -164,17 +173,25 @@ impl Workspace {
     /// Whether `model` of `agent` is out of usage, and until when in seconds.
     fn used_up(&self, agent: &AgentChoice, model: Option<&str>) -> Option<Option<i64>> {
         let now = now_ms();
-        if let Some(until) = self.model_fallback.hits.get(&agent.provider_scope())
-            && *until > now
+        let reading = self.limits_reading_at(agent);
+        let window = reading
+            .and_then(|(_, reading)| used_up_window(&agent.provider, reading, model, now / 1000));
+        let key = (
+            agent.provider_scope(),
+            model.unwrap_or(&agent.model).to_owned(),
+        );
+        if let Some(hit) = self.model_fallback.hits.get(&key)
+            && hit.until > now
         {
-            return Some(Some(until / 1000));
+            let room = window.is_none()
+                && reading.is_some_and(|(at, reading)| {
+                    at > hit.noted && matches!(reading, ProviderUsage::Reported { .. })
+                });
+            if !room {
+                return Some(Some(hit.until / 1000));
+            }
         }
-        used_up_window(
-            &agent.provider,
-            self.limits_reading(agent)?,
-            model,
-            now / 1000,
-        )
+        window
     }
 
     /// The composer notice that says the chat is on the fallback model.
@@ -317,29 +334,112 @@ mod tests {
                 this.agents[1].models.clear();
                 this.open_thread(&threads[0], window, cx);
                 assert_eq!(this.agent_ix, 0, "nothing is used up");
+                let agents = this.agents.clone();
+                let key = |scope: &str| {
+                    let ix = usize::from(scope == "beta");
+                    let model = if ix == 1 { "second" } else { &agents[0].model };
+                    (scope.to_owned(), model.to_owned())
+                };
+                let hit = || Hit {
+                    until: now_ms() + 60_000,
+                    noted: OffsetDateTime::now_utc(),
+                };
 
-                this.model_fallback
-                    .hits
-                    .insert("alpha".into(), now_ms() + 60_000);
+                this.model_fallback.hits.insert(key("alpha"), hit());
                 this.settle_model_fallback(cx);
                 assert_eq!(this.agent_ix, 1);
                 assert_eq!(this.selected_model.as_deref(), Some("second"));
                 assert!(this.on_model_fallback());
 
                 // Spent too: back to the default.
-                this.model_fallback
-                    .hits
-                    .insert("beta".into(), now_ms() + 60_000);
+                this.model_fallback.hits.insert(key("beta"), hit());
                 this.settle_model_fallback(cx);
                 assert_eq!(this.agent_ix, 0);
                 assert!(!this.on_model_fallback());
 
-                this.model_fallback.hits.remove("beta");
+                this.model_fallback.hits.remove(&key("beta"));
                 this.settle_model_fallback(cx);
                 assert_eq!(this.agent_ix, 1);
                 // The user's pick stays, whatever the limits say.
                 let open = this.open.as_ref().unwrap().thread.id.clone();
                 this.use_default_model(&open, (0, None), cx);
+                this.settle_model_fallback(cx);
+                assert_eq!(this.agent_ix, 0);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_limit_stops_its_model_until_a_reading_shows_room(cx: &mut TestAppContext) {
+        let (owner, window, threads, _dirs) = memory_window(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let base = this.agents[this.agent_ix].clone();
+                this.agents = ["alpha", "beta"]
+                    .map(|name| AgentChoice {
+                        id: name.into(),
+                        label: name.into(),
+                        provider: name.into(),
+                        available: true,
+                        needs_account: false,
+                        account: None,
+                        ..base.clone()
+                    })
+                    .into();
+                this.composer_scopes = ["alpha".into(), "beta".into()].into();
+                this.settings.default_provider_id = Some("alpha".into());
+                this.settings.default_model_id = Some("first".into());
+                this.settings.fallback_model = Some(TaskAgent {
+                    scope: "beta".into(),
+                    model: None,
+                });
+                this.agents[1].models.clear();
+                this.open_thread(&threads[0], window, cx);
+                // Opening the same chat again keeps the pick it had.
+                this.selected_model = Some("first".into());
+                // A turn of another chat on `model` that a limit stopped.
+                let mut turn = |this: &mut Workspace, model: &str| {
+                    let choice = this.agents[0].with_model(model);
+                    let plan = this
+                        .engine
+                        .begin_turn(&threads[1], &choice, "x", false)
+                        .unwrap();
+                    let store = this.engine.store();
+                    store
+                        .finish_run(&plan.run.id, perihelion_core::RunStatus::Failed, now_ms())
+                        .unwrap();
+                    let hit = LimitHit {
+                        resets_at: Some(now_ms() + 60_000),
+                        message: "usage limit".into(),
+                    };
+                    this.note_provider_limit(&threads[1], Some(&hit));
+                    this.settle_model_fallback(cx);
+                };
+                turn(this, "other");
+                assert_eq!(this.agent_ix, 0, "only the other model is out");
+                turn(this, "first");
+                assert_eq!(this.agent_ix, 1);
+                let room = |after: i64| {
+                    let at = time::OffsetDateTime::now_utc() + time::Duration::seconds(after);
+                    let window = perihelion_engine::UsageWindow {
+                        label: "Session".into(),
+                        amount: perihelion_engine::UsageAmount::UsedPercent(10.),
+                        window_minutes: None,
+                        resets_at: None,
+                    };
+                    let reading = perihelion_engine::ProviderUsage::Reported {
+                        source: "test",
+                        windows: vec![window],
+                        credits: None,
+                    };
+                    (at, reading)
+                };
+                let key = ("alpha".to_owned(), None);
+                this.usage_overview.readings.insert(key.clone(), room(-60));
+                this.settle_model_fallback(cx);
+                assert_eq!(this.agent_ix, 1, "an older reading says nothing");
+                this.usage_overview.readings.insert(key, room(5));
                 this.settle_model_fallback(cx);
                 assert_eq!(this.agent_ix, 0);
             });
