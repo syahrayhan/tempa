@@ -50,7 +50,7 @@ fn serve(
     });
 }
 
-fn fake_hub(
+pub(super) fn fake_hub(
     handle: impl Fn(&str) -> (u16, String) + Send + 'static,
 ) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -60,7 +60,7 @@ fn fake_hub(
     (port, seen)
 }
 
-fn script(path: &Path, body: &str) {
+pub(super) fn script(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -68,7 +68,7 @@ fn script(path: &Path, body: &str) {
 }
 
 /// `bin` first on the path, then the system's own tools for the fakes.
-fn env(dir: &Path) -> Env {
+pub(super) fn env(dir: &Path) -> Env {
     Env {
         path: std::env::join_paths([dir.join("bin"), "/bin".into(), "/usr/bin".into()]).unwrap(),
         home: dir.join("home"),
@@ -202,7 +202,7 @@ fn the_users_emulator_arguments_come_last() {
     );
 }
 
-const HUB_LIST: &str = r#"{"simulators":[
+pub(super) const HUB_LIST: &str = r#"{"simulators":[
 {"id":"AAA","name":"iPhone 17","version":"iOS 27.0","platform":"ios","booted":false,"physical":false},
 {"id":"BBB","name":"iPhone Air","version":"iOS 27.0","platform":"ios","booted":true,"physical":false}],
 "emulators":[{"id":"emulator-5554","name":"Pixel","version":"Android 16","platform":"android","booted":true,"physical":false}],

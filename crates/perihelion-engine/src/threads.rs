@@ -431,6 +431,7 @@ impl Engine {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
+        self.release_devices_of(vec![thread_id.clone()]);
         self.inner
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;

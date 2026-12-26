@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - An agent can ask you questions while it works: answer them on a card in place of the composer, with choices, your own words or files.
 - A link an agent asks you to open shows its host and opens only when you press it.
+- Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
 - Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
 - Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
 - Add a sent or received picture back to the chat.

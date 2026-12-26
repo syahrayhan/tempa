@@ -599,6 +599,7 @@ impl Workspace {
                         engine.offer_gateway(&mut mcp, &planned, &turn_choice, &agent_dir);
                         engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
+                        engine.offer_device_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);
                         engine.name_caller_chat(&mut mcp.servers, &planned);
                     }
