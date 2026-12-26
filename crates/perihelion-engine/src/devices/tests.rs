@@ -1884,3 +1884,31 @@ fn the_stream_proxy_adds_the_token_and_refuses_strangers() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn one_device_that_will_not_stop_keeps_no_other_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Devices::with_env(dir.path(), env(dir.path()));
+    let (port, seen) = fake_hub(|request| {
+        // Apple simulators stop, Android ones don't.
+        let ok = !request.contains("shutdown") || request.contains("grid/api");
+        (if ok { 200 } else { 500 }, r#"{"ok":true}"#.to_owned())
+    });
+    devices.attach(port, "secret");
+    let named = |name: &str, device: Device| Device {
+        name: name.into(),
+        ..device
+    };
+    let why = devices
+        .shutdown_all(&[
+            named("stuck", android()),
+            named("good", ios(true)),
+            named("jammed", android()),
+        ])
+        .unwrap_err();
+    assert!(why.starts_with("stuck: "), "{why}");
+    assert!(why.contains("; jammed: "), "{why}");
+    assert!(!why.contains("good"), "{why}");
+    let asked = seen.lock().unwrap();
+    assert!(asked.iter().any(|r| r.contains("grid/api")), "{asked:?}");
+}

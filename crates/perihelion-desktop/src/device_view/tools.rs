@@ -799,11 +799,10 @@ impl DeviceView {
             .when_some(
                 self.listing
                     .as_ref()
-                    .filter(|listing| !listing.warnings.is_empty()),
-                |body, listing| {
-                    body.child(
-                        section("Host diagnostics").child(note(listing.warnings.join("\n").into())),
-                    )
+                    .map(|listing| listing.all_warnings().collect::<Vec<_>>())
+                    .filter(|warnings| !warnings.is_empty()),
+                |body, warnings| {
+                    body.child(section("Host diagnostics").child(note(warnings.join("\n").into())))
                 },
             )
             .child(app)

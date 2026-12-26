@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use super::{Device, DeviceSource, Devices, HostReport, HubAccess, Listing, Platform, Tools, hub};
+use super::{Device, DeviceSource, Devices, HubAccess, Listing, Platform, Tools, hub};
 
 /// The source id of a device on this computer.
 pub const LOCAL_SOURCE: &str = "";
@@ -18,6 +18,10 @@ pub struct SourceListing {
     pub error: Option<String>,
     /// Its devices are leased from a pool, and given back.
     pub pooled: bool,
+    /// It was asked for its devices and has not answered yet.
+    pub loading: bool,
+    /// Problems reported while listing it.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,64 +169,158 @@ impl Devices {
             .ok_or_else(|| "This device does not support that.".to_owned())
     }
 
-    /// The devices of every source. Starts the local hub and connects the other
-    /// sources side by side, so it downloads and starts programs: the caller
-    /// asks the user first.
-    pub fn list_all(&self, progress: &dyn Fn(&str)) -> Result<(HostReport, Listing), String> {
-        let remotes = self.remotes();
-        std::thread::scope(|scope| {
-            let others: Vec<_> = remotes
-                .iter()
-                .map(|(id, remote)| (id, remote, scope.spawn(move || remote.list())))
-                .collect();
-            let local = self.start(progress).and_then(|_| {
-                progress("Finding devices…");
-                self.list()
-            });
-            let report = self.report();
-            // Alone, this computer's failure is the panel's.
-            if others.is_empty() {
-                return Ok((report, local?));
+    /// The sources other than this computer, as before they answer.
+    pub fn sources(&self) -> Vec<SourceListing> {
+        self.remotes()
+            .into_iter()
+            .map(|(id, remote)| SourceListing {
+                id,
+                label: remote.label(),
+                pooled: remote.pooled(),
+                loading: true,
+                ..SourceListing::default()
+            })
+            .collect()
+    }
+
+    /// The devices of this computer. Starts the hub, so it downloads and starts
+    /// programs: the caller asks the user first. With other sources, a failure is
+    /// a warning beside theirs; alone, it is the panel's.
+    pub fn list_local(&self, progress: &dyn Fn(&str)) -> Result<Listing, String> {
+        let found = self.start(progress).and_then(|_| {
+            progress("Finding devices…");
+            self.list()
+        });
+        match found {
+            Err(error) if !self.remotes().is_empty() => Ok(Listing {
+                warnings: vec![format!("This machine: {error}")],
+                ..Listing::default()
+            }),
+            found => found,
+        }
+    }
+
+    /// The devices of the source `id`, or why it has none. Connects if needed.
+    fn list_remote(&self, id: &str) -> Listing {
+        let Ok(remote) = self.remote(id) else {
+            return Listing::default();
+        };
+        let mut source = SourceListing {
+            id: id.to_owned(),
+            label: remote.label(),
+            pooled: remote.pooled(),
+            ..SourceListing::default()
+        };
+        let mut devices = Vec::new();
+        match remote.list() {
+            Ok(found) => {
+                devices.extend(found.devices.into_iter().map(|device| Device {
+                    source: id.to_owned(),
+                    ..device
+                }));
+                source.warnings = found.warnings;
             }
-            let mut listing = match local {
-                Ok(listing) => listing,
-                Err(error) => Listing {
+            Err(error) => source.error = Some(error),
+        }
+        Listing {
+            devices,
+            sources: vec![source],
+            ..Listing::default()
+        }
+    }
+
+    /// Lists the source `id` on a thread of its own, so a slow one holds back no
+    /// other, and hands what it answered to `then` for [`Listing::put`].
+    pub fn list_in_background(
+        self: &Arc<Self>,
+        id: String,
+        then: impl FnOnce(Listing) + Send + 'static,
+    ) {
+        let devices = self.clone();
+        std::thread::spawn(move || {
+            then(if id == LOCAL_SOURCE {
+                devices.list_local(&|_| {}).unwrap_or_else(|error| Listing {
                     warnings: vec![format!("This machine: {error}")],
                     ..Listing::default()
-                },
-            };
-            for (id, remote, found) in others {
-                let found = found
-                    .join()
-                    .unwrap_or_else(|_| Err("Listing its devices failed.".into()));
-                let mut source = SourceListing {
-                    id: id.clone(),
-                    label: remote.label(),
-                    error: None,
-                    pooled: remote.pooled(),
-                };
-                match found {
-                    Ok(found) => {
-                        listing
-                            .devices
-                            .extend(found.devices.into_iter().map(|device| Device {
-                                source: id.clone(),
-                                ..device
-                            }));
-                        let label = &source.label;
-                        listing.warnings.extend(
-                            found
-                                .warnings
-                                .into_iter()
-                                .map(|warning| format!("{label}: {warning}")),
-                        );
-                    }
-                    Err(error) => source.error = Some(error),
-                }
-                listing.sources.push(source);
+                })
+            } else {
+                devices.list_remote(&id)
+            });
+        });
+    }
+
+    /// Every source listed, side by side. The panel takes them one by one.
+    #[cfg(test)]
+    pub(super) fn list_all(
+        &self,
+        progress: &dyn Fn(&str),
+    ) -> Result<(super::HostReport, Listing), String> {
+        let mut listing = Listing::default();
+        listing.expect(self.sources());
+        std::thread::scope(|scope| {
+            let others: Vec<_> = listing
+                .sources
+                .iter()
+                .map(|source| {
+                    let id = source.id.clone();
+                    (id.clone(), scope.spawn(move || self.list_remote(&id)))
+                })
+                .collect();
+            listing.put(LOCAL_SOURCE, self.list_local(progress)?);
+            for (id, found) in others {
+                listing.put(&id, found.join().unwrap());
             }
-            Ok((report, listing))
+            Ok((self.report(), listing))
         })
+    }
+}
+
+impl Listing {
+    /// Starts another round: `sources` are what there is now. Their devices stay
+    /// until they answer again.
+    pub fn expect(&mut self, sources: Vec<SourceListing>) {
+        self.devices.retain(|device| {
+            device.source == LOCAL_SOURCE || sources.iter().any(|s| s.id == device.source)
+        });
+        self.sources = sources;
+    }
+
+    /// Puts what the source `id` answered in place of what it had.
+    pub fn put(&mut self, id: &str, found: Listing) {
+        // It was removed since it was asked.
+        if id != LOCAL_SOURCE && !self.sources.iter().any(|source| source.id == id) {
+            return;
+        }
+        self.devices.retain(|device| device.source != id);
+        self.devices.extend(found.devices);
+        if id == LOCAL_SOURCE {
+            self.warnings = found.warnings;
+        } else if let Some(at) = self.sources.iter().position(|source| source.id == id) {
+            match found.sources.into_iter().next() {
+                Some(source) => self.sources[at] = source,
+                None => drop(self.sources.remove(at)),
+            }
+        }
+        // This computer first, then the sources as they were added.
+        let sources = &self.sources;
+        self.devices.sort_by_key(|device| {
+            sources
+                .iter()
+                .position(|source| source.id == device.source)
+                .map_or(0, |at| at + 1)
+        });
+    }
+
+    /// The warnings of this computer and, named, of each source.
+    pub fn all_warnings(&self) -> impl Iterator<Item = String> {
+        let named = self.sources.iter().flat_map(|source| {
+            let label = &source.label;
+            source
+                .warnings
+                .iter()
+                .map(move |warning| format!("{label}: {warning}"))
+        });
+        self.warnings.iter().cloned().chain(named)
     }
 }
 
@@ -299,10 +397,17 @@ mod tests {
         let (_, listing) = devices.list_all(&|_| {}).unwrap();
         assert_eq!(listing.devices.len(), 1);
         assert_eq!(listing.devices[0].source, "mini");
-        assert!(listing.warnings[0].starts_with("This machine: "));
-        assert_eq!(listing.warnings[1], "mini: careful");
+        let warnings: Vec<_> = listing.all_warnings().collect();
+        assert!(warnings[0].starts_with("This machine: "));
+        assert_eq!(warnings[1], "mini: careful");
         let errors: Vec<_> = listing.sources.iter().map(|s| s.error.as_deref()).collect();
         assert_eq!(errors, [None, Some("gone")]);
+        // What a removed source answers late adds nothing.
+        let mut without = listing.clone();
+        without.expect(Vec::new());
+        assert!(without.devices.is_empty());
+        without.put("mini", listing.clone());
+        assert!(without.devices.is_empty());
         assert_eq!(devices.access_for("mini"), None);
         assert!(devices.open(&listing.devices[0]).is_err());
 

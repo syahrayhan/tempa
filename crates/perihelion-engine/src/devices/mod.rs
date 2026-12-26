@@ -545,6 +545,30 @@ impl Devices {
         }
     }
 
+    /// Powers each device off on its own, so one that fails keeps no other on.
+    pub fn shutdown_all(&self, devices: &[Device]) -> Result<(), String> {
+        let failed: Vec<String> = std::thread::scope(|scope| {
+            let running: Vec<_> = devices
+                .iter()
+                .map(|device| (device, scope.spawn(move || self.shutdown(device))))
+                .collect();
+            running
+                .into_iter()
+                .filter_map(|(device, ended)| {
+                    let ended = ended
+                        .join()
+                        .unwrap_or_else(|_| Err("Stopping it failed.".into()));
+                    Some(format!("{}: {}", device.name, ended.err()?))
+                })
+                .collect()
+        });
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
     /// Captures the screen to a PNG in `dir`. Works without the hub.
     pub fn screenshot(&self, device: &Device, dir: &Path) -> Result<PathBuf, String> {
         let tools = self.tools_of(&device.source)?;

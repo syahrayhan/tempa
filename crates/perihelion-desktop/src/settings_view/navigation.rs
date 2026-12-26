@@ -349,7 +349,7 @@ impl Group {
             Self::DeviceSources => (
                 SettingsTab::Devices,
                 "Device sources",
-                "add source machine over ssh remote mac linux host phone simulator",
+                "add source machine over ssh remote mac linux host phone simulator simlock pool",
             ),
             Self::Wifi => (
                 SettingsTab::Devices,
@@ -1092,6 +1092,9 @@ mod tests {
             assert_eq!(titles(query), ["Providers"]);
         }
         assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
+        for query in ["simlock", "device pool"] {
+            assert_eq!(titles(query), ["Device sources"], "{query}");
+        }
         for (query, first) in [
             ("Custom search URL", "Search engine"),
             ("Terminal font", "Separate fonts"),

@@ -4,6 +4,7 @@
 //! (`assets/device/viewer.html`) that only talks to the hub on loopback. Every
 //! hub call and external command runs on a background thread.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -77,6 +78,9 @@ pub struct DeviceView {
     hub_ready: bool,
     report: Option<HostReport>,
     listing: Option<Listing>,
+    /// The sources being listed, apart from what the user does here. True when
+    /// asked again meanwhile.
+    asking: HashMap<String, (Task<()>, bool)>,
     /// The device this tab shows.
     device: Option<Device>,
     /// Label of the running device action, if any.
@@ -150,6 +154,7 @@ impl DeviceView {
             hub_ready: false,
             report: None,
             listing: None,
+            asking: HashMap::new(),
             device: None,
             busy: None,
             status: None,
@@ -240,6 +245,7 @@ impl DeviceView {
         if !settings.use_devices {
             self.hub_ready = false;
             self.listing = None;
+            self.asking.clear();
             self.device = None;
             self.busy = None;
             self._task = Task::ready(());
@@ -315,18 +321,66 @@ impl DeviceView {
         });
     }
 
-    /// Starts the hub if needed and lists the devices.
+    /// Starts the hub if needed and lists the devices. Each other source answers
+    /// when it can.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let sources = self.devices.sources();
+        let ids: Vec<String> = sources.iter().map(|source| source.id.clone()).collect();
+        if !sources.is_empty() || self.listing.is_some() {
+            self.listing.get_or_insert_default().expect(sources);
+        }
+        for id in ids {
+            self.list_source(id, cx);
+        }
         self.run(
             "Finding devices…",
             cx,
-            |devices, progress| devices.list_all(progress),
-            |this, (report, listing), _| {
+            |devices, progress| {
+                let found = devices.list_local(progress)?;
+                Ok((devices.report(), found))
+            },
+            |this, (report, found), _| {
                 this.hub_ready = true;
                 this.report = Some(report);
-                this.listing = Some(listing);
+                this.listing
+                    .get_or_insert_default()
+                    .put(LOCAL_DEVICE_SOURCE, found);
             },
         );
+    }
+
+    /// Lists one source again, without making the panel busy.
+    fn list_source(&mut self, id: String, cx: &mut Context<Self>) {
+        let listing = self.listing.iter_mut().flat_map(|l| &mut l.sources);
+        for source in listing.filter(|source| source.id == id) {
+            source.loading = true;
+            source.error = None;
+        }
+        cx.notify();
+        // The answer under way may be from before what asks now.
+        if let Some((_, again)) = self.asking.get_mut(&id) {
+            *again = true;
+            return;
+        }
+        let (send, answer) = async_channel::bounded(1);
+        self.devices.list_in_background(id.clone(), move |found| {
+            let _ = send.try_send(found);
+        });
+        let asked = id.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let found = answer.recv().await;
+            let _ = this.update(cx, |this, cx| {
+                let again = this.asking.remove(&asked).is_some_and(|(_, again)| again);
+                if let Ok(found) = found {
+                    this.listing.get_or_insert_default().put(&asked, found);
+                }
+                if again {
+                    this.list_source(asked, cx);
+                }
+                cx.notify();
+            });
+        });
+        self.asking.insert(id, (task, false));
     }
 
     /// Boots `device` if needed and shows its screen.
@@ -360,15 +414,13 @@ impl DeviceView {
 
     /// Powers `device` off. The tab showing it closes.
     fn power_off(&mut self, device: Device, cx: &mut Context<Self>) {
+        let source = device.source.clone();
         self.run(
             "Stopping device…",
             cx,
-            move |devices, _| {
-                devices.shutdown(&device)?;
-                Ok(devices.list_all(&|_| {}).ok().map(|(_, listing)| listing))
-            },
-            |this, listing, cx| {
-                this.listing = listing;
+            move |devices, _| devices.shutdown(&device),
+            |this, (), cx| {
+                this.list_source(source, cx);
                 if this.device.take().is_some() {
                     this.forget_device();
                     this.drop_page();
@@ -386,16 +438,19 @@ impl DeviceView {
             .filter(|device| device.booted && !device.physical)
             .cloned()
             .collect();
+        let sources: BTreeSet<String> = running.iter().map(|d| d.source.clone()).collect();
         self.run(
             "Stopping devices…",
             cx,
-            move |devices, _| {
-                for device in &running {
-                    devices.shutdown(device)?;
+            move |devices, _| Ok(devices.shutdown_all(&running)),
+            |this, stopped, cx| {
+                if let Err(error) = stopped {
+                    this.action_failed(error);
                 }
-                devices.list_all(&|_| {}).map(|(_, listing)| listing)
+                for source in sources {
+                    this.list_source(source, cx);
+                }
             },
-            |this, listing, _| this.listing = Some(listing),
         );
     }
 
@@ -555,7 +610,6 @@ impl DeviceView {
         }
     }
 
-    /// The hub of the shown device runs.
     /// Leased from a pool: it streams and takes input, and is given back. There
     /// is nothing to run commands on.
     fn pooled(&self, device: &Device) -> bool {
@@ -565,6 +619,7 @@ impl DeviceView {
             .any(|source| source.id == device.source && source.pooled)
     }
 
+    /// The hub of the shown device runs.
     fn connected(&self) -> bool {
         let source = self
             .device
@@ -987,7 +1042,8 @@ impl DeviceView {
         let Some(listing) = &self.listing else {
             return list.into_any_element();
         };
-        if listing.devices.is_empty() {
+        let loading = listing.sources.iter().any(|source| source.loading);
+        if listing.devices.is_empty() && !loading && self.busy.is_none() {
             list = list.child(note(
                 "No simulators or emulators were found on this environment.".into(),
             ));
@@ -1031,7 +1087,10 @@ impl DeviceView {
             }
         }
         for (ix, source) in listing.sources.iter().enumerate() {
-            if let Some(error) = &source.error {
+            if source.loading {
+                list = list.child(note(format!("{}: Finding devices…", source.label)));
+            } else if let Some(error) = &source.error {
+                let id = source.id.clone();
                 list = list.child(
                     h_flex()
                         .gap_2()
@@ -1042,13 +1101,14 @@ impl DeviceView {
                                 .small()
                                 .label("Retry")
                                 .accessibility_label(format!("Retry {}", source.label))
-                                .disabled(self.busy.is_some())
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.list_source(id.clone(), cx);
+                                })),
                         ),
                 );
             }
         }
-        list.children(listing.warnings.iter().map(|w| note(w.clone())))
+        list.children(listing.all_warnings().map(note))
             .into_any_element()
     }
 
@@ -1069,13 +1129,17 @@ impl DeviceView {
         };
         let body = body.items_center().justify_center().gap_2().p_3();
         if !self.connected() {
+            let asking = self
+                .device
+                .as_ref()
+                .is_some_and(|device| self.asking.contains_key(&device.source));
             return body
                 .child(text("The device hub stopped.".into()))
                 .child(
                     Button::new("device-reconnect")
                         .small()
                         .label("Reconnect")
-                        .disabled(self.busy.is_some())
+                        .disabled(self.busy.is_some() || asking)
                         .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))),
                 )
                 .into_any_element();
