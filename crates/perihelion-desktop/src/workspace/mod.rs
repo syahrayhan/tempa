@@ -676,6 +676,8 @@ pub struct Workspace {
     voice: announcer::Voice,
     /// The preview of the sidebar chat being dragged, while it lasts.
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
+    /// A drag from a row's "Settle", "Bring back" or "Wake", while it lasts.
+    sweep: Option<WeakEntity<settle_sweep::Sweep>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -835,6 +837,7 @@ mod folders;
 mod git;
 mod header;
 mod history_swipe;
+mod settle_sweep;
 pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
@@ -1358,6 +1361,7 @@ impl Workspace {
             window_title: String::new(),
             voice: Default::default(),
             dragged_row: None,
+            sweep: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
