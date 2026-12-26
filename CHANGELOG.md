@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- An agent can ask you questions while it works: answer them on a card in place of the composer, with choices, your own words or files.
+- A link an agent asks you to open shows its host and opens only when you press it.
 - Settings → Appearance: contrast, sizes for the prompt, code and terminal fonts, chat width, HTML preview width, and one panel width for all threads.
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
