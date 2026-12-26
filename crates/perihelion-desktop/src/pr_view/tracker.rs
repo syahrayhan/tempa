@@ -416,6 +416,7 @@ impl PrView {
                 &reactions.issue.reactions,
                 busy,
                 on_react,
+                cx,
             ));
         }
         for (ix, each) in detail.comments.iter().enumerate() {
@@ -423,7 +424,7 @@ impl PrView {
             let bar = held.and_then(|all| all.comments.get(&each.id)).map(|held| {
                 let on_react = react(Some(each.id.clone()), cx);
                 let id = format!("tracker-comment-{ix}").into();
-                reaction_bar(id, &held.reactions, busy, on_react)
+                reaction_bar(id, &held.reactions, busy, on_react, cx)
             });
             column = column.child(
                 v_flex()

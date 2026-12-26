@@ -92,6 +92,14 @@ pub fn install(root: &Path, state: &str) {
             "user": {"login": "dee"}})
         .to_string(),
     );
+    let group = |content, count, mine| json!({"content": content, "viewerHasReacted": mine, "reactors": {"totalCount": count}});
+    write(
+        "reactions.json",
+        json!({"data": {"repository": {"pullRequest": {"id": "PR_1",
+            "reactionGroups": [group("HEART", 2, true), group("ROCKET", 1, false)],
+            "comments": {"nodes": []}}}}})
+        .to_string(),
+    );
     let view_command = match state {
         "loading" => "sleep 30".to_string(),
         "none" => "echo 'no pull requests found for branch' >&2; exit 1".to_string(),
@@ -117,6 +125,7 @@ pub fn install(root: &Path, state: &str) {
          \"api --hostname\"*\" user\") cat \"$dir/user.json\" ;;\n  \
          *issues/122/comments*|*issues/130/comments*) echo '[]' ;;\n  \
          *issues/122*|*issues/130*) cat \"$dir/issue.json\" ;;\n  \
+         *graphql*reactionGroups*) cat \"$dir/reactions.json\" ;;\n  \
          *graphql*reviewThreads*) {activity_command} ;;\n  \
          *graphql*) cat \"$dir/repo.json\" ;;\n  \
          *) echo '[]' ;;\nesac\n"

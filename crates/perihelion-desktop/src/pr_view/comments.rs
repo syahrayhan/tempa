@@ -654,7 +654,7 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (owner, subject) = (cx.entity().downgrade(), on.id.clone());
-        reaction_bar(of, &on.reactions, self.busy(cx), move |content, on, app| {
+        let react = move |content, on, app: &mut App| {
             let subject = subject.clone();
             let _ = owner.update(app, |this, cx| {
                 this.run(
@@ -666,7 +666,8 @@ impl PrView {
                     cx,
                 )
             });
-        })
+        };
+        reaction_bar(of, &on.reactions, self.busy(cx), react, cx)
     }
 
     pub(super) fn edit_note(

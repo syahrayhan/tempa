@@ -436,13 +436,14 @@ impl PrView {
                 &reactions.issue.reactions,
                 busy,
                 on_react,
+                cx,
             ));
         }
         for (ix, each) in detail.comments.iter().enumerate() {
             let bar = reactions.comments.get(&each.id).map(|held| {
                 let on_react = react(&held.id, cx);
                 let id = format!("issue-comment-{ix}").into();
-                reaction_bar(id, &held.reactions, busy, on_react)
+                reaction_bar(id, &held.reactions, busy, on_react, cx)
             });
             column = column.child(
                 v_flex()
