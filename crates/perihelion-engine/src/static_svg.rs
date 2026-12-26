@@ -228,7 +228,8 @@ impl Work {
         };
         let (sx, sy) = path.abs_transform().get_scale();
         let scale = f64::from(sx.max(sy));
-        let (mut length, mut rows) = (0., 0.);
+        // `turns` are the joins of a stroke: a curve has some inside too.
+        let (mut length, mut rows, mut turns) = (0., 0., 0.);
         let (mut at, mut start) = (tiny_skia::Point::zero(), tiny_skia::Point::zero());
         for segment in path.data().segments() {
             // No longer than the way along its control points.
@@ -249,6 +250,10 @@ impl Work {
             }
             length += part;
             rows += (part * scale).min(self.height);
+            turns += match segment {
+                PathSegment::LineTo(_) | PathSegment::Close => 1.,
+                _ => 4.,
+            };
         }
         if let Some(fill) = path.fill() {
             self.area += area * shades(fill.paint());
@@ -256,11 +261,19 @@ impl Work {
         }
         if let Some(stroke) = path.stroke() {
             self.area += area * shades(stroke.paint());
-            self.rows += 8. * rows;
-            if let Some(dashes) = stroke.dasharray() {
-                let period: f64 = dashes.iter().copied().map(f64::from).sum();
-                self.dashes += length / period * dashes.len() as f64;
+            let mut dashes = 0.;
+            if let Some(lengths) = stroke.dasharray() {
+                let period: f64 = lengths.iter().copied().map(f64::from).sum();
+                dashes = length / period * lengths.len() as f64;
             }
+            self.dashes += dashes;
+            // Each join and dash has edges as long as the stroke is wide, many of
+            // them over each other.
+            let miter = f64::from(stroke.miterlimit().get() / 4.).max(1.);
+            let wide = f64::from(stroke.width().get()) * scale;
+            self.rows += 8. * rows
+                + 64. * turns * (wide * miter).min(self.height)
+                + 64. * dashes * wide.min(self.height);
         }
     }
 }
@@ -315,6 +328,12 @@ mod tests {
             format!("<style>{}q{{}}</style>{rect}", "[d~=x]>*,".repeat(800)),
             format!("<g style='{}'>{rect}</g>", "fill:red;".repeat(20_000)),
             "<path stroke='red' stroke-dasharray='.1 .1' d='M0 0H99000'/>".repeat(10),
+            format!(
+                "<style>{}q{{}}</style>{}",
+                "b,".repeat(4_000),
+                "<g/>".repeat(2_000)
+            ),
+            format!("<title>{}</title>", " ".repeat(MAX_TEXT)),
         ] {
             assert!(svg_to_png(&svg(&body), 64, true).is_err(), "{body:.80}");
         }
@@ -332,12 +351,31 @@ mod tests {
             (
                 format!(
                     "<linearGradient id='a'>{stops}</linearGradient>{}",
-                    "<path fill='url(#a)' d='M0 0h50v50H0'/>".repeat(100)
+                    "<path fill='url(#a)' d='M0 0h50v50H0'/>".repeat(20)
                 ),
                 256,
             ),
             (
                 format!("<path d='M0 0{}'/>", "L1 50L2 0".repeat(25_000)),
+                1_600,
+            ),
+            (
+                "<path stroke='red' stroke-width='99' stroke-dasharray='.001 .001' d='M0 25H49'/>"
+                    .to_owned(),
+                1_600,
+            ),
+            (
+                format!(
+                    "<path stroke='red' stroke-width='2' stroke-linejoin='round' d='M9 9{}'/>",
+                    "h1h-1".repeat(50_000)
+                ),
+                1_600,
+            ),
+            (
+                format!(
+                    "<path stroke='red' stroke-width='9' d='M9 9{}'/>",
+                    "c1 1 0 1 1 0".repeat(14_000)
+                ),
                 1_600,
             ),
         ] {
